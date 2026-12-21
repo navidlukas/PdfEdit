@@ -1295,13 +1295,13 @@ def _rebuild(crop, mask, extra=2, avoid=None, inner=None):
     fade = ImageChops.lighter(fade, mask)
     return Image.composite(fill, crop, fade)
 
-def _set_image_pixels(doc, xref, im, was_jpeg, one_bit):
+def _set_image_pixels(doc, xref, im, was_jpeg, one_bit, quality=92):
     """Store PIL image im (same size) as the pixels of image xref. Its place on the page, transparency
     mask and other uses stay as they were."""
     import io
     gray = im.mode == "L"
     if was_jpeg:
-        b = io.BytesIO(); im.save(b, "JPEG", quality=92, subsampling=0); data, filt = b.getvalue(), "/DCTDecode"
+        b = io.BytesIO(); im.save(b, "JPEG", quality=quality, subsampling=0); data, filt = b.getvalue(), "/DCTDecode"
         doc.update_stream(xref, data, compress=False)
         doc.xref_set_key(xref, "Filter", filt)
         bpc = 8
@@ -2029,6 +2029,130 @@ def auto_rotate_pages(doc, pages, progress=lambda text: None, password=None):
             doc[i].set_rotation((doc[i].rotation + t) % 360); turned += 1
     return turned, len(pages), sum(1 for t in turns if t is None)
 
+# ---------- Convert to Greyscale / Convert to B/W ----------
+BW_TEXT, BW_STROKE, BW_FILL = 0.85, 0.85, 0.5   # greys darker than these become black (text, lines, filled areas)
+
+_TOKEN = re.compile(rb"""
+    (?P<str>\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))      # (string), one level of nesting
+  | (?P<hex><[0-9A-Fa-f\s]*>)                                 # <hex string>
+  | (?P<dict><<|>>)
+  | (?P<arr>[\[\]])
+  | (?P<name>/[^\s/\[\]()<>{}%]*)
+  | (?P<num>[+-]?(?:\d+\.?\d*|\.\d+))(?![^\s/\[\]()<>{}%])
+  | (?P<op>[A-Za-z'"*][A-Za-z0-9'"*]*)
+  | (?P<com>%[^\r\n]*)
+  | (?P<ws>\s+)
+  | (?P<other>.)
+""", re.S | re.X)
+
+def _bw_stream(data, form=False):
+    """Rewrite a greyscale content stream so text and lines are black or white, and filled areas black or
+    white by darkness. The colour that text uses is set inside each text object, so text stays readable
+    whatever colour was chosen before it. Inline images are copied untouched."""
+    out, i, n = [], 0, len(data)
+    nums = []                                              # (start, end, value) of the numbers before an op
+    fill, stroke, known = 0.0, 0.0, not form               # PDF starts with black (a form inherits: unknown)
+    stack = []
+    def bw(v, limit): return b"0" if v < limit else b"1"
+    while i < n:
+        m = _TOKEN.match(data, i)
+        if not m: out.append(data[i:i + 1]); i += 1; continue
+        kind, tok = m.lastgroup, m.group()
+        if kind == "num":
+            nums.append((len(out), float(tok))); out.append(tok); i = m.end(); continue
+        if kind == "op":
+            if tok in (b"g", b"sc", b"scn") and len(nums) >= 1 and (tok == b"g" or len(nums) == 1):
+                pos, v = nums[-1]; fill, known = v, True
+                out[pos] = bw(v, BW_TEXT if stack and stack[-1] == "BT" else BW_FILL)
+            elif tok in (b"G", b"SC", b"SCN") and len(nums) >= 1 and (tok == b"G" or len(nums) == 1):
+                pos, v = nums[-1]; stroke = v; out[pos] = bw(v, BW_STROKE)
+            elif tok == b"q":
+                stack.append(("q", fill, stroke, known))
+            elif tok == b"Q":
+                while stack and stack[-1] == "BT": stack.pop()
+                if stack: _, fill, stroke, known = stack.pop()
+            elif tok == b"BT":
+                stack.append("BT")
+                out.append(tok)
+                if known: out.append(b" " + bw(fill, BW_TEXT) + b" g")     # text: black unless very light
+                nums = []; i = m.end(); continue
+            elif tok == b"ET":
+                if stack and stack[-1] == "BT": stack.pop()
+                out.append(tok)
+                if known: out.append(b" " + bw(fill, BW_FILL) + b" g")     # back to the colour for areas
+                nums = []; i = m.end(); continue
+            elif tok == b"ID":                              # inline image: binary data up to EI
+                end = re.compile(rb"\sEI(?=\s|$)").search(data, m.end())
+                stop = end.end() if end else n
+                out.append(data[i:stop]); i = stop; nums = []; continue
+            nums = []
+        elif kind not in ("ws", "com"):
+            nums = []
+        out.append(tok); i = m.end()
+    return b"".join(out)
+
+def _otsu(hist):
+    total = sum(hist)
+    if not total: return 128, 0.0
+    sum_all = sum(i * h for i, h in enumerate(hist)); wb = sb = 0; best, thr = -1, 128
+    mean = sum_all / total; var_all = sum(h * (i - mean) ** 2 for i, h in enumerate(hist)) / total
+    for t in range(256):
+        wb += hist[t]
+        if not wb or wb == total: continue
+        sb += t * hist[t]; mb = sb / wb; mf = (sum_all - sb) / (total - wb)
+        var = wb * (total - wb) * (mb - mf) ** 2
+        if var > best: best, thr = var, t
+    return thr, (best / total / total) / var_all if var_all else 1.0
+
+def _bw_image(doc, xref):
+    """Turn a greyscale picture black and white: scans and other pictures made of ink and paper get a
+    crisp threshold (like a photocopy); photos get fine dots so they stay recognisable."""
+    from PIL import Image
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true": return
+    pix = pymupdf.Pixmap(doc, xref)
+    if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+    if pix.n != 1: pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    thr, sep = _otsu(im.histogram())
+    if sep >= 0.75:                                         # two clear groups: ink and paper
+        bw = im.point(lambda v: 255 if v > thr else 0)
+    else:                                                   # a photo: dots
+        bw = im.convert("1").convert("L")
+    _set_image_pixels(doc, xref, bw, False, True)
+
+def convert_colours(doc, pages, mode, progress=lambda text: None):
+    """mode 'gray': text, drawings and pictures to shades of grey. 'bw': then text and lines to black,
+    filled areas to black or white, pictures to black and white. pages: 0-based."""
+    for k, i in enumerate(pages, 1):
+        page = doc[i]
+        before = [(im[2], im[3], im[8]) for im in page.get_images(full=True)]
+        page.recolor(1)                                     # (pictures shared with other pages get their own copy)
+        # the converted pictures come out uncompressed: compress them again, JPEG ones as JPEG (smaller)
+        from PIL import Image
+        after = page.get_images(full=True)
+        for k2, im in enumerate(after if mode == "gray" else []):   # (B/W replaces the pictures below anyway)
+            if im[8]: continue                              # already compressed (not converted)
+            old = before[k2] if k2 < len(before) and before[k2][:2] == (im[2], im[3]) else None
+            jpeg = bool(old and old[2] in ("DCTDecode", "JPXDecode"))
+            try:
+                pix = pymupdf.Pixmap(doc, im[0])
+                if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+                if pix.n != 1: pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+                _set_image_pixels(doc, im[0], Image.frombytes("L", (pix.width, pix.height), pix.samples), jpeg, False,
+                                  quality=82)                # about what scanners use: no visible loss
+            except Exception:
+                pass
+        if mode == "bw":
+            for xref in page.get_contents():
+                doc.update_stream(xref, _bw_stream(page.parent.xref_stream(xref)))
+            for xref, name, invoker, bbox in page.get_xobjects():
+                if doc.xref_get_key(xref, "Subtype")[1] == "/Form":
+                    doc.update_stream(xref, _bw_stream(doc.xref_stream(xref), form=True))
+            for im in page.get_images(full=True):
+                try: _bw_image(doc, im[0])
+                except Exception: pass
+        if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
+
 # ---------- Shrink (reduce file size) ----------
 # Lossless first (fonts reduced to the letters used, duplicates removed, compact file structure); then, only if
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
@@ -2479,7 +2603,9 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "tab Home": "Editing tools: Shrink.",
+    "tab Home": "Editing tools: Shrink, Convert to Greyscale and Convert to B/W.",
+    "Convert to Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
+    "Convert to B/W": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
     "tab Erase": "Erase tools: Erase (everything) and Erase Content (keeps the background).",
     "tab Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
     "tab Page": "Page tools: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
@@ -2586,7 +2712,8 @@ class App(tk.Tk):
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Home", [("Shrink", self.shrink)]),
+        for i, (name, tools) in enumerate((("Home", [("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
+                                                     ("Convert to B/W", lambda: self.convert_colour("bw"))]),
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]),
@@ -3551,6 +3678,43 @@ class App(tk.Tk):
         reset_cache(); self.reset()
         self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
+
+    def convert_colour(self, mode):
+        """Home > Convert to Greyscale / Convert to B/W: this page or all pages."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        cur, n = self.current(), len(self.doc)
+        title = "Convert to Greyscale" if mode == "gray" else "Convert to B/W"
+        if mode == "gray":
+            q = (f"Convert only this page (page {cur + 1}), or all {n} pages to greyscale?\n\n"
+                 "Text, drawings and pictures lose their colours and become shades of grey. "
+                 "The file usually gets smaller. You can Undo until you save.")
+        else:
+            q = (f"Convert only this page (page {cur + 1}), or all {n} pages to black and white?\n\n"
+                 "Text and lines become pure black on white, and pictures become black and white, like a crisp "
+                 "photocopy. The file usually gets much smaller. You can Undo until you save.")
+        which = "this" if n == 1 else self.message(title, q, "question",
+                                                   (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
+        if not which: return
+        pages = [cur] if which == "this" else list(range(n))
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        try:
+            convert_colours(self.doc, pages, mode, progress)
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            try: self.doc = pymupdf.open("pdf", snap[0])      # put the document back as it was
+            except Exception: pass
+            reset_cache(); self.reset()
+            return self.error(title, f"Could not convert:\n{e}")
+        self.config(cursor="")
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
+        what = "greyscale" if mode == "gray" else "black and white"
+        self.say((f"Page {cur + 1} converted to {what}" if which == "this" else
+                  f"All {n} pages converted to {what}") + ".   (Undo to revert)")
+        self._note_until = time.time() + 8
 
     def rotate(self, angle):
         """Page > Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
