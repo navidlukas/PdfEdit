@@ -2523,6 +2523,8 @@ class App(tk.Tk):
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
         self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units"))
+        # Ctrl + wheel over the page: zoom only (without this the wheel's scroll ran too and the page jumped)
+        self.cv.bind("<Control-MouseWheel>", lambda e: (self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
