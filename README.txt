@@ -19,17 +19,23 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
-  Below it three tabs, each with its own tools:
+  Below it four tabs, each with its own tools:
 
   - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
     if the font inside the PDF is missing letters you typed, it uses the same font from
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).
 
   HOME
-  - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
-    for good and filled with the surrounding colour.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+
+  ERASE
+  - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
+    for good and filled with the surrounding colour.
+  - Erase Content: drag a rectangle; text, stamps, signatures, pictures and lines on top are
+    removed and the background stays. Real text and pictures are removed with the background
+    picture left untouched. On scans, the marks (dark, coloured or white) are taken out of the
+    picture and the background is rebuilt from around them.
 
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.

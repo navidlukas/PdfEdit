@@ -1123,69 +1123,158 @@ def erase_area(doc, pno, rect):
     return ", ".join(parts) or "lines and shapes only"
 
 # ---------- Erase Content: remove what sits on top, keep (or rebuild) the background ----------
+def _pushpull(img, known):
+    """Fill the unknown pixels of img (known: 'L', 255 = keep) smoothly from the known ones around them.
+    Unknown pixels never leak into the result (weighted averages over an image pyramid)."""
+    from PIL import Image
+    cur = img.convert("RGB"); cur.putalpha(known)
+    levels = [cur]
+    while min(cur.size) > 2:
+        cur = cur.convert("RGBa").resize(((cur.width + 1) // 2, (cur.height + 1) // 2), Image.BOX).convert("RGBA")
+        cur.putalpha(cur.getchannel("A").point(lambda v: 255 if v else 0))
+        levels.append(cur)
+    out = levels[-1]
+    for lv in reversed(levels[:-1]):
+        up = out.resize(lv.size, Image.BILINEAR)
+        out = Image.composite(lv, up, lv.getchannel("A")); out.putalpha(255)
+    return out.convert("RGB")
+
+def _maxdiff(a, b):
+    """Per pixel, the biggest difference between a and b in any colour channel ('L')."""
+    from PIL import ImageChops
+    r, g, b_ = ImageChops.difference(a, b).split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b_)
+
+def _threshold(diff, where, k=4.0, floor=8):
+    """A level that the background's own grain rarely reaches: mean + k * spread of diff over where."""
+    from PIL import ImageStat
+    if not where.getbbox(): return floor * 2
+    st = ImageStat.Stat(diff, where)
+    return max(floor, st.mean[0] + k * st.stddev[0])
+
+def _lum_offset(a, b, blur=2):
+    """|brightness of a - brightness of b|, averaged over a few pixels so the paper's grain cancels out
+    and only shapes that are consistently lighter or darker (also white or pale text) remain ('L')."""
+    from PIL import ImageChops, ImageFilter
+    up = ImageChops.subtract(a.convert("L"), b.convert("L"))          # a lighter than b
+    down = ImageChops.subtract(b.convert("L"), a.convert("L"))        # a darker than b
+    return ImageChops.lighter(up.filter(ImageFilter.BoxBlur(blur)), down.filter(ImageFilter.BoxBlur(blur)))
+
+def _grow(mask, r):
+    """mask widened by r pixels on every side (fast at any size: a box blur, then anything touched)."""
+    from PIL import ImageFilter
+    if r <= 0: return mask
+    return mask.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v else 0)
+
 def _ink_mask(crop, inner):
-    """Mask ('L', 255 = remove) of the marks inside box inner of crop (RGB): pixels that clearly differ from
-    the background texture around them (text, stamps, signatures, lines). None if nothing stands out."""
+    """Mask ('L', 255 = remove) of the marks inside box inner of crop (RGB): anything that clearly differs
+    from the background texture around it, darker or lighter (black, coloured or white text, stamps,
+    signatures, lines), including its soft edges. None if nothing stands out."""
     from PIL import Image, ImageFilter, ImageChops, ImageStat
     w, h = crop.size
-    small = crop.resize((max(1, w // 2), max(1, h // 2)), Image.BOX)
-    k = max(7, min(31, (min(inner[2] - inner[0], inner[3] - inner[1]) // 4) | 1))     # wider than a stroke
-    bg = small.filter(ImageFilter.MedianFilter(k)).resize((w, h), Image.BILINEAR)
-    diff = ImageChops.difference(crop, bg)
-    r, g, b = diff.split()
-    diff = ImageChops.lighter(ImageChops.lighter(r, g), b)                       # biggest change of any colour
-    outside = Image.new("L", (w, h), 255); outside.paste(0, inner)
-    hist = diff.histogram(mask=outside)                                          # how busy the texture is
-    total, run, p95 = sum(hist), 0, 0
-    for v, n in enumerate(hist):
-        run += n
-        if total and run >= 0.95 * total: p95 = v; break
-    t = max(28, p95 + 12)
-    core = diff.point(lambda v: 255 if v > t else 0)
+    bw, bh = inner[2] - inner[0], inner[3] - inner[1]
     inside = Image.new("L", (w, h), 0); inside.paste(255, inner)
-    core = ImageChops.multiply(core, inside)
-    if not core.getbbox(): return None
-    soft = diff.point(lambda v: 255 if v > t // 2 else 0)                        # the soft edges of the marks
-    grown = core.filter(ImageFilter.MaxFilter(5))
-    mask = ImageChops.lighter(core, ImageChops.multiply(soft, grown)).filter(ImageFilter.MaxFilter(5))
+    outside = ImageChops.invert(inside)
+    # strong marks: clearly darker, lighter or another colour than a median background wide enough to
+    # ignore strokes; the grain level is learnt outside the area
+    eff = max(15, min(200, int(min(bw, bh) * 0.6)))
+    f = max(1, eff // 9)                                    # median on a small copy: fast at any size
+    small = crop.resize((max(1, w // f), max(1, h // f)), Image.BOX)
+    bg = small.filter(ImageFilter.MedianFilter(max(3, (eff // f) | 1))).resize((w, h), Image.BILINEAR)
+    d1 = _maxdiff(crop, bg).filter(ImageFilter.BoxBlur(1))
+    t1 = _threshold(d1, outside, 4.0, 20)
+    m1 = ImageChops.multiply(d1.point(lambda v: 255 if v > t1 else 0), inside)
+    faint = not m1.getbbox()
+    if faint:
+        # nothing strong: look for faint marks (white or pale text on a light background). The background
+        # is rebuilt from around the area only, so even big letters that fill it are found.
+        bg = _pushpull(crop, outside)
+        grain = _lum_offset(crop, crop.filter(ImageFilter.GaussianBlur(6)))
+        t1 = _threshold(grain, outside, 5.0, 4)
+        d1 = _lum_offset(crop, bg)
+        m1 = ImageChops.multiply(d1.point(lambda v: 255 if v > t1 else 0), inside)
+        m1 = m1.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))   # drop single specks
+        if not m1.getbbox(): return None
+    # stroke width (2 * area / outline) sets how far the soft edges reach
+    area = ImageStat.Stat(m1).sum[0] / 255
+    edge = ImageStat.Stat(ImageChops.subtract(m1, m1.filter(ImageFilter.MinFilter(3)))).sum[0] / 255
+    stroke = 2 * area / max(1, edge)
+    grow = 2 + int(stroke / 4)
+    near = _grow(m1, grow)
+    # second look: background rebuilt from everything except the marks; marks = what still stands out
+    bg2 = _pushpull(crop, ImageChops.invert(near))
+    d2 = _lum_offset(crop, bg2, 1) if faint else _maxdiff(crop, bg2).filter(ImageFilter.BoxBlur(1))
+    clean = ImageChops.multiply(ImageChops.invert(_grow(near, 2)), inside)
+    t2 = _threshold(d2, clean if clean.getbbox() else outside, 4.0, 4 if faint else 8)
+    m2 = d2.point(lambda v: 255 if v > t2 else 0)
+    m2 = ImageChops.multiply(m2, _grow(near, grow))   # only around real marks
+    mask = ImageChops.lighter(m1, m2)
+    mask = _grow(mask, grow)                                # take in the soft edge, glow and JPEG ringing
     return ImageChops.multiply(mask, inside)
 
-def _rebuild(crop, mask):
-    """crop with the masked pixels replaced by background: the colours and shading continue smoothly
-    from around the hole, and the fine texture (paper grain, patterns) is copied from the nearby spot
-    that matches the hole's edge best."""
-    from PIL import Image, ImageFilter, ImageChops, ImageStat, ImageMath
+def _best_source(crop, mask):
+    """The box of crop, beside the marks and free of them, whose texture best continues the hole's edge.
+    Searched on a small copy first, then refined. (None, pad) if there is no such place."""
+    from PIL import Image, ImageChops, ImageStat
     w, h = crop.size
-    known = ImageChops.invert(mask)
-    smooth = crop
-    for rad in (1, 2, 4, 8, 16, 32, 64):                                        # fill the hole from its edges
-        smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(rad)), known)
-    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), known)
     box = mask.getbbox(); bw, bh = box[2] - box[0], box[3] - box[1]
-    ring = ImageChops.subtract(mask.filter(ImageFilter.MaxFilter(9)), mask)
+    ring = ImageChops.subtract(_grow(mask, 4), mask)
     pad = (max(0, box[0] - 4), max(0, box[1] - 4), min(w, box[2] + 4), min(h, box[3] + 4))
-    tgt, ring_c = crop.crop(pad), ring.crop(pad)
-    pw, ph = pad[2] - pad[0], pad[3] - pad[1]
-    best, best_cost = None, None
-    step = max(2, max(bw, bh) // 12)
-    for dy in range(-h, h + 1, step):
-        for dx in range(-w, w + 1, step):
-            if abs(dx) < bw // 2 + 3 and abs(dy) < bh // 2 + 3: continue        # must come from beside the marks
-            src = (pad[0] + dx, pad[1] + dy, pad[2] + dx, pad[3] + dy)
-            if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h: continue
-            if mask.crop(src).getbbox(): continue                                # source must be free of marks
-            cost = ImageStat.Stat(ImageChops.difference(crop.crop(src), tgt).convert("L"), ring_c).mean[0]
-            if best_cost is None or cost < best_cost: best, best_cost = src, cost
-    if best is None: return smooth                                               # nothing to copy from: smooth fill
-    tex = crop.copy(); tex.paste(crop.crop(best), pad[:2])
-    blur_t, blur_s = tex.filter(ImageFilter.GaussianBlur(4)), smooth.filter(ImageFilter.GaussianBlur(4))
-    bands = []
-    for t_, bt, bs in zip(tex.split(), blur_t.split(), blur_s.split()):          # texture's grain on the smooth fill
-        bands.append(ImageMath.lambda_eval(lambda a: a["convert"](a["min"](a["max"](a["t"] - a["bt"] + a["bs"], 0), 255), "L"),
-                                           t=t_, bt=bt, bs=bs))
-    fill = Image.merge("RGB", bands)
-    soft = mask.filter(ImageFilter.GaussianBlur(1))
-    return Image.composite(fill, crop, soft)
+    def search(img, msk, rng, pd, shifts):
+        tgt, ring_c = img.crop(pd), rng.crop(pd)
+        best, best_cost = None, None
+        W, H = img.size
+        for dx, dy in shifts:
+            src = (pd[0] + dx, pd[1] + dy, pd[2] + dx, pd[3] + dy)
+            if src[0] < 0 or src[1] < 0 or src[2] > W or src[3] > H: continue
+            if msk.crop(src).getbbox(): continue
+            cost = ImageStat.Stat(ImageChops.difference(img.crop(src), tgt).convert("L"), ring_c).mean[0]
+            if best_cost is None or cost < best_cost: best, best_cost = (dx, dy), cost
+        return best
+    s = max(1, max(w, h) // 160)                            # coarse search on a small copy
+    sm = lambda im, rs: im.resize((max(1, w // s), max(1, h // s)), rs)
+    c_s, m_s, r_s = sm(crop, Image.BOX), sm(mask, Image.BOX).point(lambda v: 255 if v else 0), sm(ring, Image.BOX)
+    pd_s = tuple(v // s for v in pad); bw_s, bh_s = max(1, bw // s), max(1, bh // s)
+    W, H = c_s.size
+    step = max(1, max(bw_s, bh_s) // 16)
+    shifts = [(dx, dy) for dy in range(-H, H + 1, step) for dx in range(-W, W + 1, step)
+              if not (abs(dx) < bw_s // 2 + 2 and abs(dy) < bh_s // 2 + 2)]
+    coarse = search(c_s, m_s, r_s, pd_s, shifts)
+    if coarse is None: return None, pad
+    cx, cy = coarse[0] * s, coarse[1] * s                   # refine around it at full size
+    r = max(2, s * step)
+    fine = search(crop, mask, ring, pad, [(cx + dx, cy + dy) for dy in range(-r, r + 1, max(1, r // 4))
+                                         for dx in range(-r, r + 1, max(1, r // 4))])
+    dx, dy = fine or (cx, cy)
+    src = (pad[0] + dx, pad[1] + dy, pad[2] + dx, pad[3] + dy)
+    if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h or mask.crop(src).getbbox(): return None, pad
+    return src, pad
+
+def _rebuild(crop, mask, extra=2):
+    """crop with the masked pixels replaced by background: the colours and shading continue smoothly
+    from around the hole (nothing of the old marks leaks in), and the fine texture (paper grain,
+    patterns) is copied from the nearby spot that matches the hole's edge best. The repair reaches
+    extra pixels further and fades out there, so a tinted rim around the marks (JPEG colour bleed,
+    glow) blends away instead of outlining them."""
+    from PIL import Image, ImageFilter, ImageChops, ImageMath
+    region = _grow(mask, extra)
+    known = ImageChops.invert(region)
+    smooth = _pushpull(crop, known)
+    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), known)
+    src, pad = _best_source(crop, region)
+    if src is None:
+        fill = smooth
+    else:
+        tex = crop.copy(); tex.paste(crop.crop(src), pad[:2])
+        blur_t = tex.filter(ImageFilter.GaussianBlur(4))                         # the copied grain, levelled to
+        blur_s = smooth.filter(ImageFilter.GaussianBlur(4))                      # the smooth fill's shading
+        bands = []
+        for t_, bt, bs in zip(tex.split(), blur_t.split(), blur_s.split()):
+            bands.append(ImageMath.lambda_eval(
+                lambda a: a["convert"](a["min"](a["max"](a["t"] - a["bt"] + a["bs"], 0), 255), "L"), t=t_, bt=bt, bs=bs))
+        fill = Image.merge("RGB", bands)
+    fade = ImageChops.lighter(_grow(mask, 1), region.filter(ImageFilter.GaussianBlur(max(1, extra / 2))))
+    return Image.composite(fill, crop, fade)
 
 def _set_image_pixels(doc, xref, im, was_jpeg, one_bit):
     """Store PIL image im (same size) as the pixels of image xref. Its place on the page, transparency
@@ -1248,7 +1337,8 @@ def _clean_image(doc, page, xref, matrix, r):
     inner = (x0 - c0[0], y0 - c0[1], x1 - c0[0], y1 - c0[1])
     mask = _ink_mask(crop, inner)
     if mask is None: return False
-    fixed = _rebuild(crop, mask)
+    jpeg = info.get("ext") in ("jpeg", "jpg", "jpx")
+    fixed = _rebuild(crop, mask, extra=8 if jpeg else 2)    # JPEG: colours bleed up to a block (8 px) around marks
     im.paste(fixed.convert(im.mode), c0)
     one_bit = info.get("bpc") == 1 and pix.n == 1
     _set_image_pixels(doc, _private_image(doc, page, xref), im, info.get("ext") in ("jpeg", "jpg"), one_bit)
@@ -2262,9 +2352,10 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "Home": "Editing tools: Erase, Erase Content and Shrink.",
-    "Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
-    "Page": "Page tools: Deskew and Delete.",
+    "tab Home": "Editing tools: Shrink.",
+    "tab Erase": "Erase tools: Erase (everything) and Erase Content (keeps the background).",
+    "tab Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
+    "tab Page": "Page tools: Deskew and Delete.",
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
@@ -2364,7 +2455,8 @@ class App(tk.Tk):
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Home", [("Erase", self.erase), ("Erase Content", self.erase_content), ("Shrink", self.shrink)]),
+        for i, (name, tools) in enumerate((("Home", [("Shrink", self.shrink)]),
+                                           ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]),
                                            ("Page", [("Deskew", self.deskew), ("Delete", self.delete_pages)]))):
@@ -2389,7 +2481,7 @@ class App(tk.Tk):
         for b in self.bar_items + self.tool_buttons:
             self.add_tip(b, TIPS.get(b.cget("text"), ""))
         for name, (lb, _) in self.tabs.items():
-            self.add_tip(lb, TIPS.get(name, ""))
+            self.add_tip(lb, TIPS.get("tab " + name, ""))
         self.current_tab = None; self.select_tab("Home")
         self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
@@ -2774,7 +2866,7 @@ class App(tk.Tk):
 
     def select_tab(self, name):
         """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
-        if self.erasing and name != "Home": self.erase_off()
+        if self.erasing and name != "Erase": self.erase_off()
         for n, (lb, line) in self.tabs.items():
             on = n == name
             lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
