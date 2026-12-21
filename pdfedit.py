@@ -649,20 +649,22 @@ def underlined_chars(page, span):
     m = underline_marks(page, span)
     return [any(q.x0 - 0.5 <= (c["bbox"][0] + c["bbox"][2]) / 2 <= q.x1 + 0.5 for q in m) for c in span["chars"]]
 
-def restyle_span(doc, pno, span, lines, size, rgb):
+def restyle_span(doc, pno, span, lines, size, rgb, family=None):
     """Rewrite one text run with new styles (bold / italic / underline per word), size and colour, at the same
     place. Parts in the run's own style keep its own font (when it has all the letters); bold or italic parts
-    use that family's bold / italic from the computer (or the closest standard PDF font)."""
+    use that family's bold / italic from the computer (or the closest standard PDF font). family: another
+    font family from the computer to write the whole run in (None = keep the run's own)."""
     page = doc[pno]
     ob, oi = span_style(span)
     text = "".join(t for line in lines for t, *_ in line)
     found = find_font(span["font"], span.get("flags", 0))[1]           # (a piece's own colour wins over rgb)
-    family = (found.get("famname") if found else None) or span["font"]
+    own = not family
+    family = family or (found.get("famname") if found else None) or span["font"]
     fonts = {}
     def pick(bo, it):
         if (bo, it) not in fonts:
             f = None
-            if (bo, it) == (ob, oi):
+            if own and (bo, it) == (ob, oi):
                 f = pick_font(doc, page, span, text)[0]          # the run's own font
                 if isinstance(f, Type3Font) or not hasattr(f, "text_length"): f = None
             fonts[bo, it] = (f, span["font"]) if f else font_for(family, bo, it)
@@ -3657,6 +3659,75 @@ class App(tk.Tk):
         return i, None
 
     BORDER_GRIP = 4                                       # pixels either side of a text box's border that grab it
+    SNAP = 7                                              # pixels: closer than this to another item's edge = aligned
+    GUIDE = "#e0218a"                                     # colour of the alignment lines
+
+    def page_items(self, i):
+        """The texts and (movable) pictures of page i."""
+        if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
+        if not hasattr(self, "pics"): self.pics = {}
+        if i not in self.pics:
+            try:
+                area = abs(self.doc[i].rect)
+                self.pics[i] = [q for q in page_pictures(self.doc[i]) if abs(q["bbox"] & self.doc[i].rect) < 0.85 * area]
+            except Exception:
+                self.pics[i] = []
+        return [s for s in self.spans[i] if s["text"].strip()] + self.pics[i]
+
+    def snap_lines(self, i, skip=None):
+        """Edges of the other items on page i, on screen: ([(x, box)], [(y, box)]) - left / right and top / bottom."""
+        items = self.page_items(i)
+        key = (i, self.zoom, self.lefts[i], self.tops[i], id(skip), id(self.spans[i]), id(self.pics[i]))
+        got = getattr(self, "_snap", None)
+        if got and got[0] == key: return got[1]
+        xs, ys = [], []
+        for it in items:
+            if it is skip: continue
+            b = self.span_box(i, it)
+            if b[2] - b[0] < 1 or b[3] - b[1] < 1: continue
+            xs += [(b[0], b), (b[2], b)]; ys += [(b[1], b), (b[3], b)]
+        self._snap = (key, (xs, ys))
+        return xs, ys
+
+    def snap(self, values, lines):
+        """The shift (closest first) that lines one of values up with one of lines, and that line: (shift, (v, box))
+        or (0, None) when none is within SNAP pixels."""
+        best = (self.SNAP + 0.01, None)
+        for v in values:
+            for t in lines:
+                if abs(t[0] - v) < abs(best[0]): best = (t[0] - v, t)
+        return best if best[1] else (0, None)
+
+    def draw_guides(self, i, gx=None, gy=None, box=None, cross=None):
+        """Alignment lines: a line through x = gx[0] / y = gy[0], from the item it lines up with (gx[1] / gy[1])
+        to box. cross: (x, y) of the Add Text point - its lines run over the whole page, pink where aligned."""
+        self.cv.delete("guide")
+        L, T = self.lefts[i], self.tops[i]; r = self.doc[i].rect
+        R, B = L + r.width * self.zoom, T + r.height * self.zoom
+        if cross:
+            x, y = cross
+            self.cv.create_line(x, T, x, B, fill=self.GUIDE if gx else "#7aa7e6", dash=() if gx else (4, 3), tags="guide")
+            self.cv.create_line(L, y, R, y, fill=self.GUIDE if gy else "#7aa7e6", dash=() if gy else (4, 3), tags="guide")
+        for g, vertical in ((gx, True), (gy, False)):
+            if not g or not g[1]: continue
+            v, other = g[0], g[1][1]
+            if cross:                                      # mark the item it lines up with
+                self.cv.create_rectangle(*other, outline=self.GUIDE, dash=(2, 2), tags="guide"); continue
+            boxes = [other] + ([box] if box else [])
+            if vertical:
+                self.cv.create_line(v, min(b[1] for b in boxes) - 6, v, max(b[3] for b in boxes) + 6, fill=self.GUIDE, tags="guide")
+            else:
+                self.cv.create_line(min(b[0] for b in boxes) - 6, v, max(b[2] for b in boxes) + 6, v, fill=self.GUIDE, tags="guide")
+        self.cv.tag_raise("guide")
+
+    def add_point(self, e):
+        """Where Add Text would put the text for this mouse position: (page, x, y) on screen, lined up with a
+        nearby item's left / right edge and top / bottom when close, and the lines it lines up with."""
+        i = self.page_at(self.cv.canvasy(e.y))
+        x, y = self._clamp(i, e)
+        xs, ys = self.snap_lines(i)
+        dx, gx = self.snap([x], xs); dy, gy = self.snap([y], ys)
+        return i, x + dx, y + dy, (x + dx, gx) if gx else None, (y + dy, gy) if gy else None
 
     def border_at(self, e):
         """(page, text run or picture) whose blue box border is under the mouse (within BORDER_GRIP pixels),
@@ -3715,7 +3786,11 @@ class App(tk.Tk):
         return None, None
 
     def hover(self, e):
-        if self.erasing or self.adding: return self.cv.config(cursor="crosshair")
+        if self.adding and self.tops:                      # Add Text: show where the text will start
+            i, x, y, gx, gy = self.add_point(e)
+            self.draw_guides(i, gx, gy, cross=(x, y))
+            return self.cv.config(cursor="crosshair")
+        if self.erasing: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
         if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
             i, s, r = self.hl_item
@@ -3827,17 +3902,22 @@ class App(tk.Tk):
         x0, y0, x1, y1 = m["box"]                          # keep the text on its page
         dx = min(max(dx, self.lefts[i] - x0), self.lefts[i] + p.width * self.zoom - x1)
         dy = min(max(dy, self.tops[i] - y0), self.tops[i] + p.height * self.zoom - y1)
+        xs, ys = self.snap_lines(i, skip=m["span"])        # line up with nearby items' edges when close
+        sx, gx = self.snap([x0 + dx, x1 + dx], xs); sy, gy = self.snap([y0 + dy, y1 + dy], ys)
+        dx += sx; dy += sy
+        nb = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        self.draw_guides(i, (gx[0], gx) if gx else None, (gy[0], gy) if gy else None, box=nb)
         self.cv.move("moveghost", dx - m["d"][0], dy - m["d"][1])
         m["d"] = (dx, dy)
 
     def move_cancel(self, note="Move cancelled"):
-        self.moving = None; self.cv.delete("moveghost"); self.cv.config(cursor=""); self._note_until = 0
+        self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self.cv.config(cursor=""); self._note_until = 0
         self.say(note)
 
     def move_release(self, e):
         m = self.moving
         self.move_drag(e)
-        dx, dy = m["d"]
+        dx, dy = m["d"]; self.cv.delete("guide")
         if abs(dx) < 2 and abs(dy) < 2: return self.move_cancel("Not moved")
         i, s = m["page"], m["span"]
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
@@ -3854,7 +3934,7 @@ class App(tk.Tk):
             self.config(cursor=""); self.move_cancel("Could not move it")
             return self.error("Move", f"Could not move the {'picture' if picture else 'text'}:\n{ex}")
         self.config(cursor="")
-        self.moving = None; self.cv.delete("moveghost"); self._note_until = 0
+        self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self._note_until = 0
         reset_cache()
         self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         if picture:
@@ -3995,7 +4075,7 @@ class App(tk.Tk):
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         try:
             if got["restyled"]:
-                note = restyle_span(self.doc, i, s, got["lines"], got["size"], got["rgb"])
+                note = restyle_span(self.doc, i, s, got["lines"], got["size"], got["rgb"], got.get("family"))
             else:
                 note = edit_span(self.doc, i, s, got["text"])  # only the words changed: original font as before
         except Exception as ex:
@@ -4021,19 +4101,18 @@ class App(tk.Tk):
         for c, u in zip(s["chars"], ul):
             if start_runs and start_runs[-1][3] == u: start_runs[-1] = (start_runs[-1][0] + c["c"], ob, oi, u, rgb0)
             else: start_runs.append((c["c"], ob, oi, u, rgb0))
-        tk.Label(d, text=f"Font: {s['font']}   {size0:g} pt", anchor="w", font=self.ui_font).pack(fill="x", padx=16, pady=(14, 6))
-        box = self.rich_box(d, start_runs or [(s["text"], ob, oi, False, rgb0)], height=2, width=max(46, len(s["text"]) + 5),
+        self.text_window_top(d, "Edit the text")
+        box = self.rich_box(d, start_runs or [(s["text"], ob, oi, False, rgb0)], height=4, width=max(46, len(s["text"]) + 5),
                             colour=rgb0)
-        box.tb.pack(fill="x", padx=16)
-        row = tk.Frame(d); row.pack(fill="x", padx=16, pady=(10, 0))
-        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
-        size = tk.StringVar(d, value=f"{size0:g}")
-        tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
-        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
-        crow = box.colours(d); crow.pack(fill="x", padx=16, pady=(10, 0))
-        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=16, pady=(10, 0))
+        box.tb.pack(fill="x", padx=20)
+        found = find_font(s["font"], s.get("flags", 0))[1]
+        cur_name = (found.get("famname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
+        current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
+        families = [current] + [f for f in (font_families() or []) if f != cur_name]
+        fam, size, style_widgets, _ = self.text_controls(d, box, families, current, f"{size0:g}")
+        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=20, pady=(12, 0))
         detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70)
-        detail.pack(fill="x", padx=16, pady=(2, 0))
+        detail.pack(fill="x", padx=20, pady=(2, 0))
         exact_std = onote.startswith("standard") and norm(onote[18:]) in (norm(s["font"]), "times" if norm(s["font"]) == "timesroman" else "")
         def restyled():
             lines = box.lines()
@@ -4042,10 +4121,14 @@ class App(tk.Tk):
             except ValueError: n = size0
             now = [u for line in lines for t, _, _, u, _ in line for _ in t]
             recoloured = any(any(abs(a - b) > 0.01 for a, b in zip(c, rgb0)) for line in lines for *_, c in line)
-            return (len(lines) > 1 or styles - {(ob, oi)} or now != ul or abs(n - size0) > 0.05 or recoloured)
+            return (len(lines) > 1 or styles - {(ob, oi)} or now != ul or abs(n - size0) > 0.05 or recoloured
+                    or fam.get() != current)
         def check(*_):
             t = box.tb.get("1.0", "end-1c") or " "
-            if restyled():
+            if fam.get() != current:
+                head, more, col = (f"\u270e  New font: the text is written again in {fam.get()}", "Bold / italic parts "
+                                   "use that font's bold / italic from your computer.", DIALOG_COLOR)
+            elif restyled():
                 head, more, col = ("\u270e  New style: the text is written again in this style", "Plain parts keep the "
                                    "original font where it has the letters; bold / italic parts use that font's bold / "
                                    "italic from your computer.", DIALOG_COLOR)
@@ -4058,9 +4141,9 @@ class App(tk.Tk):
             info.config(text=head, fg=col); detail.config(text=more, fg="#333")
         box.tb.bind("<KeyRelease>", lambda e: d.after_idle(check), add="+")
         box.tb.bind("<ButtonRelease-1>", lambda e: d.after(50, check), add="+")
-        for w in list(row.winfo_children()) + list(sty.winfo_children()) + list(crow.winfo_children()):   # (re-check)
+        for w in style_widgets:                                # (re-check after a click on a style)
             w.bind("<ButtonRelease-1>", lambda e: d.after(80, check), add="+")
-        size.trace_add("write", lambda *a: check()); box.on_colour = check
+        size.trace_add("write", lambda *a: check()); fam.trace_add("write", lambda *a: check()); box.on_colour = check
         res = [None]
         def ok(e=None):
             lines = box.lines()
@@ -4069,12 +4152,11 @@ class App(tk.Tk):
             except ValueError: n = 0
             if not 4 <= n <= 200:
                 info.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
-            res[0] = dict(text=text, lines=lines, size=n, rgb=rgb0, restyled=bool(restyled()))
+            res[0] = dict(text=text, lines=lines, size=n, rgb=rgb0, restyled=bool(restyled()),
+                          family=None if fam.get() == current else fam.get())
             d.destroy(); return "break"
-        bf = tk.Frame(d); bf.pack(pady=14)
-        tk.Button(bf, text="OK", width=12, font=self.ui_bold, command=ok).pack(side="left", padx=6)
-        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
-        box.tb.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        self.text_window_buttons(d, ok, "OK")
+        box.tb.bind("<Return>", ok)
         check(); center_on_screen(d, self)
         box.tb.focus_set(); box.tb.tag_add("sel", "1.0", "end-1c"); box.refresh(); d.grab_set(); self.wait_window(d)
         return res[0]
@@ -4504,18 +4586,18 @@ class App(tk.Tk):
         self.say("Add Text: click on the page where the text should start   (Esc to cancel)"); self._note_until = time.time() + 3600
 
     def add_text_off(self, note=None):
-        self.adding = False; self.cv.config(cursor="")
+        self.adding = False; self.cv.config(cursor=""); self.cv.delete("guide")
         self.add_btn.config(relief="flat", bg=self.add_btn.normal[0], fg=self.add_btn.normal[1])
         self._note_until = 0
         if note: self.say(note)
 
     def add_text_at(self, e):
-        i = self.page_at(self.cv.canvasy(e.y))
-        x, y = self._clamp(i, e)
+        i, x, y, gx, gy = self.add_point(e)                 # (lined up with a nearby item, as the lines show)
+        self.draw_guides(i, gx, gy, cross=(x, y))
         at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
         self.cv.create_line(x, y, x, y + 14 * self.zoom, fill="#2a7de1", width=2, tags="addmark")
         choice = self.ask_add_text()
-        self.cv.delete("addmark"); self.add_text_off()
+        self.cv.delete("addmark"); self.cv.delete("guide"); self.add_text_off()
         if not choice: return self.say("Add Text cancelled")
         lines, family, size, rgb = choice
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
@@ -4667,27 +4749,44 @@ class App(tk.Tk):
         box.typing_colour = lambda: typing["colour"]
         return box
 
+    def text_controls(self, d, box, families, family, size_value):
+        """The part both text windows share, under the text box: Font, Size, B / I / U, then the colour row.
+        Returns (font variable, size variable, the widgets whose clicks change the style)."""
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
+        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
+        fam = tk.StringVar(d, value=family)
+        cb = ttk.Combobox(row, textvariable=fam, values=families, state="readonly", font=self.ui_font,
+                          width=min(34, max(22, len(family) + 2)))
+        cb.pack(side="left", padx=(6, 14))
+        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
+        size = tk.StringVar(d, value=size_value)
+        tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
+        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
+        crow = box.colours(d); crow.pack(fill="x", padx=20, pady=(12, 0))
+        return fam, size, list(row.winfo_children()) + list(sty.winfo_children()) + list(crow.winfo_children()), cb
+
+    def text_window_top(self, d, title):
+        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        tk.Label(d, text="To style some words: select them, then click B, I, U or a colour.",
+                 font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
+
+    def text_window_buttons(self, d, ok, label):
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 16))
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
+        tk.Button(bf, text=label, width=10, font=self.ui_bold, padx=6, command=ok).pack(side="right", padx=4)
+        d.bind("<Escape>", lambda e: d.destroy())
+
     def ask_add_text(self):
         """The Add Text window: the text (words can be made bold, italic or underlined one by one), font,
         size and colour. Remembers the last font, size and colour. Returns (lines, family, size, rgb) or None."""
         prev = getattr(self, "add_prefs", None) or {}
         d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="What should the text say?", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
-        tk.Label(d, text="To style some words: select them, then click B, I, U or a colour.",
-                 font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
+        self.text_window_top(d, "What should the text say?")
         box = self.rich_box(d, colour=prev.get("rgb", (0, 0, 0))); box.tb.pack(fill="x", padx=20)
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
         families = font_families() or ["Helvetica", "Times", "Courier"]
         default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
                         if f in families), families[0])
-        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
-        fam = tk.StringVar(d, value=default)
-        ttk.Combobox(row, textvariable=fam, values=families, state="readonly", width=24, font=self.ui_font).pack(side="left", padx=(6, 14))
-        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
-        size = tk.StringVar(d, value=str(prev.get("size", 12)))
-        tk.Spinbox(row, from_=4, to=200, textvariable=size, width=5, font=self.ui_font).pack(side="left", padx=(6, 14))
-        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
-        crow = box.colours(d); crow.pack(fill="x", padx=20, pady=(12, 0))
+        fam, size, _, _ = self.text_controls(d, box, families, default, str(prev.get("size", 12)))
         err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
                        font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
         err.pack(fill="x", padx=20, pady=(12, 0))
@@ -4702,10 +4801,8 @@ class App(tk.Tk):
             res[0] = (lines, fam.get(), n, box.typing_colour())
             self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=box.typing_colour())
             d.destroy(); return "break"
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 16))
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        tk.Button(bf, text="Add text", font=self.ui_bold, padx=12, command=ok).pack(side="right", padx=4)
-        box.tb.bind("<Control-Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        self.text_window_buttons(d, ok, "Add text")
+        box.tb.bind("<Control-Return>", ok)
         center_on_screen(d, self); box.tb.focus_set(); d.grab_set(); self.wait_window(d)
         return res[0]
 
