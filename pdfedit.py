@@ -517,7 +517,7 @@ def page_letters(page):
             if c["c"].strip(): found.setdefault(c["c"], []).append(c["origin"])
     return found
 
-def edit_span(doc, pno, span, text):
+def edit_span(doc, pno, span, text, shift=None):
     """Replace one text run with new text, same position, size, colour and (if possible) font.
     Erasing works by area, so neighbouring text that overlaps that area (e.g. a separate 'İ' inside
     'TARİH') is erased too; such letters are drawn again afterwards, in their own font and place."""
@@ -542,12 +542,23 @@ def edit_span(doc, pno, span, text):
             put_chars(doc, page, of, lost, osize, ohs, orgb)
     if text:
         size, hs, tc, rgb = text_style(span, font)
-        x, y = span["origin"]; pos = []
-        for c in text:                      # letter by letter, positions include the original stretch and spacing
-            pos.append((span["origin"][0] + (x - span["origin"][0]) * hs, y, c))
-            x += font.text_length(c, fontsize=size) + tc / hs
+        if shift:                           # moved: every letter exactly as it was, just somewhere else
+            dx, dy = shift
+            pos = [(c["origin"][0] + dx, c["origin"][1] + dy, c["c"]) for c in span["chars"]]
+        else:
+            x, y = span["origin"]; pos = []
+            for c in text:                  # letter by letter, positions include the original stretch and spacing
+                pos.append((span["origin"][0] + (x - span["origin"][0]) * hs, y, c))
+                x += font.text_length(c, fontsize=size) + tc / hs
         put_chars(doc, page, font, pos, size, hs, rgb)
     return note
+
+def move_span(doc, pno, span, dx, dy):
+    """Move one text run by (dx, dy) on the page as shown (same letters, font, size and colour)."""
+    page = doc[pno]
+    m = page.derotation_matrix                # shown on screen -> as stored in the PDF (rotated pages)
+    d = pymupdf.Point(dx, dy) * m - pymupdf.Point(0, 0) * m
+    return edit_span(doc, pno, span, span["text"], shift=(d.x, d.y))
 
 FLATTEN_MODES = {      # Flatten window: options from the smallest file to the largest
     "standard": ("Standard (small)",
@@ -2887,6 +2898,7 @@ class App(tk.Tk):
         self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
+        self.moving = None                                 # moving a text run (press on its box border)
         self.erase_kind = "Erase"
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
@@ -2957,7 +2969,7 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: self.erasing and self.erase_off(f"{self.erase_kind} cancelled"),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -3367,36 +3379,122 @@ class App(tk.Tk):
 
     # --- editing ---
 
+    def span_box(self, i, s):
+        """Where text run s of page i is on the screen (canvas coordinates), rotated pages included."""
+        r = (pymupdf.Rect(s["bbox"]) * self.doc[i].rotation_matrix).normalize()
+        return (self.lefts[i] + r.x0 * self.zoom, self.tops[i] + r.y0 * self.zoom,
+                self.lefts[i] + r.x1 * self.zoom, self.tops[i] + r.y1 * self.zoom)
+
     def span_at(self, e):
         if not self.tops: return None, None
         cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
-        x, y = (cx - self.lefts[i]) / self.zoom, (cy - self.tops[i]) / self.zoom
         if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
-        return i, next((s for s in self.spans[i] if pymupdf.Rect(s["bbox"]).contains((x, y))), None)
+        for s in self.spans[i]:
+            x0, y0, x1, y1 = self.span_box(i, s)
+            if x0 <= cx <= x1 and y0 <= cy <= y1: return i, s
+        return i, None
+
+    BORDER_GRIP = 4                                       # pixels either side of a text box's border that grab it
+
+    def border_at(self, e):
+        """(page, text run) whose blue box border is under the mouse (within BORDER_GRIP pixels), or (None, None)."""
+        if not self.tops: return None, None
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
+        g = self.BORDER_GRIP
+        for s in self.spans[i]:
+            x0, y0, x1, y1 = self.span_box(i, s)
+            inside_outer = x0 - g <= cx <= x1 + g and y0 - g <= cy <= y1 + g
+            inside_inner = x0 + g < cx < x1 - g and y0 + g < cy < y1 - g
+            if inside_outer and not inside_inner: return i, s
+        return None, None
 
     def hover(self, e):
         if self.erasing: return self.cv.config(cursor="crosshair")
-        i, s = self.span_at(e); self.cv.delete("hl")
+        if getattr(self, "moving", None): return
+        bi, bs = self.border_at(e)
+        i, s = (bi, bs) if bs else self.span_at(e)
+        self.cv.delete("hl")
         if s:
-            x0, y0, x1, y1 = [v * self.zoom for v in s["bbox"]]
-            ox, oy = self.lefts[i], self.tops[i]
-            self.cv.create_rectangle(x0 + ox, y0 + oy, x1 + ox, y1 + oy, outline="#2a7de1", tags="hl")
-        self.cv.config(cursor="xterm" if s else "")
+            self.cv.create_rectangle(*self.span_box(i, s), outline="#2a7de1", width=2 if bs else 1, tags="hl")
+        self.cv.config(cursor="fleur" if bs else "xterm" if s else "")
 
     def press(self, e):
-        """Mouse down: on text, edit it; anywhere else, start moving the view (drag to pan)."""
+        """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
+        start moving the view (drag to pan)."""
         if self.erasing: return self.erase_press(e)
+        if self.doc:
+            bi, bs = self.border_at(e)
+            if bs: return self.move_start(bi, bs, e)
         if self.doc and self.span_at(e)[1]: return self.click(e)
         self.panning = True; self.cv.scan_mark(e.x, e.y); self.cv.config(cursor="fleur")
 
     def drag(self, e):
         if self.erase_start: return self.erase_drag(e)
+        if getattr(self, "moving", None): return self.move_drag(e)
         if self.panning: self.cv.scan_dragto(e.x, e.y, gain=1)     # the page follows the mouse
 
     def release(self, e):
         if self.erase_start: return self.erase_release(e)
+        if getattr(self, "moving", None): return self.move_release(e)
         if self.panning:
             self.panning = False; self.cv.config(cursor=""); self.hover(e)
+
+    # --- Move text: press on the blue box's border, drag, release ---
+
+    def move_start(self, i, s, e):
+        box = self.span_box(i, s)
+        self.moving = dict(page=i, span=s, start=(self.cv.canvasx(e.x), self.cv.canvasy(e.y)), box=box, d=(0, 0))
+        self.cv.delete("hl")
+        got = self.imgs.get(i)                             # a copy of the text follows the mouse
+        if got and got[1] == self.zoom:
+            from PIL import Image
+            pix = got[2]
+            src = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            c = [round(box[0] - self.lefts[i]), round(box[1] - self.tops[i]), round(box[2] - self.lefts[i]), round(box[3] - self.tops[i])]
+            part = src.crop(tuple(c))
+            if part.width > 0 and part.height > 0:
+                self.moving["photo"] = tk.PhotoImage(data=b"P6 %d %d 255\n" % part.size + part.tobytes())
+                self.cv.create_image(c[0] + self.lefts[i], c[1] + self.tops[i], image=self.moving["photo"], anchor="nw",
+                                     tags="moveghost")
+        self.cv.create_rectangle(*box, outline="#2a7de1", width=2, dash=(6, 3), tags="moveghost")
+        self.cv.config(cursor="fleur")
+        self.say("Move text: drag to the new place and let go   (Esc to cancel)"); self._note_until = time.time() + 3600
+
+    def move_drag(self, e):
+        m = self.moving; i = m["page"]
+        p = self.doc[i].rect
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        dx, dy = cx - m["start"][0], cy - m["start"][1]
+        x0, y0, x1, y1 = m["box"]                          # keep the text on its page
+        dx = min(max(dx, self.lefts[i] - x0), self.lefts[i] + p.width * self.zoom - x1)
+        dy = min(max(dy, self.tops[i] - y0), self.tops[i] + p.height * self.zoom - y1)
+        self.cv.move("moveghost", dx - m["d"][0], dy - m["d"][1])
+        m["d"] = (dx, dy)
+
+    def move_cancel(self, note="Move cancelled"):
+        self.moving = None; self.cv.delete("moveghost"); self.cv.config(cursor=""); self._note_until = 0
+        self.say(note)
+
+    def move_release(self, e):
+        m = self.moving
+        self.move_drag(e)
+        dx, dy = m["d"]
+        if abs(dx) < 2 and abs(dy) < 2: return self.move_cancel("Not moved")
+        i, s = m["page"], m["span"]
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            move_span(self.doc, i, s, dx / self.zoom, dy / self.zoom)
+        except Exception as ex:
+            self.config(cursor=""); self.move_cancel("Could not move the text")
+            return self.error("Move text", f"Could not move the text:\n{ex}")
+        self.config(cursor="")
+        self.moving = None; self.cv.delete("moveghost"); self._note_until = 0
+        reset_cache()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "…"
+        self.say(f"Moved “{t}”.   (Undo to move it back)")
 
     # --- Erase: click the button, drag one rectangle, release: everything inside is deleted ---
 
