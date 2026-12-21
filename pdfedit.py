@@ -1146,11 +1146,16 @@ def _maxdiff(a, b):
     return ImageChops.lighter(ImageChops.lighter(r, g), b_)
 
 def _threshold(diff, where, k=4.0, floor=8):
-    """A level that the background's own grain rarely reaches: mean + k * spread of diff over where."""
-    from PIL import ImageStat
+    """A level that the background's own grain rarely reaches, learnt from diff over where. Only the median
+    is used (grain levels are spread like a half bell curve, so k * 1.5 medians is about k times the grain),
+    so neighbouring letters covering up to half of the surroundings don't raise the level."""
     if not where.getbbox(): return floor * 2
-    st = ImageStat.Stat(diff, where)
-    return max(floor, st.mean[0] + k * st.stddev[0])
+    hist = diff.histogram(mask=where)
+    total, run, med = sum(hist), 0, 0
+    for v, n in enumerate(hist):
+        run += n
+        if run >= 0.5 * total: med = v; break
+    return max(floor, med * 1.5 * k + k)
 
 def _lum_offset(a, b, blur=2):
     """|brightness of a - brightness of b|, averaged over a few pixels so the paper's grain cancels out
@@ -1175,26 +1180,31 @@ def _ink_mask(crop, inner):
     bw, bh = inner[2] - inner[0], inner[3] - inner[1]
     inside = Image.new("L", (w, h), 0); inside.paste(255, inner)
     outside = ImageChops.invert(inside)
-    # strong marks: clearly darker, lighter or another colour than a median background wide enough to
-    # ignore strokes; the grain level is learnt outside the area
-    eff = max(15, min(200, int(min(bw, bh) * 0.6)))
-    f = max(1, eff // 9)                                    # median on a small copy: fast at any size
+    # strong marks: ink darker than the paper (black or coloured). The paper is found by closing up every
+    # dark stroke thinner than a window, which works however densely the letters are packed.
+    eff = max(9, min(61, int(min(bw, bh) / 3)))
+    f = max(1, eff // 9)                                    # on a small copy: fast at any size
+    k = max(3, (eff // f) | 1)
     small = crop.resize((max(1, w // f), max(1, h // f)), Image.BOX)
-    bg = small.filter(ImageFilter.MedianFilter(max(3, (eff // f) | 1))).resize((w, h), Image.BILINEAR)
-    d1 = _maxdiff(crop, bg).filter(ImageFilter.BoxBlur(1))
+    bg = small.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))
+    bg = bg.filter(ImageFilter.BoxBlur(1)).resize((w, h), Image.BILINEAR)
+    r_, g_, b_ = ImageChops.subtract(bg, crop).split()      # how much darker than the paper, in any colour
+    d1 = ImageChops.lighter(ImageChops.lighter(r_, g_), b_).filter(ImageFilter.BoxBlur(1))
     t1 = _threshold(d1, outside, 4.0, 20)
-    m1 = ImageChops.multiply(d1.point(lambda v: 255 if v > t1 else 0), inside)
+    marks = d1.point(lambda v: 255 if v > t1 else 0)
+    others = _grow(ImageChops.multiply(marks, outside), 3)   # neighbouring letters etc. outside the area
+    m1 = ImageChops.multiply(marks, inside)
     faint = not m1.getbbox()
     if faint:
         # nothing strong: look for faint marks (white or pale text on a light background). The background
         # is rebuilt from around the area only, so even big letters that fill it are found.
         bg = _pushpull(crop, outside)
         grain = _lum_offset(crop, crop.filter(ImageFilter.GaussianBlur(6)))
-        t1 = _threshold(grain, outside, 5.0, 4)
+        t1 = _threshold(grain, outside, 1.75, 5)            # just above the grain (about 7 on typical paper)
         d1 = _lum_offset(crop, bg)
         m1 = ImageChops.multiply(d1.point(lambda v: 255 if v > t1 else 0), inside)
         m1 = m1.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))   # drop single specks
-        if not m1.getbbox(): return None
+        if not m1.getbbox(): return None, None
     # stroke width (2 * area / outline) sets how far the soft edges reach
     area = ImageStat.Stat(m1).sum[0] / 255
     edge = ImageStat.Stat(ImageChops.subtract(m1, m1.filter(ImageFilter.MinFilter(3)))).sum[0] / 255
@@ -1210,9 +1220,9 @@ def _ink_mask(crop, inner):
     m2 = ImageChops.multiply(m2, _grow(near, grow))   # only around real marks
     mask = ImageChops.lighter(m1, m2)
     mask = _grow(mask, grow)                                # take in the soft edge, glow and JPEG ringing
-    return ImageChops.multiply(mask, inside)
+    return ImageChops.multiply(mask, inside), others
 
-def _best_source(crop, mask):
+def _best_source(crop, mask, avoid=None):
     """The box of crop, beside the marks and free of them, whose texture best continues the hole's edge.
     Searched on a small copy first, then refined. (None, pad) if there is no such place."""
     from PIL import Image, ImageChops, ImageStat
@@ -1233,7 +1243,8 @@ def _best_source(crop, mask):
         return best
     s = max(1, max(w, h) // 160)                            # coarse search on a small copy
     sm = lambda im, rs: im.resize((max(1, w // s), max(1, h // s)), rs)
-    c_s, m_s, r_s = sm(crop, Image.BOX), sm(mask, Image.BOX).point(lambda v: 255 if v else 0), sm(ring, Image.BOX)
+    block = mask if avoid is None else ImageChops.lighter(mask, avoid)   # never copy from marks or other letters
+    c_s, m_s, r_s = sm(crop, Image.BOX), sm(block, Image.BOX).point(lambda v: 255 if v else 0), sm(ring, Image.BOX)
     pd_s = tuple(v // s for v in pad); bw_s, bh_s = max(1, bw // s), max(1, bh // s)
     W, H = c_s.size
     step = max(1, max(bw_s, bh_s) // 16)
@@ -1243,14 +1254,14 @@ def _best_source(crop, mask):
     if coarse is None: return None, pad
     cx, cy = coarse[0] * s, coarse[1] * s                   # refine around it at full size
     r = max(2, s * step)
-    fine = search(crop, mask, ring, pad, [(cx + dx, cy + dy) for dy in range(-r, r + 1, max(1, r // 4))
+    fine = search(crop, block, ring, pad, [(cx + dx, cy + dy) for dy in range(-r, r + 1, max(1, r // 4))
                                          for dx in range(-r, r + 1, max(1, r // 4))])
     dx, dy = fine or (cx, cy)
     src = (pad[0] + dx, pad[1] + dy, pad[2] + dx, pad[3] + dy)
-    if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h or mask.crop(src).getbbox(): return None, pad
+    if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h or block.crop(src).getbbox(): return None, pad
     return src, pad
 
-def _rebuild(crop, mask, extra=2):
+def _rebuild(crop, mask, extra=2, avoid=None):
     """crop with the masked pixels replaced by background: the colours and shading continue smoothly
     from around the hole (nothing of the old marks leaks in), and the fine texture (paper grain,
     patterns) is copied from the nearby spot that matches the hole's edge best. The repair reaches
@@ -1258,10 +1269,11 @@ def _rebuild(crop, mask, extra=2):
     glow) blends away instead of outlining them."""
     from PIL import Image, ImageFilter, ImageChops, ImageMath
     region = _grow(mask, extra)
-    known = ImageChops.invert(region)
-    smooth = _pushpull(crop, known)
-    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), known)
-    src, pad = _best_source(crop, region)
+    if avoid is not None: avoid = ImageChops.subtract(avoid, region)       # other letters: not part of the hole
+    known = ImageChops.invert(region if avoid is None else ImageChops.lighter(region, avoid))
+    smooth = _pushpull(crop, known)                                        # colours from clean paper only
+    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), ImageChops.invert(region))
+    src, pad = _best_source(crop, region, avoid)
     if src is None:
         fill = smooth
     else:
@@ -1335,10 +1347,10 @@ def _clean_image(doc, page, xref, matrix, r):
     im = Image.frombytes("L" if pix.n == 1 else "RGB", (W, H), pix.samples)
     crop = im.crop((*c0, *c1)).convert("RGB")
     inner = (x0 - c0[0], y0 - c0[1], x1 - c0[0], y1 - c0[1])
-    mask = _ink_mask(crop, inner)
+    mask, others = _ink_mask(crop, inner)
     if mask is None: return False
     jpeg = info.get("ext") in ("jpeg", "jpg", "jpx")
-    fixed = _rebuild(crop, mask, extra=8 if jpeg else 2)    # JPEG: colours bleed up to a block (8 px) around marks
+    fixed = _rebuild(crop, mask, extra=8 if jpeg else 2, avoid=others)    # JPEG: colours bleed up to a block (8 px) around marks
     im.paste(fixed.convert(im.mode), c0)
     one_bit = info.get("bpc") == 1 and pix.n == 1
     _set_image_pixels(doc, _private_image(doc, page, xref), im, info.get("ext") in ("jpeg", "jpg"), one_bit)
