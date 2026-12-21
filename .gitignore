@@ -1,0 +1,18 @@
+# Your own data - never commit
+passwords.txt
+settings.json
+
+# Bundled Python runtime (it ships in the release zip, not in the repository)
+runtime/
+
+# Fonts you add yourself (many fonts may not be shared)
+fonts/*
+!fonts/README.txt
+
+# Python
+__pycache__/
+*.pyc
+
+# Release output
+dist/
+*.zip

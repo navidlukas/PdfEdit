@@ -1,0 +1,3339 @@
+"""PdfEdit - a small PDF viewer with click-to-edit text that keeps the original font."""
+import os, re, sys, threading, time
+
+# ---------- right-click Combine / Convert: gather the files of all selected items ----------
+# Windows starts PdfEdit once for every selected file. The first copy listens on a local-only port and
+# gathers the files; every other copy hands its file to it and exits at once, before loading anything heavy.
+HANDOFF_PORTS = {"--combine": 47861, "--convert": 47862}
+
+def _handoff():
+    if len(sys.argv) < 3 or sys.argv[1] not in HANDOFF_PORTS: return None
+    import socket
+    port = HANDOFF_PORTS[sys.argv[1]]
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        srv.bind(("127.0.0.1", port)); srv.listen(128)
+        return srv                                        # this copy gathers the files
+    except OSError:
+        srv.close()
+    data = ("\n".join(os.path.abspath(p) for p in sys.argv[2:]) + "\n").encode("utf-8")
+    for _ in range(50):                                   # another copy is gathering: hand our files over
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as c:
+                c.sendall(data)
+            sys.exit(0)
+        except OSError:
+            time.sleep(0.1)
+    return None                                           # it couldn't be reached: do it ourselves
+
+HANDOFF = _handoff() if __name__ == "__main__" else None   # worker processes re-run this file: not there
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import tkinter.font as tkfont
+import json
+import pymupdf
+
+BG = "#1D1D1D"          # dark grey around the page
+HISTORY = 5             # undo / redo steps kept
+M = 16                  # margin around the page (px)
+RASTER_DPI = 300        # Flatten "Standard": resolution of the page images (300 = sharp text, good for OCR later)
+MAX_DPI = 600           # Flatten "As current document" / "Lossless": highest resolution used for detailed images
+JPEG_QUALITY = 95       # Flatten: JPEG quality for pages with photos (95 = visually lossless)
+READABLE_DPI = 150      # Flatten with a size limit: page images stay at least this sharp unless the user agrees
+
+# ---------- core editing (no GUI) ----------
+
+def norm(name):
+    """'ABCDEF+Arial-BoldMT' -> 'arialbold' so PDF and Windows font names can be compared."""
+    name = re.sub(r"^[A-Z]{6}\+", "", name or "").lower()
+    name = re.sub(r"(mt|ps)$", "", re.sub(r"[^a-z0-9]", "", name))
+    return name
+
+# ---------- font folders ----------
+# Searched in this order: the "fonts" folder next to this program (fonts you supply yourself, may have
+# subfolders), then the Windows fonts folder and the per-user fonts folder of the computer it runs on.
+APP_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+FONT_DIRS = [os.path.join(APP_DIR, "fonts"),
+             os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+             os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts") if os.environ.get("LOCALAPPDATA") else ""]
+FONT_EXTS = (".ttf", ".otf", ".ttc", ".otc")
+
+# Used only when the PDF's own font is not stored in the PDF and not found in the font folders:
+# a free font with the same letter widths (or a similar look), if you put it in the fonts folder.
+# (Helvetica, Times and Courier are left out: the built-in standard PDF fonts already match them.)
+SUBSTITUTES = {"arial": "Liberation Sans", "helveticaneue": "Liberation Sans", "timesnewroman": "Liberation Serif",
+               "couriernew": "Liberation Mono", "calibri": "Carlito", "cambria": "Caladea",
+               "suisseintl": "Inter", "sfpro": "Inter", "sfprotext": "Inter", "sfprodisplay": "Inter",
+               "futura": "Jost", "gotham": "Montserrat", "proximanova": "Montserrat", "avenir": "Nunito Sans",
+               "avenirnext": "Nunito Sans", "segoeui": "Selawik"}
+
+# style words in font names -> weight (longest first, so 'semibold' is not read as 'bold')
+WEIGHTS = [("extralight", 200), ("ultralight", 200), ("extrabold", 800), ("ultrabold", 800), ("semibold", 600),
+           ("demibold", 600), ("hairline", 100), ("thin", 100), ("light", 300), ("medium", 500), ("heavy", 800),
+           ("black", 900), ("bold", 700), ("regular", 400), ("book", 400), ("roman", 400), ("normal", 400)]
+STYLE_WORDS = [w for w, _ in WEIGHTS] + ["italic", "oblique"]
+
+def wanted_style(name, flags=0):
+    """(weight, italic) the PDF font name asks for, e.g. 'SuisseIntl-Medium' -> (500, False).
+    Only the style part is read ('Arial,Bold', 'Inter-SemiBold', 'InterSemiBold'), so a family name like
+    'Blackadder' is not taken for Black. Shortened styles count too: '-Medi' -> Medium."""
+    raw = re.sub(r"^[A-Z]{6}\+", "", name or "")
+    parts = re.split(r"[-,]", raw, maxsplit=1)
+    style = norm(parts[1]) if len(parts) > 1 else norm(raw)[len(family_of(raw)):]
+    w = next((v for k, v in WEIGHTS if k in style), None)
+    if w is None and len(style) >= 3:
+        w = next((v for k, v in WEIGHTS if k.startswith(style)), None)
+    w = w or 400
+    if flags & 16 and w < 600: w = 700           # PDF says bold
+    return w, "italic" in style or "oblique" in style or style.endswith("it") or style == "bi" or bool(flags & 2)
+
+def family_of(name):
+    """'SuisseIntl-MediumItalic' -> 'suisseintl' (style words removed from the end)."""
+    n = norm(name)
+    changed = True
+    while changed:
+        changed = False
+        for w in sorted(STYLE_WORDS, key=len, reverse=True):
+            if n.endswith(w) and len(n) > len(w) + 2:
+                n, changed = n[:-len(w)], True
+    return n
+
+_sys_fonts, _loaded, _index_lock = None, {}, threading.Lock()
+def font_index():
+    """Every font file in FONT_DIRS with its names, weight and italic flag (read once; started in the
+    background when the program opens, the lock makes an early edit wait until it is complete)."""
+    global _sys_fonts
+    with _index_lock:
+        if _sys_fonts is None: _sys_fonts = build_index()
+    return _sys_fonts
+
+def build_index():
+    import logging; logging.getLogger("fontTools").setLevel(logging.ERROR)   # quiet about odd timestamps etc.
+    from fontTools.ttLib import TTFont, TTCollection
+    found = []
+    for rank, d in enumerate(FONT_DIRS):
+        for root, _, files in os.walk(d) if os.path.isdir(d) else []:
+            for f in sorted(files):
+                if not f.lower().endswith(FONT_EXTS): continue
+                path = os.path.join(root, f)
+                try:
+                    fh = open(path, "rb")                 # closed below, so no font file stays locked
+                except OSError:
+                    continue
+                with fh:
+                    try:
+                        fonts = TTCollection(fh, lazy=True).fonts if f.lower().endswith((".ttc", ".otc")) else [TTFont(fh, lazy=True)]
+                    except Exception:
+                        continue
+                    for i, tt in enumerate(fonts):
+                        try:
+                            nm = tt["name"]; get = lambda k: nm.getDebugName(k) or ""
+                            fam = get(16) or get(1)
+                            os2 = tt["OS/2"] if "OS/2" in tt else None
+                            found.append(dict(
+                                path=path, index=i, rank=rank, display=readable_name(get, f, os2, tt),
+                                keys={norm(k) for k in (get(6), get(4), fam + (get(17) or get(2))) if k},
+                                family=family_of(fam), weight=os2.usWeightClass if os2 else 400,
+                                italic=bool(os2 and os2.fsSelection & 1) or bool(tt["head"].macStyle & 2),
+                                variable="fvar" in tt))
+                        except Exception:
+                            pass
+    return found
+
+def readable_name(get, filename, os2, tt):
+    """'Liberation Sans Regular', 'Suisse Int'l Medium': family plus style, always with the style."""
+    if get(16): return (get(16) + " " + (get(17) or "Regular")).strip()
+    full = get(4) or get(6) or os.path.splitext(filename)[0]
+    if family_of(full) != norm(full): return full                  # style already in the name
+    w = os2.usWeightClass if os2 else 400
+    return full + " " + style_name(w, bool(os2 and os2.fsSelection & 1) or bool(tt["head"].macStyle & 2))
+
+def load_font(e):
+    """pymupdf Font for an index entry (one font out of a .ttc collection if needed)."""
+    k = (e["path"], e["index"])
+    if k not in _loaded:
+        try:
+            if e["path"].lower().endswith((".ttc", ".otc")):
+                from io import BytesIO
+                from fontTools.ttLib import TTCollection
+                out = BytesIO(); TTCollection(e["path"]).fonts[e["index"]].save(out)
+                _loaded[k] = pymupdf.Font(fontbuffer=out.getvalue())
+            else:
+                _loaded[k] = pymupdf.Font(fontfile=e["path"])
+        except Exception:
+            _loaded[k] = None
+    return _loaded[k]
+
+def find_font(name, flags=0, family=None):
+    """Best font in the folders for this PDF font name: same family, closest weight, same italic."""
+    n, fam = norm(name), family or family_of(name)
+    weight, italic = wanted_style(name, flags)
+    best = []
+    for e in font_index():
+        exact = n in e["keys"] and not family
+        if not (exact or e["family"] == fam or same_name(e["family"], fam)): continue
+        best.append(((not exact, e["family"] != fam, abs(len(e["family"]) - len(fam)),          # right family first,
+                      abs(e["weight"] - weight) + 300 * (e["italic"] != italic),                # then closest weight,
+                      e["variable"], e["rank"]), e))                                            # fonts folder wins ties
+    for _, e in sorted(best, key=lambda b: b[0]):
+        f = load_font(e)
+        if f: return f, e
+    return None, None
+
+def system_font(name, flags=0):
+    """The installed (or fonts-folder) copy of this font, or None."""
+    return find_font(name, flags)[0]
+
+def substitute_font(name, flags=0):
+    """A free stand-in from SUBSTITUTES, if it is in the font folders: (Font, index entry) or (None, None)."""
+    fam = family_of(name)
+    sub = SUBSTITUTES.get(fam) or next((v for k, v in SUBSTITUTES.items() if fam.startswith(k)), None)
+    return find_font(name, flags, family=norm(sub)) if sub else (None, None)
+
+def covers(font, text, L=None):
+    """True if the font can really draw every character. Subset fonts in PDFs often keep a character
+    map entry for letters they don't contain, pointing at an empty glyph, so with the fontTools copy (L)
+    the glyph's outline is checked too, not just the character map."""
+    gs = None
+    if L:
+        try: gs = L[0].getGlyphSet()
+        except Exception: gs = None
+    for c in text:
+        gid = font.has_glyph(ord(c))
+        if not gid: return False
+        if gs is not None and c.strip() and gid < len(L[1]):
+            try:
+                from fontTools.pens.boundsPen import BoundsPen
+                pen = BoundsPen(gs); gs[L[1][gid]].draw(pen)
+                if pen.bounds is None: return False      # glyph exists but has no shape
+            except Exception:
+                pass                                     # damaged glyph data: trust the character map
+    return True
+
+def missing(font, text, L=None):
+    """The letters of text this font cannot draw."""
+    return "".join(sorted({c for c in text if not covers(font, c, L)}))
+
+_embedded, _tt, _traces = {}, {}, []
+def reset_cache():
+    _embedded.clear(); _tt.clear(); _traces.clear()
+
+def traces(doc):
+    """Every text run in the document with its glyph ids (read once per document)."""
+    if not _traces: _traces.extend(t for p in doc for t in p.get_texttrace() if t["chars"])
+    return _traces
+
+def same_name(a, b):
+    """PDF readers shorten long font names, so 'GESSBlissTextMedium-Medi' matches '...-MediumTTF'."""
+    a, b = norm(a), norm(b)
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+def load_tt(doc, xref):
+    """fontTools copy of an embedded TrueType font, damaged tables dropped (None if not TrueType)."""
+    if xref not in _tt:
+        try:
+            from io import BytesIO
+            from fontTools.ttLib import TTFont
+            tt = TTFont(BytesIO(doc.extract_font(xref)[3]))
+            for tag in list(tt.reader.keys()):  # e.g. a broken 'kern' table
+                try: tt.reader[tag]
+                except Exception: del tt[tag]
+            _tt[xref] = (tt, tt.getGlyphOrder(), tt["head"].unitsPerEm, tt["hmtx"].metrics)
+        except Exception:
+            _tt[xref] = None
+    return _tt[xref]
+
+def fits(doc, xref, t):
+    """Share of letters in text run t whose width equals this font's glyph width, i.e. 'did this font draw it?'"""
+    L = load_tt(doc, xref)
+    if not L or not t: return 0
+    tt, order, upem, hm = L; ok = 0
+    for u, g, o, bb in t["chars"]:
+        if 0 <= g < len(order) and order[g] in hm:
+            ok += abs(hm[order[g]][0] / upem * t["size"] - (bb[2] - bb[0])) < 0.02 * t["size"] + 0.05
+    return ok / len(t["chars"])
+
+def embedded_font(doc, xref, basefont):
+    """Load a font from the PDF. Subset fonts often lose their character map, so rebuild it from the
+    letters this exact font draws anywhere in the document (letter -> glyph)."""
+    if xref not in _embedded:
+        buf, f, L = doc.extract_font(xref)[3], None, load_tt(doc, xref)
+        if L:
+            try:
+                from io import BytesIO
+                from fontTools.ttLib import newTable
+                from fontTools.ttLib.tables._c_m_a_p import cmap_format_12
+                tt, order = L[0], L[1]; m = {}
+                for t in traces(doc):
+                    if same_name(t["font"], basefont) and fits(doc, xref, t) > 0.9:
+                        m.update({u: order[g] for u, g, *_ in t["chars"] if 0 < g < len(order) and u > 0})
+                if "cmap" in tt:
+                    for st in tt["cmap"].tables:
+                        if st.isUnicode(): m = {**st.cmap, **m}
+                st = cmap_format_12(12); st.platformID, st.platEncID, st.format, st.reserved, st.language, st.cmap = 3, 10, 12, 0, 0, m
+                tt["cmap"] = newTable("cmap"); tt["cmap"].tableVersion = 0; tt["cmap"].tables = [st]
+                out = BytesIO(); tt.save(out); buf = out.getvalue()
+            except Exception:
+                pass
+        try:
+            f = pymupdf.Font(fontbuffer=buf)
+        except Exception:
+            pass
+        _embedded[xref] = f
+    return _embedded[xref]
+
+# the 14 standard PDF fonts are often not stored in the file: use MuPDF's built-in copies, keeping bold/italic
+STD_NAMES = {"helv": "Helvetica", "hebo": "Helvetica Bold", "heit": "Helvetica Oblique", "hebi": "Helvetica Bold Oblique",
+             "tiro": "Times", "tibo": "Times Bold", "tiit": "Times Italic", "tibi": "Times Bold Italic",
+             "cour": "Courier", "cobo": "Courier Bold", "coit": "Courier Oblique", "cobi": "Courier Bold Oblique",
+             "symb": "Symbol", "zadb": "ZapfDingbats"}
+
+def standard_font(name, flags=0):
+    n = norm(name)
+    if "symbol" in n: return "symb"
+    if "dingbat" in n: return "zadb"
+    fam = "ti" if "times" in n or "serif" in n and "sans" not in n else "co" if "courier" in n or "mono" in n else "he"
+    bold = "bold" in n or "black" in n or "heavy" in n or "semibold" in n or bool(flags & 16)
+    ital = "italic" in n or "oblique" in n or bool(flags & 2)
+    if fam == "ti": return {(0, 0): "tiro", (1, 0): "tibo", (0, 1): "tiit", (1, 1): "tibi"}[bold, ital]
+    return fam + {(0, 0): "lv" if fam == "he" else "ur", (1, 0): "bo", (0, 1): "it", (1, 1): "bi"}[bold, ital]
+
+# ---------- Type 3 fonts ----------
+# A Type 3 font has no font file: each letter is a small drawing stored in the PDF ("CharProcs"). It can't be
+# loaded as a normal font, but new text can still be written with it, using only the letters it contains.
+
+def _numbers(doc, kind_val):
+    """Numbers of a PDF array value (direct or 'N 0 R')."""
+    kind, val = kind_val
+    if kind == "xref": val = doc.xref_object(int(val.split()[0]), compressed=True)
+    return [float(v) for v in re.findall(r"-?\d*\.?\d+(?:[eE]-?\d+)?", val or "")]
+
+class Type3Font:
+    """Just enough of a font for edit_span: which letters exist, their codes and widths."""
+    name = "Type 3 font"
+
+    def __init__(self, doc, xref, span_font):
+        self.xref = xref
+        get = lambda k: doc.xref_get_key(xref, k)
+        self.first = int(_numbers(doc, get("FirstChar"))[0]) if get("FirstChar")[0] == "int" else 0
+        self.widths = _numbers(doc, get("Widths"))
+        fm = _numbers(doc, get("FontMatrix")) or [0.001]
+        self.fm = fm[0]
+        kind, val = get("CharProcs")
+        procs = doc.xref_object(int(val.split()[0]), compressed=True) if kind == "xref" else val
+        drawable = set(re.findall(r"/([^\s/\[\]<>()]+)\s*\d+\s+0\s+R", procs or ""))
+        kind, val = get("Encoding")
+        enc = doc.xref_object(int(val.split()[0]), compressed=True) if kind == "xref" else val
+        code_name, code = {}, 0
+        diff = re.search(r"/Differences\s*\[(.*?)\]", enc or "", re.S)
+        for tok in re.findall(r"/[^\s/\[\]<>()]+|\d+", diff.group(1) if diff else ""):
+            if tok[0] == "/": code_name[code] = tok[1:]; code += 1
+            else: code = int(tok)
+        self.codes = {c for c, n in code_name.items() if n in drawable} or set(range(256))
+        # letter -> code: from the text this font already shows (most reliable), then from glyph names
+        self.map = {}
+        for t in traces(doc):
+            if t["font"] == span_font:
+                for u, g, *_ in t["chars"]:
+                    if u > 0 and 0 <= g < 256 and g in self.codes: self.map.setdefault(chr(u), g)
+        try:
+            from fontTools.agl import toUnicode
+            for c, n in code_name.items():
+                u = toUnicode(n)
+                if c in self.codes and len(u) == 1: self.map.setdefault(u, c)
+        except Exception:
+            pass
+        t = next((t for t in traces(doc) if t["font"] == span_font and t["size"]), None)
+        self.space = t["spacewidth"] / t["size"] if t and t.get("spacewidth") else 0.25
+
+    def has_glyph(self, u):
+        c = chr(u)
+        return 1 if c in self.map or c == " " else 0      # a missing space is drawn as a gap
+
+    def text_length(self, c, fontsize=11):
+        code = self.map.get(c)
+        if code is None: return self.space * fontsize
+        i = code - self.first
+        w = self.widths[i] if 0 <= i < len(self.widths) else 500
+        return w * self.fm * fontsize
+
+def type3_font(doc, page, span):
+    """Type3Font for this text run if it uses a usable Type 3 font, else None."""
+    m = re.match(r"Type3 \((\d+) 0 R\)", span["font"])
+    xref = int(m.group(1)) if m else next((x for x, ext, ftype, basefont, *_ in page.get_fonts()
+                                             if ftype == "Type3" and same_name(basefont, span["font"])), None)
+    if not xref or page.rotation or abs(span.get("dir", (1, 0))[1]) > 0.01: return None   # upright text only
+    key = ("t3", xref, span["font"])
+    if key not in _embedded:
+        try: _embedded[key] = Type3Font(doc, xref, span["font"])
+        except Exception: _embedded[key] = None
+    return _embedded[key]
+
+def write_type3(doc, page, font, chars, size, hs, rgb):
+    """Write letters [(x, y, letter)] (page coordinates) with the PDF's own Type 3 font."""
+    res = "PdfEditT3_%d" % font.xref
+    kind, val = doc.xref_get_key(page.xref, "Resources")
+    if kind == "xref":
+        rx = int(val.split()[0]); fk, fv = doc.xref_get_key(rx, "Font")
+        if fk == "xref": doc.xref_set_key(int(fv.split()[0]), res, "%d 0 R" % font.xref)
+        else: doc.xref_set_key(rx, "Font/" + res, "%d 0 R" % font.xref)
+    else:
+        doc.xref_set_key(page.xref, "Resources/Font/" + res, "%d 0 R" % font.xref)
+    to_pdf = ~page.transformation_matrix
+    ops = ["q", "BT", "/%s %.4f Tf" % (res, size), "%.3f Tz" % (hs * 100), "%.4f %.4f %.4f rg" % rgb]
+    for x, y, c in chars:
+        code = font.map.get(c)
+        if code is None: continue                          # a space without a glyph: just a gap
+        p = pymupdf.Point(x, y) * to_pdf
+        ops.append("1 0 0 1 %.4f %.4f Tm <%02x> Tj" % (p.x, p.y, code))
+    ops += ["ET", "Q"]
+    page.wrap_contents()
+    cx = doc.get_new_xref(); doc.update_object(cx, "<<>>"); doc.update_stream(cx, "\n".join(ops).encode())
+    kind, val = doc.xref_get_key(page.xref, "Contents")
+    if kind == "array":
+        doc.xref_set_key(page.xref, "Contents", val.rstrip()[:-1] + " %d 0 R]" % cx)
+    elif kind == "xref" and doc.xref_is_stream(int(val.split()[0])):
+        doc.xref_set_key(page.xref, "Contents", "[%s %d 0 R]" % (val, cx))
+    else:
+        arr = doc.xref_object(int(val.split()[0]), compressed=True)
+        doc.xref_set_key(page.xref, "Contents", arr.rstrip()[:-1] + " %d 0 R]" % cx)
+
+def pick_font(doc, page, span, text):
+    """Return (Font, note, fontTools data or None, info dict for describe()): the PDF's own font if it really has every character,
+    else the copy in the fonts folder / Windows fonts (closest weight), else a similar free font from
+    SUBSTITUTES, else the matching standard PDF font."""
+    t3 = type3_font(doc, page, span)
+    if t3 and covers(t3, text):
+        return t3, "original embedded font (Type 3)", None, dict(kind="original")
+    cands = [(xref, basefont) for xref, ext, ftype, basefont, *_ in page.get_fonts()
+             if same_name(basefont, span["font"]) and ext != "n/a" and ftype != "Type3"]
+    t = span.get("trace")
+    # several fonts can share a (shortened) name: try the one whose letter widths match this text first
+    cands.sort(key=lambda c: (-fits(doc, c[0], t), norm(c[1]) != norm(span["font"])))
+    for xref, basefont in cands:
+        if load_tt(doc, xref) and t and fits(doc, xref, t) < 0.8: continue
+        f, L = embedded_font(doc, xref, basefont), load_tt(doc, xref)
+        if f and covers(f, text, L):
+            return f, "original embedded font", L, dict(kind="original")
+    flags = span.get("flags", 0)
+    f, e = find_font(span["font"], flags)
+    if f and covers(f, text):
+        return f, "installed font " + e["display"], None, dict(e, kind="installed")
+    f, e = substitute_font(span["font"], flags)
+    if f and covers(f, text):
+        return f, "similar font " + e["display"], None, dict(e, kind="similar")
+    code = standard_font(span["font"], flags)
+    return pymupdf.Font(code), "standard PDF font " + STD_NAMES[code], None, dict(kind="standard", display=STD_NAMES[code])
+
+WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium",
+                600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black"}
+
+def style_name(weight, italic):
+    w = WEIGHT_NAMES[min(900, max(100, int(round(weight / 100.0)) * 100))]
+    return (w + " Italic").replace("Regular Italic", "Italic") if italic else w
+
+def wanted_label(span):
+    """Readable name of the font the PDF asks for: 'SuisseIntl' -> 'SuisseIntl Regular'."""
+    if span["font"].startswith("Type3 ("): return "The PDF's Type 3 font (no name)"
+    raw = re.sub(r"^[A-Z]{6}\+", "", span["font"])
+    if re.search(r"[-,]", raw) or family_of(raw) != norm(raw): return raw      # style already in the name
+    return raw + " " + style_name(*wanted_style(raw, span.get("flags", 0)))
+
+def describe(span, text, info, orig=None, oinfo=None, oL=None):
+    """(headline, details, colour) for the edit dialog: is the PDF's font available, and if not,
+    exactly what will be used instead and how it differs."""
+    GREEN, ORANGE, RED = "#1a7f37", "#b26a00", "#c62828"
+    want, kind, name = wanted_label(span), info["kind"], info.get("display", "")
+    flags = span.get("flags", 0)
+    weight, italic = wanted_style(span["font"], flags)
+    lost = ""
+    if oinfo and oinfo["kind"] in ("original", "installed") and orig is not None:
+        lost = missing(orig, text, oL)
+    where = "stored in the PDF" if oinfo and oinfo["kind"] == "original" else "in " + (oinfo or {}).get("display", "the font")
+    letters = f"Letters not {where}: {lost}\n" if lost else ""
+    if kind == "original":
+        return "✔  Original font found (stored in the PDF)", "", GREEN
+    if isinstance(orig, Type3Font) or span["font"].startswith("Type3 ("):     # font is in the PDF, letters are not
+        unavailable = ("⚠  Letters not in the PDF's Type 3 font" if isinstance(orig, Type3Font)
+                       else "⚠  The PDF's Type 3 font can't be used for this text (rotated or vertical)")
+    else:
+        unavailable = f"⚠  {want} is not available on this PC"
+    if kind == "installed":
+        same_fam = info["family"] == family_of(span["font"]) or same_name(info["family"], family_of(span["font"]))
+        same_style = abs(info["weight"] - weight) < 50 and info["italic"] == italic
+        if same_fam and same_style:
+            head = "●  Using your installed copy of the same font: " + name
+            return head, (letters + "Looks the same; the letters come from your PC, not from the PDF.").strip(), ORANGE
+        diff = f"{style_name(info['weight'], info['italic'])} instead of {style_name(weight, italic)}"
+        return (unavailable,
+                f"{letters}Will use {name} instead: same font family, different style ({diff}).", RED)
+    if kind == "similar":
+        return (unavailable,
+                f"{letters}Will use {name} instead: a different font that looks similar (from the fonts folder).", RED)
+    return (unavailable,
+            f"{letters}Will use {name} instead: the built-in standard PDF font, closest basic match.", RED)
+
+def text_style(span, font):
+    """(size, horizontal stretch, letter spacing, rgb) the original text run used, measured with this font."""
+    col = span["color"]
+    size, ch = span.get("vsize", span["size"]), span.get("chars", [])
+    adv = lambda c: font.text_length(c, fontsize=size)
+    # horizontal stretch the original used = real letter width / the font's own width
+    real = sum(c["bbox"][2] - c["bbox"][0] for c in ch if c["c"].strip())
+    own = sum(adv(c["c"]) for c in ch if c["c"].strip())
+    hs = real / own if own and real else 1
+    if abs(hs - 1) < 0.02: hs = 1
+    # letter spacing the original used = real gap between letters minus the (stretched) letter width
+    gaps = [b["origin"][0] - a["origin"][0] - hs * adv(a["c"]) for a, b in zip(ch, ch[1:])]
+    tc = sum(gaps) / len(gaps) if gaps else 0
+    if abs(tc) < 0.05 * size: tc = 0
+    return size, hs, tc, ((col >> 16 & 255) / 255, (col >> 8 & 255) / 255, (col & 255) / 255)
+
+def put_chars(doc, page, font, pos, size, hs, rgb):
+    """Draw letters [(x, y, letter)] at these exact page positions (glyphs stretched by hs)."""
+    if not pos: return
+    if isinstance(font, Type3Font):         # the PDF's own Type 3 letters
+        return write_type3(doc, page, font, pos, size, hs, rgb)
+    ox = pos[0][0]                          # stretch is applied around the first letter
+    tw = pymupdf.TextWriter(page.rect)
+    for x, y, c in pos:
+        tw.append((ox + (x - ox) / hs, y), c, font=font, fontsize=size)
+    tw.write_text(page, morph=(pymupdf.Point(ox, pos[0][1]), pymupdf.Matrix(hs, 1)), color=rgb)
+
+def same_run(a, b):
+    return a["text"] == b["text"] and a["chars"][0]["origin"] == b["chars"][0]["origin"]
+
+def page_letters(page):
+    """Every visible letter on the page: {letter: [(x, y), ...]}."""
+    found = {}
+    for s in spans(page):
+        for c in s["chars"]:
+            if c["c"].strip(): found.setdefault(c["c"], []).append(c["origin"])
+    return found
+
+def edit_span(doc, pno, span, text):
+    """Replace one text run with new text, same position, size, colour and (if possible) font.
+    Erasing works by area, so neighbouring text that overlaps that area (e.g. a separate 'İ' inside
+    'TARİH') is erased too; such letters are drawn again afterwards, in their own font and place."""
+    page = doc[pno]
+    font, note, *_ = pick_font(doc, page, span, text)
+    r = pymupdf.Rect(span["bbox"])
+    h = r.height * 0.2                      # shrink box so neighbouring lines are not touched
+    area = pymupdf.Rect(r.x0, r.y0 + h, r.x1, r.y1 - h)
+    # neighbours that may be hit, with their font chosen now (while the page still lists it)
+    others = []
+    for o in spans(page):
+        if not same_run(o, span) and pymupdf.Rect(o["bbox"]).intersects(area):
+            of = pick_font(doc, page, o, o["text"])[0]
+            others.append((o, of, text_style(o, of)))
+    page.add_redact_annot(area)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    if others:                              # put back neighbouring letters that were erased by mistake
+        left = page_letters(page)
+        for o, of, (osize, ohs, _, orgb) in others:
+            lost = [(c["origin"][0], c["origin"][1], c["c"]) for c in o["chars"] if c["c"].strip()
+                    and not any(abs(x - c["origin"][0]) < 0.3 and abs(y - c["origin"][1]) < 0.3 for x, y in left.get(c["c"], []))]
+            put_chars(doc, page, of, lost, osize, ohs, orgb)
+    if text:
+        size, hs, tc, rgb = text_style(span, font)
+        x, y = span["origin"]; pos = []
+        for c in text:                      # letter by letter, positions include the original stretch and spacing
+            pos.append((span["origin"][0] + (x - span["origin"][0]) * hs, y, c))
+            x += font.text_length(c, fontsize=size) + tc / hs
+        put_chars(doc, page, font, pos, size, hs, rgb)
+    return note
+
+FLATTEN_MODES = {      # Flatten window: options from the smallest file to the largest
+    "standard": ("Standard (small)",
+                 "Resolution: capped at 300 DPI.\nCompression: high-quality JPEG; text-only pages black and white.\nFile size: smallest."),
+    "document": ("As current document (medium)",
+                 "Resolution: unchanged (300\u2013600 DPI).\nCompression: high-quality JPEG.\nFile size: medium."),
+    "lossless": ("Lossless (best)",
+                 "Resolution: unchanged (300\u2013600 DPI).\nCompression: lossless PNG.\nFile size: largest."),
+}
+
+def image_dpi(page):
+    """(highest image resolution on the page in dpi or 0, True if the page is a scan:
+    one image covering most of the page)."""
+    best, scan, area = 0, False, abs(page.rect)
+    for im in page.get_image_info():
+        r = pymupdf.Rect(im["bbox"]) & page.rect
+        if r.is_empty or r.width < 18 or r.height < 18: continue          # ignore icons under 1/4 inch
+        dpi = max(im["width"] / (r.width / 72), im["height"] / (r.height / 72))
+        best = max(best, dpi)
+        if abs(r) > 0.85 * area: scan = True
+    return round(best), scan
+
+def page_plan(page, mode):
+    """(dpi, 'png' or 'jpeg') for one page in the chosen Flatten mode."""
+    dpi, scan = image_dpi(page)
+    has_images = dpi > 0
+    if mode == "standard":
+        res = RASTER_DPI
+    elif scan:
+        res = min(MAX_DPI, max(72, dpi))                                # keep a scan at its own resolution
+    else:
+        res = min(MAX_DPI, max(RASTER_DPI, dpi))
+    return res, "jpeg" if has_images and mode != "lossless" else "png"
+
+def encode_jpeg(pix, dpi):
+    """High-quality JPEG. With Pillow: full colour detail (no chroma subsampling), so coloured text and
+    thin lines stay crisp. Without Pillow: PyMuPDF's own JPEG at the same quality."""
+    try:
+        from io import BytesIO
+        from PIL import Image
+        out = BytesIO()
+        Image.frombytes("RGB", (pix.width, pix.height), pix.samples).save(
+            out, "JPEG", quality=JPEG_QUALITY, subsampling=0, dpi=(dpi, dpi))
+        return out.getvalue()
+    except ImportError:
+        return pix.tobytes("jpeg", jpg_quality=JPEG_QUALITY)
+
+def flatten_page(page, mode="document"):
+    """One page as an image (annotations and form fields included): (image bytes, dpi, format).
+    Standard: a page with only text and drawings uses the compact formats of flatten_page_jpeg (black and
+    white, or few colours), about 20 KB instead of about 650 KB; the image is then a tuple for insert_page_image."""
+    if mode == "standard" and not image_dpi(page)[0]:
+        img = flatten_page_jpeg(page, RASTER_DPI, JPEG_QUALITY)
+        fmt = "jpeg" if img[0] == "jpeg" else "black and white" if img[1][2] == 1 else "few colours"
+        return img, RASTER_DPI, fmt
+    dpi, fmt = page_plan(page, mode)
+    pix = page.get_pixmap(dpi=dpi, annots=True, alpha=False, colorspace=pymupdf.csRGB)
+    return (pix.tobytes("png") if fmt == "png" else encode_jpeg(pix, dpi)), dpi, fmt
+
+def flatten_doc(doc, mode="document", progress=None, password=None):
+    """Return (new document, list of (dpi, format) per page) where every page is a single image of the
+    original page: no text, fonts, links, annotations or form fields remain (OCR is needed to get text back).
+    Big documents are done on several processor cores."""
+    out, used = pymupdf.open(), []
+    with Workers(doc, password, jobs=len(doc)) as w:
+        pages = w.map(_w_flatten, lambda a: flatten_page(doc[a[0]], a[1]), [(i, mode) for i in range(len(doc))])
+        for i, (data, dpi, fmt) in enumerate(pages):
+            if progress: progress(i)
+            r = doc[i].rect                             # size as displayed (rotation already applied)
+            new = out.new_page(width=r.width, height=r.height)
+            if isinstance(data, tuple): insert_page_image(new, data)       # compact text page (Standard)
+            else: new.insert_image(new.rect, stream=data)
+            used.append((dpi, fmt))
+    copy_metadata(doc, out)                             # same Title, Author, dates, XMP, ID as before
+    return out, used
+
+def spans(page):
+    # rawdict = text with each letter's position; INHIBIT_SPACES = don't invent spaces in letter-spaced text
+    # true letter height: the extractor's "size" blends height and stretch, the trace has the stretched width
+    tr = {tuple(round(v, 1) for v in t["chars"][0][2]): t for t in page.get_texttrace() if t["chars"]}
+    for b in page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_RAWDICT | pymupdf.TEXT_INHIBIT_SPACES)["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                s["dir"] = l.get("dir", (1, 0))
+                s["text"] = "".join(c["c"] for c in s["chars"])
+                if s["text"].strip():
+                    t = s["trace"] = tr.get(tuple(round(v, 1) for v in s["chars"][0]["origin"]))
+                    if t and 0.3 < t["size"] / s["size"] < 3: s["vsize"] = s["size"] ** 2 / t["size"]
+                    yield s
+
+# ---------- password-protected PDFs ----------
+# passwords.txt next to the program: one password per line. When a PDF needs a password, every line is
+# tried in turn; only if none works does PdfEdit ask (and can add the new one to the file).
+PASSWORDS_FILE = os.path.join(APP_DIR, "passwords.txt")
+PASSWORDS_HEADER = ("# PdfEdit passwords: one password per line (the whole line is the password, spaces included).\n"
+                    "# PdfEdit tries every line when a PDF needs a password. Keep this file private.\n")
+
+def saved_passwords():
+    """Lines of passwords.txt (without the line ending), in order; [] if there is no file."""
+    try:
+        with open(PASSWORDS_FILE, "rb") as f: raw = f.read()
+    except OSError:
+        return []
+    try: text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError: text = raw.decode("cp1252", "replace")      # saved by Notepad in ANSI
+    return [l.rstrip("\r\n") for l in text.splitlines() if l.rstrip("\r\n")]
+
+def remember_password(pw):
+    """Add a password to passwords.txt (created if missing), unless it is already there."""
+    if not pw or pw in saved_passwords(): return
+    new = not os.path.exists(PASSWORDS_FILE)
+    try:
+        with open(PASSWORDS_FILE, "rb") as f: ends_ok = f.read().endswith(b"\n")
+    except OSError:
+        ends_ok = True
+    with open(PASSWORDS_FILE, "a", encoding="utf-8", newline="\r\n") as f:
+        f.write((PASSWORDS_HEADER if new else "" if ends_ok else "\n") + pw + "\n")
+
+def unlock(doc, known=None):
+    """Try a known password, then each line of passwords.txt. Returns (password, line number or 0) or (None, None)."""
+    if known and doc.authenticate(known): return known, 0
+    for n, pw in enumerate(saved_passwords(), 1):
+        if doc.authenticate(pw): return pw, n
+    return None, None
+
+# ---------- metadata ----------
+# A normal Save keeps all metadata exactly as it was: the Info dictionary (Title, Author, dates, Creator,
+# Producer, custom fields), the XMP metadata and the file ID. Only the Sanitize button removes them.
+METADATA_KEYS = ("Metadata", "PieceInfo", "LastModified")   # XMP streams, app private data, change dates
+mupdf = pymupdf.mupdf
+
+def _missing(obj):
+    return obj is None or not obj.m_internal or mupdf.pdf_is_null(obj)
+
+def drop_key(doc, xref, key):
+    """Delete a key from a dictionary (xref -1 = the trailer). Falls back to setting it to null,
+    which the PDF standard treats the same as a missing key."""
+    try:
+        pdf = pymupdf._as_pdf_document(doc)
+        obj = mupdf.pdf_trailer(pdf) if xref == -1 else mupdf.pdf_load_object(pdf, xref)
+        mupdf.pdf_dict_dels(obj, key)
+    except Exception:
+        doc.xref_set_key(xref, key, "null")
+
+def _dict_xrefs(doc):
+    for xref in range(1, doc.xref_length()):
+        try:
+            if doc.xref_is_stream(xref) or doc.xref_object(xref, compressed=True).startswith("<<"):
+                yield xref
+        except Exception:                                  # free or broken object
+            continue
+
+def metadata_found(doc):
+    """Short description of the metadata in a document, for the Sanitize dialog ([] if there is none)."""
+    found = []
+    try:
+        t = doc.xref_get_key(-1, "Info")
+        if t[0] == "xref":
+            keys = [k for k in doc.xref_get_keys(int(t[1].split()[0]))]
+            if keys: found.append("Document info: " + ", ".join(keys))
+        elif t[0] == "dict": found.append("Document info")
+    except Exception: pass
+    if doc.xref_get_key(doc.pdf_catalog(), "Metadata")[0] != "null": found.append("XMP metadata")
+    n = sum(1 for x in _dict_xrefs(doc) if x != doc.pdf_catalog()
+            for k in METADATA_KEYS if doc.xref_get_key(x, k)[0] != "null")
+    if n: found.append(f"{n} XMP / application data / change date entr{'y' if n == 1 else 'ies'} on pages, images or fonts")
+    return found
+
+def sanitize(doc):
+    """Remove all document information: the Info dictionary (Title, Author, Subject, Keywords, Creator,
+    Producer, CreationDate, ModDate, any custom entries), the document's XMP metadata, and the XMP,
+    PieceInfo (application private data) and LastModified entries on pages, images, fonts and other objects.
+    The file ID is replaced by a random one, so the result can't be matched with the original file (except in
+    a PDF that keeps its own encryption, which needs its ID). Removed objects are left unreferenced, so the
+    garbage collection on save drops them from the file."""
+    drop_key(doc, -1, "Info")                              # trailer /Info: the document information dictionary
+    cat = doc.pdf_catalog()
+    for xref in _dict_xrefs(doc):
+        for key in METADATA_KEYS + (("Info",) if xref == cat else ()):   # PyMuPDF puts a Producer in the
+            try:                                                         # catalog of documents it creates
+                if doc.xref_get_key(xref, key)[0] != "null": drop_key(doc, xref, key)
+            except Exception: continue
+    if not doc.metadata.get("encryption"):
+        doc.xref_set_key(-1, "ID", "[<%s><%s>]" % (os.urandom(16).hex(), os.urandom(16).hex()))
+
+def copy_metadata(src, dst):
+    """Give a new document (made by Flatten) the original's metadata unchanged: Info dictionary, XMP,
+    file ID, and each page's application data and change date. Removes PyMuPDF's own Producer entry."""
+    drop_key(dst, dst.pdf_catalog(), "Info")
+    try:
+        sp, dp = pymupdf._as_pdf_document(src), pymupdf._as_pdf_document(dst)
+        gm = mupdf.pdf_new_graft_map(dp)
+        def copy(sobj, dobj, key):
+            v = mupdf.pdf_dict_gets(sobj, key)
+            if _missing(v): mupdf.pdf_dict_dels(dobj, key)
+            else: mupdf.pdf_dict_puts(dobj, key, mupdf.pdf_graft_mapped_object(gm, v))
+        st, dt = mupdf.pdf_trailer(sp), mupdf.pdf_trailer(dp)
+        for key in ("Info", "ID"): copy(st, dt, key)
+        copy(mupdf.pdf_load_object(sp, src.pdf_catalog()), mupdf.pdf_load_object(dp, dst.pdf_catalog()), "Metadata")
+        for i in range(min(len(src), len(dst))):
+            for key in ("PieceInfo", "LastModified"):
+                copy(mupdf.pdf_load_object(sp, src[i].xref), mupdf.pdf_load_object(dp, dst[i].xref), key)
+    except Exception:                                      # fallback: Info fields and XMP only
+        dst.set_metadata({k: v for k, v in src.metadata.items() if k not in ("format", "encryption")})
+        drop_key(dst, dst.pdf_catalog(), "Info")
+        xmp = src.get_xml_metadata()
+        if xmp: dst.set_xml_metadata(xmp)
+
+def strip_writer_comment(path):
+    """MuPDF writes a "% Written by MuPDF <version>" comment near the top of the file. Blank it with
+    the same number of spaces, so every byte offset in the file (the xref table) stays valid."""
+    with open(path, "r+b") as f:
+        head = f.read(1024)
+        m = re.search(rb"%[ \t]*Written by [^\r\n]*", head)
+        if m:
+            f.seek(m.start()); f.write(b"%" + b" " * (m.end() - m.start() - 1))
+
+def save_pdf(doc, path, password=None, compact=False):
+    """Save, keeping password protection: the PDF's own protection (same passwords and permissions) if this
+    document still has it, otherwise (after Undo or Flatten, which make a fresh copy) the same open password
+    again, with 256-bit AES. Metadata and the file ID are written exactly as they are in the document
+    (unchanged from the original unless Sanitize was used), and PdfEdit leaves no trace of its own."""
+    kw = dict(garbage=3, deflate=True, no_new_id=True)
+    if compact: kw.update(garbage=4, use_objstms=1)        # shrunk / already compact files stay compact
+    if doc.metadata.get("encryption"):
+        kw["encryption"] = pymupdf.PDF_ENCRYPT_KEEP
+    elif password:
+        kw.update(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=password)
+    file_id = doc.xref_get_key(-1, "ID")                   # before saving: new encryption changes it in memory too
+    doc.save(path, **kw)
+    if kw.get("encryption") == pymupdf.PDF_ENCRYPT_AES_256 and file_id[0] == "array":
+        # New encryption always gets a new file ID; put the document's own ID back (256-bit AES doesn't use it)
+        tmp = path + ".id"
+        with pymupdf.open(path) as out:
+            out.authenticate(password)
+            if out.xref_get_key(-1, "ID")[1] != file_id[1]:
+                out.xref_set_key(-1, "ID", file_id[1])
+                out.save(tmp, garbage=4 if compact else 3, deflate=True, no_new_id=True,
+                         encryption=pymupdf.PDF_ENCRYPT_KEEP, **({"use_objstms": 1} if compact else {}))
+        if os.path.exists(tmp): os.replace(tmp, path)
+    strip_writer_comment(path)
+
+# ---------- File > Document Properties ----------
+PAPER = {(595, 842): "A4", (842, 1191): "A3", (420, 595): "A5", (612, 792): "Letter", (612, 1008): "Legal",
+         (792, 1224): "Tabloid", (499, 709): "B5", (522, 756): "Executive"}
+INFO_LABELS = {"Title": "Title", "Author": "Author", "Subject": "Subject", "Keywords": "Keywords",
+               "Creator": "Application (Creator)", "Producer": "PDF producer", "CreationDate": "Created",
+               "ModDate": "Modified", "Trapped": "Trapped"}
+PERMISSIONS = [("PDF_PERM_PRINT", "Print"), ("PDF_PERM_PRINT_HQ", "Print in high quality"),
+               ("PDF_PERM_COPY", "Copy text and images"), ("PDF_PERM_MODIFY", "Change the document"),
+               ("PDF_PERM_ANNOTATE", "Add comments"), ("PDF_PERM_FORM", "Fill in form fields"),
+               ("PDF_PERM_ACCESSIBILITY", "Extract for accessibility"), ("PDF_PERM_ASSEMBLE", "Insert, rotate, delete pages")]
+
+def nice_size(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:,} bytes" if unit == "bytes" else f"{n:,.1f} {unit}  ({int(n * 1024 ** ('bytes KB MB GB'.split().index(unit))):,} bytes)"
+        n /= 1024
+
+def pdf_date(s):
+    """D:20230301100000+01'00' -> 2023-03-01 10:00:00 +01:00 (the raw text if it doesn't parse)."""
+    m = re.match(r"(?:D:)?(\d{4})(\d\d)?(\d\d)?(\d\d)?(\d\d)?(\d\d)?([Zz+\-])?(\d\d)?'?(\d\d)?", s or "")
+    if not m: return s
+    y, mo, d, h, mi, se, z, zh, zm = m.groups()
+    out = f"{y}-{mo or '01'}-{d or '01'} {h or '00'}:{mi or '00'}:{se or '00'}"
+    if z in ("Z", "z"): out += " UTC"
+    elif z: out += f" {z}{zh or '00'}:{zm or '00'}"
+    return out
+
+def paper_name(w, h):
+    a, b = sorted((round(w), round(h)))
+    for (pw, ph), name in PAPER.items():
+        if abs(a - pw) <= 2 and abs(b - ph) <= 2: return name
+    return ""
+
+def xmp_fields(xmp):
+    """The useful fields of an XMP packet, as (label, value)."""
+    out = []
+    for tag, label in [("dc:title", "Title"), ("dc:creator", "Author"), ("dc:description", "Subject"),
+                       ("pdf:Keywords", "Keywords"), ("xmp:CreatorTool", "Application (Creator)"),
+                       ("pdf:Producer", "PDF producer"), ("xmp:CreateDate", "Created"), ("xmp:ModifyDate", "Modified"),
+                       ("xmp:MetadataDate", "Metadata changed"), ("dc:format", "Format"),
+                       ("pdfaid:part", "PDF/A part"), ("pdfaid:conformance", "PDF/A conformance"),
+                       ("pdfuaid:part", "PDF/UA part"), ("xmpMM:DocumentID", "Document ID"),
+                       ("xmpMM:InstanceID", "Instance ID"), ("xmpMM:OriginalDocumentID", "Original document ID")]:
+        m = (re.search(r"<%s\b[^>]*>(.*?)</%s>" % (tag, tag), xmp, re.S)
+             or re.search(r"\b%s\s*=\s*[\"']([^\"']*)[\"']" % tag, xmp))
+        if m:
+            v = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(1))).strip()
+            if v: out.append((label, v))
+    return out
+
+def pdf_info(doc, path, password=None, unsaved=False, new=False):
+    """Everything PdfEdit can tell about the open PDF, as [(section, [(label, value), ...]), ...]."""
+    S = []
+    def sec(name): rows = []; S.append((name, rows)); return rows
+    def safe(f, default=None):
+        try: return f()
+        except Exception: return default
+    meta, cat = doc.metadata or {}, doc.pdf_catalog()
+
+    rows = sec("File")
+    rows += [("Name", os.path.basename(path)), ("Folder", os.path.dirname(os.path.abspath(path)))]
+    st = safe(lambda: os.stat(path))
+    if st:
+        rows += [("Size on disk", nice_size(st.st_size)),
+                 ("File created", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_ctime))),
+                 ("File modified", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))),
+                 ("Read-only", "Yes" if not os.access(path, os.W_OK) else "No")]
+    if new: rows.append(("Saved", "Not yet: this PDF only exists in PdfEdit until you save it"))
+    else: rows.append(("Unsaved changes", "Yes (Save to write them)" if unsaved else "No"))
+
+    rows = sec("Document")
+    rows.append(("PDF version", meta.get("format", "")))
+    rows.append(("Pages", str(len(doc))))
+    rows.append(("Fast web view (linearized)", "Yes" if safe(lambda: doc.is_fast_webaccess) else "No"))
+    rows.append(("Tagged (accessible structure)", "Yes" if "true" in safe(lambda: doc.xref_get_key(cat, "MarkInfo/Marked")[1], "") else "No"))
+    lang = safe(lambda: doc.xref_get_key(cat, "Lang"), ("null", ""))
+    if lang[0] != "null": rows.append(("Language", lang[1]))
+    rows.append(("Page layout", safe(lambda: doc.pagelayout, "") or "(default)"))
+    rows.append(("Page mode", safe(lambda: doc.pagemode, "") or "(default)"))
+    vc = safe(lambda: doc.version_count, 0)
+    if vc: rows.append(("Saved versions", str(vc)))
+    fid = safe(lambda: doc.xref_get_key(-1, "ID"), ("null", ""))
+    rows.append(("File ID", fid[1].strip("[]").replace("><", ">  <") if fid[0] != "null" else "(none)"))
+    if safe(lambda: doc.is_repaired): rows.append(("Damaged", "Yes: the file had errors and was repaired when opened"))
+
+    rows = sec("Document information")
+    t = safe(lambda: doc.xref_get_key(-1, "Info"), ("null", ""))
+    keys = []
+    if t[0] == "xref":
+        ix = int(t[1].split()[0])
+        keys = [(k, doc.xref_get_key(ix, k)) for k in safe(lambda: doc.xref_get_keys(ix), [])]
+    for k, (typ, v) in keys:
+        label = INFO_LABELS.get(k, k + " (custom)")
+        if k in ("CreationDate", "ModDate"): v = f"{pdf_date(v)}    ({v})"
+        rows.append((label, v if v != "" else "(empty)"))
+    if not keys: rows.append(("", "(none)"))
+
+    rows = sec("XMP metadata")
+    xmp = safe(lambda: doc.get_xml_metadata(), "") or ""
+    if xmp:
+        rows.append(("Size", nice_size(len(xmp.encode()))))
+        rows += xmp_fields(xmp)
+    else:
+        rows.append(("", "(none)"))
+
+    rows = sec("Security")
+    enc = meta.get("encryption")
+    if enc or password:
+        rows.append(("Encryption", enc or "Will be added on Save: 256-bit AES with the same password"))
+        rows.append(("Open password", f"Yes:  \u201c{password}\u201d" if password else "No (opens without a password)"))
+        for k, label in [("Filter", "Security handler"), ("V", "Algorithm version (V)"), ("R", "Revision (R)"),
+                         ("Length", "Key length (bits)"), ("CF/StdCF/CFM", "Cipher"),
+                         ("EncryptMetadata", "Metadata encrypted")]:
+            v = safe(lambda: doc.xref_get_key(-1, "Encrypt/" + k), ("null", ""))   # Encrypt: direct or indirect
+            if v[0] != "null": rows.append((label, v[1].lstrip("/")))
+        perm = safe(lambda: doc.permissions, -1)
+        for const, label in PERMISSIONS:
+            bit = getattr(pymupdf, const, None)
+            if bit is not None and perm != -1:
+                rows.append(("  " + label, "Allowed" if perm & bit else "Not allowed"))
+    else:
+        rows.append(("Encryption", "None"))
+        rows.append(("Open password", "No"))
+        rows.append(("Restrictions", "None (printing, copying and editing allowed)"))
+    sigs = []
+    for p in doc:
+        for w in safe(lambda: list(p.widgets()), []) or []:
+            if w.field_type == getattr(pymupdf, "PDF_WIDGET_TYPE_SIGNATURE", 6):
+                sigs.append(w.field_name)
+    rows.append(("Digital signature fields", f"{len(sigs)}: " + ", ".join(sigs) if sigs else "None"))
+    if sigs:
+        flags = safe(lambda: doc.get_sigflags(), -1)
+        rows.append(("Signed", "Yes" if flags in (1, 3) else "No" if flags == 0 else "Unknown"))
+
+    rows = sec("Pages")
+    groups = []                                          # runs of pages with the same size and rotation
+    for i, p in enumerate(doc):
+        r = p.rect; key = (round(r.width, 1), round(r.height, 1), p.rotation)
+        if groups and groups[-1][2] == key: groups[-1][1] = i
+        else: groups.append([i, i, key])
+    for a, b, (w, h, rot) in groups:
+        name = paper_name(w, h)
+        desc = (f"{w:g} \u00d7 {h:g} pt  ({w / 72 * 25.4:.0f} \u00d7 {h / 72 * 25.4:.0f} mm"
+                f"{', ' + name if name else ''}, {'portrait' if h >= w else 'landscape'})"
+                + (f", rotated {rot}\u00b0" if rot else ""))
+        rows.append((f"Page {a + 1}" if a == b else f"Pages {a + 1}-{b + 1}", desc))
+    if safe(lambda: doc.get_page_labels()): rows.append(("Page labels", "Yes (custom page numbering)"))
+
+    rows = sec("Content")
+    fonts, images, annots, links, fields = {}, set(), {}, 0, {}
+    for p in doc:
+        for f in safe(lambda: p.get_fonts(full=True), []):
+            fonts.setdefault(f[0], f)
+        for im in safe(lambda: p.get_images(full=True), []):
+            images.add(im[0])
+        for a in safe(lambda: list(p.annots() or []), []):
+            if a.type[1] not in ("Widget", "Link"): annots[a.type[1]] = annots.get(a.type[1], 0) + 1
+        links += len(safe(lambda: p.get_links(), []))
+        for w in safe(lambda: list(p.widgets() or []), []):
+            fields[w.field_type_string] = fields.get(w.field_type_string, 0) + 1
+    rows.append(("Images", str(len(images))))
+    rows.append(("Links", str(links)))
+    rows.append(("Comments / annotations", ", ".join(f"{n} {k}" for k, n in sorted(annots.items())) or "None"))
+    rows.append(("Form fields", ", ".join(f"{n} {k}" for k, n in sorted(fields.items())) or "None"))
+    toc = safe(lambda: doc.get_toc(), [])
+    rows.append(("Bookmarks", str(len(toc)) if toc else "None"))
+    ocgs = safe(lambda: doc.get_ocgs(), {}) or {}
+    rows.append(("Layers", ", ".join(v.get("name", "?") for v in ocgs.values()) if ocgs else "None"))
+    names = safe(lambda: doc.embfile_names(), []) or []
+    if names:
+        for n in names:
+            fi = safe(lambda: doc.embfile_info(n), {}) or {}
+            rows.append(("Attached file", f"{fi.get('filename') or n},  {nice_size(fi.get('size') or fi.get('length') or 0)}"))
+    else:
+        rows.append(("Attached files", "None"))
+    js = 0
+    for x in range(1, safe(lambda: doc.xref_length(), 1)):
+        if safe(lambda: doc.xref_get_key(x, "S"), ("", ""))[1] == "/JavaScript": js += 1
+    if safe(lambda: doc.xref_get_key(cat, "Names/JavaScript")[0], "null") != "null": js = js or 1
+    if safe(lambda: doc.xref_get_key(cat, "OpenAction/S")[1], "") == "/JavaScript": js += 1   # direct action dict
+    rows.append(("JavaScript", f"Yes ({js} script{'s' if js != 1 else ''})" if js else "None"))
+    oa = safe(lambda: doc.xref_get_key(cat, "OpenAction"), ("null", ""))
+    if oa[0] != "null": rows.append(("Action when opened", oa[1][:120]))
+    if safe(lambda: doc.xref_get_key(cat, "AcroForm/XFA")[0], "null") != "null":
+        rows.append(("XFA form", "Yes (Adobe XML form; other apps may show it differently)"))
+
+    rows = sec(f"Fonts ({len(fonts)})")
+    for xref, ext, typ, base, name, enc_, *_ in sorted(fonts.values(), key=lambda f: f[3]):
+        subset = "+" in base[:7]
+        clean = base.split("+", 1)[1] if subset else base
+        how = "not embedded" if ext in ("n/a", "") else "embedded subset" if subset else "embedded"
+        rows.append((clean or name, f"{typ}, {how}" + (f", {enc_}" if enc_ else "")))
+    if not fonts: rows.append(("", "(none)"))
+
+    if xmp: S.append(("XMP metadata (raw)", [("", xmp.strip())]))
+    return S
+
+# ---------- File > Set As Default (Windows) ----------
+PROG_ID = "PdfEdit.pdf"
+ICON_FILE = os.path.join(APP_DIR, "PdfEdit.ico")         # maroon PDF icon: PDF files, the window, the taskbar
+
+def icon_value(exe):
+    """What Windows shows for PDF files: PdfEdit.ico next to the program, else the program's own icon."""
+    return ICON_FILE if os.path.exists(ICON_FILE) else f"{exe},0"
+
+def launcher_command(flag=""):
+    """The command Windows runs to open a PDF with PdfEdit (or, with --convert / --combine, for the
+    right-click menu)."""
+    flag = flag + " " if flag else ""
+    exe = os.path.join(APP_DIR, "PdfEdit.exe")
+    if os.path.exists(exe): return exe, f'"{exe}" {flag}"%1"'
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.exists(pyw): pyw = sys.executable
+    return pyw, f'"{pyw}" -I "{os.path.join(APP_DIR, "pdfedit.py")}" {flag}"%1"'
+
+def register_pdf_app():
+    """Register PdfEdit for .pdf files for the current user (no admin rights needed), as Windows asks apps to.
+    Windows doesn't let any app make itself the default: the user confirms that in Settings."""
+    import winreg
+    exe, cmd = launcher_command()
+    icon = icon_value(exe)
+    def put(key, values):
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE) as k:
+            for name, (typ, val) in values.items(): winreg.SetValueEx(k, name, 0, typ, val)
+    SZ, NONE = winreg.REG_SZ, winreg.REG_NONE
+    put(rf"Software\Classes\{PROG_ID}", {"": (SZ, "PDF Document"), "FriendlyTypeName": (SZ, "PDF Document")})
+    put(rf"Software\Classes\{PROG_ID}\DefaultIcon", {"": (SZ, icon)})
+    put(rf"Software\Classes\{PROG_ID}\shell\open\command", {"": (SZ, cmd)})
+    put(r"Software\Classes\.pdf\OpenWithProgids", {PROG_ID: (NONE, b"")})
+    put(r"Software\Classes\Applications\PdfEdit.exe", {"FriendlyAppName": (SZ, "PdfEdit")})
+    put(r"Software\Classes\Applications\PdfEdit.exe\SupportedTypes", {".pdf": (SZ, "")})
+    put(r"Software\Classes\Applications\PdfEdit.exe\shell\open\command", {"": (SZ, cmd)})
+    put(r"Software\PdfEdit\Capabilities", {"ApplicationName": (SZ, "PdfEdit"),
+                                           "ApplicationDescription": (SZ, "Small portable PDF editor"),
+                                           "ApplicationIcon": (SZ, icon)})
+    put(r"Software\PdfEdit\Capabilities\FileAssociations", {".pdf": (SZ, PROG_ID)})
+    put(r"Software\RegisteredApplications", {"PdfEdit": (SZ, r"Software\PdfEdit\Capabilities")})
+    try:                                                   # tell Explorer that file associations changed
+        import ctypes; ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception: pass
+
+def is_default_pdf_app():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice") as k:
+            return winreg.QueryValueEx(k, "ProgId")[0] == PROG_ID
+    except Exception:
+        return False
+
+def refresh_registration():
+    """If PdfEdit was registered and has since been moved to another folder (or got its icon file),
+    point Windows at the new place and icon."""
+    if sys.platform != "win32": return
+    try:
+        import winreg
+        exe, cmd = launcher_command()
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\shell\open\command") as k:
+            current_cmd = winreg.QueryValueEx(k, "")[0]
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\DefaultIcon") as k:
+            current_icon = winreg.QueryValueEx(k, "")[0]
+        if current_cmd != cmd or current_icon != icon_value(exe): register_pdf_app()
+    except OSError:
+        pass                                               # never registered: leave the registry alone
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _verb_keys()[-1][0] + r"\command") as k:
+            if winreg.QueryValueEx(k, "")[0] != launcher_command("--combine")[1]: set_context_menu(True)
+    except OSError:
+        pass
+
+# ---------- Erase ----------
+def surrounding_color(page, r):
+    """The most common colour just outside rectangle r (as the page shows it), so an erased area blends in:
+    white on white paper, the page colour on a coloured page."""
+    ring = (r + (-6, -6, 6, 6)) & page.rect
+    if ring.is_empty or ring == r: return (1, 1, 1)
+    pix = page.get_pixmap(clip=ring, alpha=False, colorspace=pymupdf.csRGB)        # 72 dpi is plenty
+    sx, sy = pix.width / ring.width, pix.height / ring.height
+    ix0, iy0 = int((r.x0 - ring.x0) * sx), int((r.y0 - ring.y0) * sy)
+    ix1, iy1 = int((r.x1 - ring.x0) * sx + 0.999), int((r.y1 - ring.y0) * sy + 0.999)
+    data, n, stride, count = pix.samples, pix.n, pix.stride, {}
+    for y in range(pix.height):
+        inside_rows = iy0 <= y < iy1
+        xs = list(range(0, ix0)) + list(range(ix1, pix.width)) if inside_rows else range(pix.width)
+        for x in xs:
+            o = y * stride + x * n
+            rgb = (data[o], data[o + 1], data[o + 2])
+            count[rgb] = count.get(rgb, 0) + 1
+    if not count: return (1, 1, 1)
+    groups = {}                                            # group nearly equal shades (scans, gradients) ...
+    for rgb, k in count.items():
+        g = (rgb[0] >> 3, rgb[1] >> 3, rgb[2] >> 3); groups[g] = groups.get(g, 0) + k
+    best = max(groups, key=groups.get)                     # ... then take the exact colour seen most in the group
+    rgb = max((c for c in count if (c[0] >> 3, c[1] >> 3, c[2] >> 3) == best), key=count.get)
+    return tuple(v / 255 for v in rgb)
+
+def erase_area(doc, pno, rect):
+    """Delete everything inside rect (page coordinates as displayed) for good: text, the covered part of
+    images, line art, and comments, form fields and links that sit inside it. The area is then filled with
+    the surrounding page colour. Returns a short description of what was removed."""
+    page = doc[pno]
+    r = pymupdf.Rect(rect) & page.rect
+    if r.is_empty: return "nothing"
+    def inside(box):                                       # an object counts if its centre is inside
+        b = pymupdf.Rect(box); return r.contains(pymupdf.Point((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2))
+    removed = {"comment": 0, "form field": 0, "link": 0}
+    for a in list(page.annots() or []):
+        if a.type[0] != pymupdf.PDF_ANNOT_REDACT and inside(a.rect):
+            page.delete_annot(a); removed["comment"] += 1
+    for w in list(page.widgets() or []):
+        if inside(w.rect): page.delete_widget(w); removed["form field"] += 1
+    for l in page.get_links():
+        if inside(l["from"]): page.delete_link(l); removed["link"] += 1
+    letters = sum(1 for b in page.get_text("rawdict", clip=r)["blocks"] for l in b.get("lines", [])
+                  for sp in l["spans"] for c in sp["chars"] if c["c"].strip() and r.intersects(c["bbox"]))
+    images = sum(1 for im in page.get_images(full=True) for ir in page.get_image_rects(im[0]) if r.intersects(ir))
+    fill = surrounding_color(page, r)
+    page.add_redact_annot(r, fill=fill, cross_out=False)  # PyMuPDF maps displayed (rotated) coordinates itself
+    kw = dict(images=getattr(pymupdf, "PDF_REDACT_IMAGE_PIXELS", 2),
+              graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
+              text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
+    try:
+        page.apply_redactions(**kw)
+    except TypeError:                                      # older PyMuPDF: fewer options
+        kw.pop("text"); 
+        try: page.apply_redactions(**kw)
+        except TypeError: page.apply_redactions(images=kw["images"])
+    parts = [f"{letters} letter{'s' if letters != 1 else ''}"] if letters else []
+    parts += [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
+    if images: parts.append("part of an image" if images == 1 else f"part of {images} images")
+    return ", ".join(parts) or "lines and shapes only"
+
+# ---------- Convert to PDF / Combine PDF files (Explorer right-click menu) ----------
+WORD_TYPES = (".doc", ".docx", ".docm", ".dot", ".dotx", ".rtf", ".odt")
+TEXT_TYPES = (".txt", ".log", ".csv", ".md", ".ini")
+IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff")
+CONVERT_TYPES = WORD_TYPES + (".txt",) + IMAGE_TYPES     # get "Convert to PDF" in the right-click menu
+NO_WINDOW = 0x08000000                                    # run helpers (PowerShell, LibreOffice) without a console
+
+class HandoffQueue:
+    """Files handed over by the other PdfEdit copies Windows starts for the other selected items."""
+    def __init__(self, srv, first):
+        self.srv, self.items, self.lock = srv, [os.path.abspath(p) for p in first], threading.Lock()
+        self.last = time.time()
+        if srv: threading.Thread(target=self._serve, daemon=True).start()
+    def _serve(self):
+        while True:
+            try: c, _ = self.srv.accept()
+            except OSError: return                         # closed
+            try:
+                c.settimeout(3); buf = b""
+                while True:
+                    part = c.recv(65536)
+                    if not part: break
+                    buf += part
+            except OSError: pass
+            finally: c.close()
+            with self.lock:
+                for p in buf.decode("utf-8", "replace").splitlines():
+                    if p.strip() and os.path.isfile(p): self.items.append(p)
+                self.last = time.time()
+    def take(self):
+        with self.lock:
+            out, self.items = self.items, []
+            return out
+    def close(self):
+        try: self.srv and self.srv.close()
+        except OSError: pass
+
+def open_in_new_window(path, name=None):
+    """Open a PDF in another PdfEdit window (a separate PdfEdit, which starts maximized). With name: path is a
+    temporary file that the new window opens as a new, not yet saved PDF called name, and then deletes."""
+    import subprocess
+    args = ["--new", path, name] if name else [path]
+    exe = os.path.join(APP_DIR, "PdfEdit.exe")
+    if os.path.exists(exe): cmd = [exe] + args
+    else:
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        cmd = [pyw if os.path.exists(pyw) else sys.executable, "-I", os.path.join(APP_DIR, "pdfedit.py")] + args
+    try: subprocess.Popen(cmd, close_fds=True)
+    except OSError: pass
+
+def natural_key(path):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", os.path.basename(path))]
+
+def unique_pdf_path(src, taken=()):
+    """report.docx -> report.pdf, or report (2).pdf ... if that name is already used."""
+    base = os.path.splitext(src)[0]; p, i = base + ".pdf", 2
+    while os.path.exists(p) or p.lower() in taken:
+        p, i = f"{base} ({i}).pdf", i + 1
+    return p
+
+def clean_new_pdf(data, out):
+    """Save a PDF that PyMuPDF created, without PyMuPDF's own Producer entry or writer comment."""
+    doc = pymupdf.open("pdf", data)
+    drop_key(doc, doc.pdf_catalog(), "Info")
+    save_pdf(doc, out); doc.close()
+
+def read_text_file(path):
+    raw = open(path, "rb").read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")): return raw.decode("utf-16")
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try: return raw.decode(enc)
+        except UnicodeDecodeError: continue
+
+def paper():
+    """Letter in the US and Canada, A4 elsewhere (from the Windows region setting)."""
+    try:
+        import locale
+        loc = (locale.getlocale()[0] or "").lower()
+        if any(k in loc for k in ("united states", "en_us", "canada", "en_ca", "fr_ca", "mexico", "es_mx")):
+            return pymupdf.paper_rect("letter")
+    except Exception: pass
+    return pymupdf.paper_rect("a4")
+
+def text_to_pdf(src, out):
+    """A text file as clean pages (like printing from Notepad): monospaced, long lines wrapped."""
+    import html, io
+    text = read_text_file(src).replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    body = "<pre>" + html.escape(text) + "</pre>" if text.strip() else "<pre> </pre>"
+    css = "pre { font-family: monospace; font-size: 10pt; line-height: 1.25; white-space: pre-wrap; margin: 0; }"
+    story, buf = pymupdf.Story(html=body, user_css=css), io.BytesIO()
+    writer, page = pymupdf.DocumentWriter(buf), paper()
+    where, more = page + (54, 54, -54, -54), True
+    while more:
+        dev = writer.begin_page(page); more, _ = story.place(where); story.draw(dev); writer.end_page()
+    writer.close()
+    clean_new_pdf(buf.getvalue(), out)
+
+def image_to_pdf(src, out):
+    """An image (every frame of a multi-page TIFF) as PDF pages, at the image's own size and quality."""
+    with pymupdf.open(src) as img:
+        clean_new_pdf(img.convert_to_pdf(), out)
+
+def word_installed():
+    if sys.platform != "win32": return False
+    try:
+        import winreg
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application\CLSID")); return True
+    except OSError:
+        return False
+
+def libreoffice_path():
+    if sys.platform != "win32": return None
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        p = os.path.join(base, "LibreOffice", "program", "soffice.exe")
+        if os.path.exists(p): return p
+    return None
+
+WORD_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ins = $env:PDFEDIT_IN -split "`n"; $outs = $env:PDFEDIT_OUT -split "`n"
+# Word's methods take their options "by reference", which PowerShell can't pass directly: call them through
+# InvokeMember, with every option given by name
+function Invoke-Word($target, [string]$method, [object[]]$values, [string[]]$names) {
+  $target.GetType().InvokeMember($method, [Reflection.BindingFlags]::InvokeMethod, $null, $target, $values,
+                                 $null, $null, $names)
+}
+function Get-Reason($err) {
+  $e = $err.Exception; while ($e.InnerException) { $e = $e.InnerException }
+  return ($e.Message -split "`n")[0].Trim()
+}
+# note which Word program we start, so PdfEdit can close exactly that one if it stops responding
+$before = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$w = New-Object -ComObject Word.Application
+Get-Process WINWORD -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } |
+  ForEach-Object { [Console]::Out.WriteLine("PID`t" + $_.Id) }
+[Console]::Out.Flush()
+$w.Visible = $false; $w.DisplayAlerts = 0
+try { $w.AutomationSecurity = 3 } catch {}              # macros off: no macro warnings
+try { $w.Options.ConfirmConversions = $false } catch {}
+try {
+  for ($i = 0; $i -lt $ins.Count; $i++) {
+    [Console]::Out.WriteLine("START`t$i"); [Console]::Out.Flush()
+    try {
+      # read-only, not in Recent files, no encoding dialog; a dummy password makes a protected
+      # document fail instead of asking for its password
+      $d = Invoke-Word $w.Documents 'Open' @($ins[$i], $false, $true, $false, 'PdfEdit-no-password', $true) `
+             @('FileName', 'ConfirmConversions', 'ReadOnly', 'AddToRecentFiles', 'PasswordDocument', 'NoEncodingDialog')
+      try {
+        Invoke-Word $d 'ExportAsFixedFormat' @($outs[$i], 17) @('OutputFileName', 'ExportFormat') | Out-Null
+        [Console]::Out.WriteLine("OK`t$i")
+      } finally { Invoke-Word $d 'Close' @(0) @('SaveChanges') | Out-Null }
+    } catch { [Console]::Out.WriteLine("ERR`t$i`t" + (Get-Reason $_)) }
+    [Console]::Out.Flush()
+  }
+} finally {
+  try { Invoke-Word $w 'Quit' @(0) @('SaveChanges') | Out-Null } catch {}
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($w)
+}
+"""
+WORD_START_LIMIT, WORD_FILE_LIMIT = 60, 90                # seconds before PdfEdit gives up on Word
+
+def word_pids():
+    """Process ids of the Word programs running now (Windows)."""
+    import subprocess, csv
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"], capture_output=True,
+                             timeout=15, creationflags=NO_WINDOW).stdout.decode("utf-8", "replace")
+        return {int(r[1]) for r in csv.reader(out.splitlines()) if len(r) > 1 and r[1].isdigit()}
+    except Exception:
+        return set()
+
+def _kill(pids):
+    import subprocess
+    for pid in pids:
+        try: subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=15,
+                            creationflags=NO_WINDOW)
+        except Exception: pass
+
+def word_to_pdf(pairs, cancel=None, status=lambda src, text: None):
+    """Convert Word documents with Microsoft Word itself (exact layout), one Word session for all of them.
+    Word runs hidden; it works on temporary copies (no OneDrive, lock or "downloaded file" prompts), and if it
+    stops responding (a hidden message waiting for an answer) PdfEdit closes that Word and says so.
+    pairs: [(src, out)]. Returns {src: None if done, or an error message}."""
+    import subprocess, tempfile, shutil, queue as _q
+    work = tempfile.mkdtemp(prefix="pdfedit_word_")
+    copies = []
+    for k, (src, out) in enumerate(pairs):
+        c = os.path.join(work, f"doc{k}{os.path.splitext(src)[1].lower()}")
+        try: shutil.copyfile(src, c)
+        except OSError: c = src                           # can't copy: let Word open the original
+        copies.append(c)
+    before = word_pids()                                  # Word programs already open (the user's own): never touched
+    script = os.path.join(work, "convert.ps1")
+    with open(script, "w", encoding="utf-8-sig") as f: f.write(WORD_SCRIPT)
+    env = dict(os.environ, PDFEDIT_IN="\n".join(copies), PDFEDIT_OUT="\n".join(o for _, o in pairs))
+    res = {s: "Word did not convert it" for s, _ in pairs}
+    try:
+        proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                 "-File", script], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    except Exception as e:
+        shutil.rmtree(work, ignore_errors=True)
+        return {s: f"Word could not be started: {e}" for s, _ in pairs}
+    lines = _q.Queue()
+    threading.Thread(target=lambda: [lines.put(l) for l in iter(proc.stdout.readline, b"")] + [lines.put(None)],
+                     daemon=True).start()
+    pids, current, deadline, why = [], None, time.time() + WORD_START_LIMIT, None
+    for src, _ in pairs: status(src, "Waiting for Microsoft Word\u2026")
+    while True:
+        try: raw = lines.get(timeout=0.5)
+        except _q.Empty:
+            if cancel is not None and cancel.is_set(): why = "cancelled"
+            elif time.time() > deadline:
+                why = ("Microsoft Word did not start. It may be showing a hidden message (first start, sign-in "
+                       "or activation): open Word once yourself, close it, then try again") if current is None else \
+                      ("Microsoft Word stopped responding. It may be waiting for a hidden message: open the "
+                       "document in Word once to see what it asks, then try again")
+            else: continue
+            _kill(set(pids) | (word_pids() - before)); proc.kill(); break
+        if raw is None: break                              # finished
+        parts = raw.decode("utf-8", "replace").strip().split("\t")
+        if parts[0] == "PID" and len(parts) > 1 and parts[1].isdigit(): pids.append(int(parts[1])); continue
+        if len(parts) < 2 or not parts[1].isdigit() or int(parts[1]) >= len(pairs): continue
+        src, out = pairs[int(parts[1])]
+        if parts[0] == "START":
+            current, deadline = src, time.time() + WORD_FILE_LIMIT
+            status(src, "Converting with Microsoft Word\u2026")
+        elif parts[0] == "OK" and os.path.exists(out): res[src] = None; status(src, "\u2714  Done")
+        elif parts[0] == "ERR":
+            msg = parts[2] if len(parts) > 2 else "error"
+            res[src] = "it is password protected" if "password" in msg.lower() else msg
+    if why:                                                # the file Word was on and the ones after it
+        hit = False
+        for src, _ in pairs:
+            hit = hit or src == current or current is None
+            if hit and res[src] is not None: res[src] = why
+    try: proc.wait(timeout=10)
+    except Exception: pass
+    shutil.rmtree(work, ignore_errors=True)
+    return res
+
+def libreoffice_to_pdf(soffice, src, out):
+    """Convert with LibreOffice (when Word isn't installed), using its own temporary profile."""
+    import subprocess, tempfile, shutil, pathlib
+    tmp = tempfile.mkdtemp(prefix="pdfedit_")
+    try:
+        profile = pathlib.Path(tmp, "profile").as_uri()
+        subprocess.run([soffice, f"-env:UserInstallation={profile}", "--headless", "--convert-to", "pdf",
+                        "--outdir", tmp, src], capture_output=True, timeout=300, creationflags=NO_WINDOW)
+        made = os.path.join(tmp, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+        if not os.path.exists(made): return "LibreOffice could not convert it"
+        shutil.move(made, out); return None
+    except Exception as e:
+        return f"LibreOffice: {e}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def convert_files(files, report, out_dir, cancel=None):
+    """Convert files to PDF in out_dir (a temporary folder). report(src, status, out_or_error) is called as it goes."""
+    taken, word = set(), []
+    plan = []
+    for src in files:
+        out = unique_pdf_path(os.path.join(out_dir, os.path.basename(src)), taken); taken.add(out.lower()); plan.append((src, out))
+    for src, out in plan:
+        ext = os.path.splitext(src)[1].lower()
+        if ext in WORD_TYPES: word.append((src, out)); continue
+        report(src, "busy", None)
+        try:
+            if ext in IMAGE_TYPES: image_to_pdf(src, out)
+            elif ext in TEXT_TYPES: text_to_pdf(src, out)
+            else: raise ValueError("this file type can't be converted")
+            report(src, "done", out)
+        except Exception as e:
+            report(src, "error", str(e) or e.__class__.__name__)
+    if word:
+        for src, _ in word: report(src, "busy", None)
+        if word_installed(): res = word_to_pdf(word, cancel, lambda src, text: report(src, "busy", text))
+        elif libreoffice_path(): res = {s: libreoffice_to_pdf(libreoffice_path(), s, o) for s, o in word}
+        else: res = {s: "needs Microsoft Word or LibreOffice installed" for s, _ in word}
+        for src, out in word:
+            if res.get(src) is None: report(src, "done", out)
+            else: report(src, "error", res[src])
+
+def combine_pdfs(entries):
+    """Combine PDFs in order; returns the new PDF's bytes (not saved anywhere). entries: [(path, open, unlocked
+    document)]. Each file gets a bookmark with its name; its own bookmarks are kept underneath."""
+    doc, toc = pymupdf.open(), []
+    for path, src in entries:
+        start = len(doc) + 1
+        doc.insert_pdf(src)
+        toc.append([1, os.path.splitext(os.path.basename(path))[0], start])
+        toc += [[lvl + 1, title, page + start - 1] for lvl, title, page, *_ in src.get_toc(simple=False)
+                if 1 <= page <= len(src)]
+    try: doc.set_toc(toc)
+    except Exception:
+        try: doc.set_toc([t for t in toc if t[0] == 1])   # odd bookmark levels in a source: file names only
+        except Exception: pass
+    drop_key(doc, doc.pdf_catalog(), "Info")
+    data = doc.tobytes(garbage=3, deflate=True); doc.close()
+    return data
+
+# --- registering the right-click entries (current user only, no admin rights) ---
+CONVERT_VERB, COMBINE_VERB = "PdfEdit.ConvertToPdf", "PdfEdit.Combine"
+
+def _verb_keys():
+    keys = [(rf"Software\Classes\SystemFileAssociations\{ext}\shell\{CONVERT_VERB}", "Convert to PDF", "--convert")
+            for ext in CONVERT_TYPES]
+    keys.append((rf"Software\Classes\SystemFileAssociations\.pdf\shell\{COMBINE_VERB}", "Combine PDF files", "--combine"))
+    return keys
+
+def _delete_tree(winreg, root, key):
+    try:
+        with winreg.OpenKey(root, key, 0, winreg.KEY_ALL_ACCESS) as k:
+            while True:
+                try: sub = winreg.EnumKey(k, 0)
+                except OSError: break
+                _delete_tree(winreg, root, key + "\\" + sub)
+        winreg.DeleteKey(root, key)
+    except OSError:
+        pass
+
+def set_context_menu(on):
+    """Add (or remove) "Convert to PDF" and "Combine PDF files" in Explorer's right-click menu."""
+    import winreg
+    exe, _ = launcher_command()
+    for key, label, flag in _verb_keys():
+        _delete_tree(winreg, winreg.HKEY_CURRENT_USER, key)
+        if not on: continue
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE) as k:
+            winreg.SetValueEx(k, "MUIVerb", 0, winreg.REG_SZ, label)
+            winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_value(exe))
+            winreg.SetValueEx(k, "MultiSelectModel", 0, winreg.REG_SZ, "Player")      # up to 100 files at once
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key + r"\command", 0, winreg.KEY_WRITE) as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, launcher_command(flag)[1])
+    try:
+        import ctypes; ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception: pass
+
+def context_menu_on():
+    if sys.platform != "win32": return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _verb_keys()[-1][0] + r"\command") as k:
+            return bool(winreg.QueryValueEx(k, "")[0])
+    except OSError:
+        return False
+
+# ---------- several processor cores at once (Flatten, Shrink) ----------
+# Pages and pictures are independent, so big jobs are split over several cores. Each worker process opens its
+# own copy of the document from a temporary file. If that isn't possible, the work is done one at a time here.
+MIN_PARALLEL_JOBS = 8                                     # fewer pages / pictures: starting workers isn't worth it
+
+def worker_count():
+    """Cores to use: all but one or two (so the PC stays responsive), at most 8 (memory)."""
+    n = os.cpu_count() or 1
+    return max(1, min(8, n - 2 if n >= 6 else n - 1))
+
+_WDOC = None
+def _worker_open(path, password):
+    global _WDOC
+    _WDOC = pymupdf.open(path)
+    if _WDOC.needs_pass: _WDOC.authenticate(password or "")
+
+def _w_flatten(args):                                     # (page number, mode)
+    return flatten_page(_WDOC[args[0]], args[1])
+
+def _w_flatten_size(args):                                # (page number, dpi, quality)
+    return flatten_page_jpeg(_WDOC[args[0]], args[1], args[2])
+
+def _w_encode(args):                                      # (xref, shown dpi, dpi, quality, colour)
+    x, src_dpi, dpi, q, colour = args
+    img = decode_image(_WDOC, x)
+    return None if img is None else encode_image(img, src_dpi, dpi, q, colour)
+
+class Workers:
+    """Run many small jobs on several cores (each worker with its own copy of the document), or here, one at
+    a time, when there are few jobs, one core, or the workers can't be started."""
+    def __init__(self, doc, password=None, jobs=0):
+        self.pool, self.tmp = None, None
+        n = worker_count()
+        if n < 2 or jobs < MIN_PARALLEL_JOBS: return
+        try:
+            import tempfile, concurrent.futures as cf, multiprocessing as mp
+            fd, self.tmp = tempfile.mkstemp(prefix="pdfedit_work_", suffix=".pdf"); os.close(fd)
+            kw = {"encryption": pymupdf.PDF_ENCRYPT_KEEP} if doc.metadata.get("encryption") else {}
+            doc.save(self.tmp, garbage=0, no_new_id=True, **kw)      # garbage=0: same object numbers as here
+            self.pool = cf.ProcessPoolExecutor(min(n, jobs), mp_context=mp.get_context("spawn"),
+                                               initializer=_worker_open, initargs=(self.tmp, password))
+        except Exception:
+            self.close()
+
+    def map(self, fn, local, items):
+        """fn(item) for every item, in order: in the workers, or local(item) here if they aren't available."""
+        items, done = list(items), 0
+        if self.pool:
+            try:
+                for r in self.pool.map(fn, items, chunksize=1):
+                    done += 1; yield r
+                return
+            except Exception:
+                self.close()                              # workers failed: carry on one at a time
+        for it in items[done:]: yield local(it)
+
+    def close(self):
+        if self.pool:
+            try: self.pool.shutdown(wait=True, cancel_futures=True)
+            except Exception: pass
+            self.pool = None
+        if self.tmp:
+            try: os.remove(self.tmp)
+            except OSError: pass
+            self.tmp = None
+
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+
+# ---------- Page tab: Delete Page, Deskew ----------
+def parse_pages(text, n):
+    """'3', '3-7', '1, 4, 7-9' -> sorted page numbers (1-based), or raises ValueError with a readable reason."""
+    pages = set()
+    for part in [p for p in re.split(r"[,;]", text.replace("\u2013", "-")) if p.strip()]:
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", part)
+        if not m: raise ValueError(f"\u201c{part.strip()}\u201d isn't a page number or range")
+        a = int(m.group(1)); b = int(m.group(2) or a)
+        if a > b: a, b = b, a
+        if a < 1 or b > n: raise ValueError(f"this PDF has pages 1 to {n}")
+        pages.update(range(a, b + 1))
+    if not pages: raise ValueError("enter the pages to delete")
+    if len(pages) == n: raise ValueError("a PDF needs at least one page: you can't delete them all")
+    return sorted(pages)
+
+def describe_pages(pages):
+    """[1, 4, 7, 8, 9] -> 'pages 1, 4, 7\u20139'"""
+    runs, start = [], pages[0]
+    for a, b in zip(pages, pages[1:] + [None]):
+        if b != a + 1: runs.append(str(start) if start == a else f"{start}\u2013{a}"); start = b
+    return ("page " if len(pages) == 1 else "pages ") + ", ".join(runs)
+
+SKEW_MAX, SKEW_MIN = 8.0, 0.1          # degrees: larger tilts are left alone (probably on purpose), smaller ones don't matter
+
+def detect_skew(page):
+    """Tilt of a scanned page in degrees (positive: turned anticlockwise; 0.0: straight), or None if it isn't a scan,
+    is blank, or no clear text lines were found. Text lines are level when the rows of the page are most
+    sharply 'lines vs gaps', so small rotations are tried and the sharpest one wins."""
+    from PIL import Image
+    if not image_dpi(page)[1]: return None                  # only scanned pages (one picture covering the page)
+    r = page.rect
+    pix = page.get_pixmap(dpi=max(50, min(150, round(1100 / (max(r.width, r.height) / 72)))), alpha=False,
+                          colorspace=pymupdf.csGRAY)
+    im = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(lambda v: 255 if v > 150 else 0)
+    if im.getextrema()[0] == 255: return None                # blank page
+    inv = im.point(lambda v: 255 - v)                        # ink white: rotating adds black (no ink) corners
+    def sharpness(angle):
+        rows = list(inv.rotate(angle, resample=Image.BILINEAR).resize((1, inv.height), Image.BOX).getdata())
+        return sum((b - a) ** 2 for a, b in zip(rows, rows[1:]))
+    best = max((a / 2 for a in range(int(-SKEW_MAX * 2), int(SKEW_MAX * 2) + 1)), key=sharpness)
+    fine = max((best + a / 20 for a in range(-10, 11)), key=sharpness)
+    if abs(fine) < SKEW_MIN: return 0.0                      # already straight
+    if sharpness(fine) < sharpness(0) * 1.02: return None    # no clear improvement: no real text lines
+    return -fine
+
+def _w_skew(i):
+    return detect_skew(_WDOC[i])
+
+def straighten_page(doc, page, skew):
+    """Show the page rotated back by skew degrees around its centre. The scan itself isn't touched (no quality
+    lost): the page's drawing instructions are wrapped in one rotation."""
+    import math
+    a = math.radians(-skew)                                  # turn back by the tilt (PDF: positive = anticlockwise)
+    c, s = math.cos(a), math.sin(a)
+    mb = page.mediabox; cx, cy = (mb.x0 + mb.x1) / 2, (mb.y0 + mb.y1) / 2
+    head = b"q %.6f %.6f %.6f %.6f %.4f %.4f cm\n" % (c, s, -s, c, cx - cx * c + cy * s, cy - cx * s - cy * c)
+    body = page.read_contents()
+    xref = page.get_contents()[0] if page.get_contents() else doc.get_new_xref()
+    if not page.get_contents(): doc.update_object(xref, "<<>>")
+    doc.update_stream(xref, head + body + b"\nQ\n")
+    doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+
+def deskew_pages(doc, pages, progress=lambda text: None, password=None):
+    """Straighten the scanned pages among pages (0-based). Returns (number straightened, number of scans)."""
+    with Workers(doc, password, jobs=len(pages)) as w:
+        skews = []
+        for k, sk in enumerate(w.map(_w_skew, lambda i: detect_skew(doc[i]), pages), 1):
+            skews.append(sk)
+            if k % 3 == 1 or k == len(pages): progress(f"Checking page {k} / {len(pages)}\u2026")
+    done = 0
+    for i, sk in zip(pages, skews):
+        if sk:
+            straighten_page(doc, doc[i], sk); done += 1
+    return done, sum(1 for sk in skews if sk is not None)
+
+# ---------- Shrink (reduce file size) ----------
+# Lossless first (fonts reduced to the letters used, duplicates removed, compact file structure); then, only if
+# needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
+SHRINK_LEVELS = [(300, 85), (250, 82), (200, 80), (170, 76), (150, 72), (150, 62), (130, 56), (110, 50),
+                 (96, 45), (80, 40), (72, 35), (60, 30), (50, 25)]          # (dpi, JPEG quality), best first
+BW_LEVELS = [(400, 0), (300, 0), (250, 0), (200, 0), (150, 0), (120, 0), (100, 0), (80, 0)]
+COMPACT = dict(garbage=4, deflate=True, use_objstms=1, no_new_id=True)
+
+def pdf_size(doc):
+    """Size of the PDF if it were saved compactly now (protection kept)."""
+    kw = dict(COMPACT, encryption=pymupdf.PDF_ENCRYPT_KEEP) if doc.metadata.get("encryption") else COMPACT
+    return len(doc.tobytes(**kw))
+
+def nice_mb(n):
+    """Sizes for Shrink, always in MB: 8.7 MB, 0.45 MB."""
+    mb = n / 1048576
+    return f"{mb:.1f} MB" if mb >= 1 else f"{max(mb, 0.01):.2f} MB"
+
+def stored_length(doc, xref):
+    """How many bytes a stream takes in a compactly saved file: its /Length, or for a stream stored
+    uncompressed, its size once the save compresses it."""
+    if doc.xref_get_key(xref, "Filter")[0] == "null":
+        import zlib
+        return len(zlib.compress(doc.xref_stream_raw(xref) or b"", 6))
+    t, v = doc.xref_get_key(xref, "Length")
+    if t == "xref": t, v = "int", doc.xref_object(int(v.split()[0])).strip()
+    try: return int(float(v))
+    except ValueError: return len(doc.xref_stream_raw(xref) or b"")
+
+def encode_image(img, src_dpi, dpi, quality, colour):
+    """(stream bytes, width, height, colour space, bits, filter) for one picture at one level."""
+    import io, zlib
+    from PIL import Image
+    if src_dpi > dpi * 1.05:                              # only ever make pictures smaller, never larger
+        f = dpi / src_dpi
+        img = img.resize((max(1, round(img.width * f)), max(1, round(img.height * f))), Image.LANCZOS)
+    if colour == "bw":
+        g = img.convert("L")
+        bw = g.point(lambda v: 255 if v > 150 else 0).convert("1", dither=Image.NONE)
+        return zlib.compress(bw.tobytes(), 9), bw.width, bw.height, "/DeviceGray", 1, "/FlateDecode"
+    if colour == "gray" and img.mode != "L": img = img.convert("L")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality, optimize=True)
+    return buf.getvalue(), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode"
+
+def plan_level(images, level, colour):
+    """New streams for every picture at this level: {xref: encoded}, and the bytes saved."""
+    dpi, q = level
+    plan, saved = {}, 0
+    for x, src_dpi, img, old in images:
+        enc = encode_image(img, src_dpi, dpi, q, colour)
+        if colour == "color" and len(enc[0]) >= old: continue          # no gain: keep the original
+        plan[x] = enc; saved += old - len(enc[0])
+    return plan, saved
+
+def apply_plan(doc, plan):
+    for x, (data, w, h, cs, bpc, flt) in plan.items():
+        doc.update_stream(x, data, compress=False)
+        for k, v in (("Filter", flt), ("Width", str(w)), ("Height", str(h)), ("ColorSpace", cs),
+                     ("BitsPerComponent", str(bpc))):
+            doc.xref_set_key(x, k, v)
+        for k in ("DecodeParms", "Decode", "SMaskInData", "Intent"):
+            if doc.xref_get_key(x, k)[0] != "null": drop_key(doc, x, k)
+
+# --- large documents: estimate from a sample, then process one picture / page at a time ---
+EXACT_LIMIT_MPX = 120          # pictures up to this many megapixels in total: exact search (all kept in memory)
+SAMPLE_SIZE = 12               # otherwise: pictures (or pages) tried per quality level
+SAFETY = 0.95                  # aim this much under the target when estimating from a sample
+MAX_RETRIES = 3
+
+def image_items(doc):
+    """Pictures that can be shrunk, without decoding them: (xref, shown dpi, stored size, pixels)."""
+    shown = {}
+    for page in doc:
+        for im in page.get_image_info(xrefs=True):
+            x = im.get("xref", 0)
+            if not x: continue
+            r = pymupdf.Rect(im["bbox"]); w_in, h_in = abs(r.width) / 72, abs(r.height) / 72
+            prev = shown.get(x)
+            shown[x] = (max(prev[0], w_in), max(prev[1], h_in)) if prev else (w_in, h_in)
+    out = []
+    for x, (w_in, h_in) in shown.items():
+        try:
+            if doc.xref_get_key(x, "ImageMask")[1] == "true" or w_in <= 0 or h_in <= 0: continue
+            w, h = int(doc.xref_get_key(x, "Width")[1]), int(doc.xref_get_key(x, "Height")[1])
+            if w < 64 or h < 64: continue
+            out.append((x, max(w / w_in, h / h_in), stored_length(doc, x), w * h))
+        except Exception:
+            continue
+    return out
+
+def decode_image(doc, x):
+    """One picture as a Pillow image (RGB or greyscale), or None."""
+    from PIL import Image
+    try:
+        pix = pymupdf.Pixmap(doc, x)
+        if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+        if pix.colorspace is None: return None
+        if pix.colorspace.n not in (1, 3): pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        return Image.frombytes("L" if pix.colorspace.n == 1 else "RGB", (pix.width, pix.height), pix.samples)
+    except Exception:
+        return None
+
+def spread(items, n):
+    """n items spread evenly through the list (sorted by size, so small and large ones are both tried)."""
+    items = sorted(items, key=lambda it: it[2])
+    if len(items) <= n: return items
+    return [items[round(i * (len(items) - 1) / (n - 1))] for i in range(n)]
+
+def search_levels(levels, fits, progress, label):
+    """Best (highest quality) level that fits, fine-tuned between neighbours. fits(level) -> bool.
+    Returns (level, True if it fits)."""
+    lo, hi, best = 0, len(levels) - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        progress(f"{label} {levels[mid][0]} dpi" + (f", quality {levels[mid][1]}\u2026" if levels[mid][1] else "\u2026"))
+        if fits(levels[mid]): best, hi = mid, mid - 1
+        else: lo = mid + 1
+    if best is None: return levels[-1], False
+    chosen = levels[best]
+    if best > 0:
+        big, small = levels[best - 1], levels[best]
+        for _ in range(3):
+            mid = (round((big[0] + small[0]) / 2), round((big[1] + small[1]) / 2))
+            if mid in (big, small): break
+            progress(f"{label} {mid[0]} dpi" + (f", quality {mid[1]}\u2026" if mid[1] else "\u2026"))
+            if fits(mid): small = chosen = mid
+            else: big = mid
+    return chosen, True
+
+def next_lower(levels, level):
+    """The next coarser level after level, or None."""
+    lower = [lv for lv in levels if (lv[0], lv[1]) < (level[0], level[1])]
+    return max(lower) if lower else None
+
+def shrink_large(doc, target, colour, progress, levels, base, items, password=None):
+    """Shrink for documents with many / large pictures: estimate from a sample, apply one picture at a
+    time (low memory), check the real size and step down if it came out too big. Returns (doc, after, level)."""
+    total_old = sum(it[2] for it in items)
+    sample = spread(items, SAMPLE_SIZE); sample_old = sum(it[2] for it in sample) or 1
+    workers = Workers(doc, password, jobs=len(items))      # pictures on several cores
+    src = doc
+    def local(a):
+        img = decode_image(src, a[0])
+        return None if img is None else encode_image(img, a[1], a[2], a[3], a[4])
+    def fits(level):
+        new = 0
+        encs = workers.map(_w_encode, local, [(x, dpi, level[0], level[1], colour) for x, dpi, old, _ in sample])
+        for (x, dpi, old, _), enc in zip(sample, encs):
+            new += old if enc is None or colour == "color" and len(enc[0]) >= old else len(enc[0])
+        return base - total_old + new * total_old / sample_old <= target * SAFETY
+    try:
+      level, _ = search_levels(levels, fits, progress, "Trying pictures at")
+      original = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True)
+      for attempt in range(MAX_RETRIES + 1):
+        encs = workers.map(_w_encode, local, [(x, dpi, level[0], level[1], colour) for x, dpi, old, _ in items])
+        for i, ((x, dpi, old, _), enc) in enumerate(zip(items, encs), 1):
+            if i % 5 == 1 or i == len(items): progress(f"Pictures {i} / {len(items)} at {level[0]} dpi\u2026")
+            if enc is None or colour == "color" and len(enc[0]) >= old: continue
+            apply_plan(doc, {x: enc})
+        after = pdf_size(doc)
+        lower = next_lower(levels, level)
+        if after <= target or lower is None or attempt == MAX_RETRIES: return doc, after, level
+        progress(f"A little too big ({nice_mb(after)}), trying again smaller\u2026")
+        doc = pymupdf.open("pdf", original)                # start again from the unchanged pictures
+        if doc.needs_pass: doc.authenticate(password or "")
+        src = doc
+        level = lower
+    finally:
+      workers.close()
+    return doc, after, level
+
+def flatten_page_jpeg(page, dpi, quality):
+    """One page as a picture at this resolution, in whichever format is smallest (Flatten with a size limit):
+    pages with only text and drawings as a picture with few colours (black and white from 200 dpi, 16 greys
+    below that, or 64 colours), which keeps text sharp and is far smaller than JPEG; pages with photos as JPEG at this quality (greyscale if the page has
+    no colour). Returns ("jpeg", bytes) or ("palette", (width, height, bits, palette, compressed pixels))."""
+    from io import BytesIO
+    from PIL import Image, ImageChops
+    pix = page.get_pixmap(dpi=dpi, annots=True, alpha=False, colorspace=pymupdf.csRGB)
+    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    r, g, b = im.split()
+    grey = ImageChops.difference(r, g).getextrema()[1] < 16 and ImageChops.difference(g, b).getextrema()[1] < 16
+    if grey: im = im.convert("L")
+    buf = BytesIO(); im.save(buf, "JPEG", quality=quality, optimize=True)
+    best = ("jpeg", buf.getvalue())
+    if not image_dpi(page)[0]:                            # no photos on the page: few colours
+        if grey and dpi >= 200:                            # black and white: crisp at 200 dpi and more, tiny
+            pal = Image.frombytes("P", im.size, im.point(lambda v: 1 if v > 160 else 0).tobytes())
+            pal.putpalette([0, 0, 0, 255, 255, 255]); bits = 1
+        elif grey:                                         # 16 greys: smooth letter edges at lower resolutions
+            pal, bits = im.quantize(16), 4
+        else:
+            pal, bits = im.quantize(64), 8
+        buf = BytesIO(); pal.save(buf, "PNG", bits=bits, optimize=True)
+        parts = png_parts(buf.getvalue())
+        if parts and len(parts[4]) < len(best[1]): best = ("palette", parts)
+    return best
+
+def page_image_size(img):
+    return len(img[1]) if img[0] == "jpeg" else len(img[1][4]) + len(img[1][3])
+
+def png_parts(png):
+    """(width, height, bits, palette bytes, compressed pixel data) of a palette PNG, or None. The pixel data
+    can go into a PDF unchanged (Flate with PNG predictors), so nothing is decoded or compressed again."""
+    import struct
+    if png[:8] != b"\x89PNG\r\n\x1a\n": return None
+    pos, ihdr, plte, idat = 8, None, b"", []
+    while pos < len(png):
+        n, kind = struct.unpack(">I4s", png[pos:pos + 8]); data = png[pos + 8:pos + 8 + n]; pos += 12 + n
+        if kind == b"IHDR": ihdr = struct.unpack(">IIBBBBB", data)
+        elif kind == b"PLTE": plte = data
+        elif kind == b"IDAT": idat.append(data)
+    if not ihdr or ihdr[3] != 3 or ihdr[6] != 0 or not plte: return None     # palette, not interlaced
+    return ihdr[0], ihdr[1], ihdr[2], plte, b"".join(idat)
+
+def insert_page_image(page, img):
+    """Put a page picture from flatten_page_jpeg on a new page, covering it. A few-colour picture is written
+    as its own image object (each page its own, never shared), using the PNG's compressed pixels unchanged."""
+    if img[0] == "jpeg":
+        page.insert_image(page.rect, stream=img[1]); return
+    w, h, bits, plte, idat = img[1]
+    doc = page.parent
+    xref = doc.get_new_xref()
+    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent {bits}"
+                            f"/ColorSpace[/Indexed/DeviceRGB {len(plte) // 3 - 1}<{plte.hex()}>]>>")
+    doc.update_stream(xref, idat, compress=False)          # (this drops any /Filter: set it afterwards)
+    doc.xref_set_key(xref, "Filter", "/FlateDecode")
+    doc.xref_set_key(xref, "DecodeParms", f"<</Predictor 15/Colors 1/BitsPerComponent {bits}/Columns {w}>>")
+    page.insert_image(page.rect, xref=xref, keep_proportion=False)
+
+def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
+    """Flatten so the result is at most target bytes: the quality is chosen from a sample of pages, then every
+    page is rendered once, straight at that quality (one page in memory at a time).
+    Returns (new document, size, what was done, True if the size was reached)."""
+    levels = [lv for lv in SHRINK_LEVELS if lv[0] >= min_dpi]
+    n = len(doc)
+    idx = sorted({round(i * (n - 1) / (SAMPLE_SIZE - 1)) for i in range(SAMPLE_SIZE)}) if n > SAMPLE_SIZE else list(range(n))
+    overhead = 600 * n + 4000                              # page objects, image dictionaries, file structure
+    margin = SAFETY if n > SAMPLE_SIZE else 1.0
+    workers = Workers(doc, password, jobs=n)
+    local = lambda a: flatten_page_jpeg(doc[a[0]], a[1], a[2])
+    def fits(level):
+        sample = sum(page_image_size(r) for r in workers.map(_w_flatten_size, local, [(i, *level) for i in idx]))
+        return sample * n / len(idx) + overhead <= target * margin
+    try:
+      level, _ = search_levels(levels, fits, progress, "Testing quality on sample pages:")
+      for attempt in range(MAX_RETRIES + 1):
+        out = pymupdf.open()
+        pics = workers.map(_w_flatten_size, local, [(i, *level) for i in range(n)])
+        for i, pic in enumerate(pics):
+            if i % 3 == 0 or i == n - 1: progress(f"Page {i + 1} / {n} at {level[0]} dpi, quality {level[1]}\u2026")
+            r = doc[i].rect
+            new = out.new_page(width=r.width, height=r.height)
+            insert_page_image(new, pic)
+        copy_metadata(doc, out)
+        out = pymupdf.open("pdf", out.tobytes(garbage=3, deflate=True, no_new_id=True))
+        after = pdf_size(out)
+        lower = next_lower(levels, level)
+        if after <= target or lower is None or attempt == MAX_RETRIES: break
+        progress(f"A little too big ({nice_mb(after)}), trying again smaller\u2026")
+        level = lower
+    finally:
+      workers.close()
+    return out, after, f"pages at {level[0]} dpi (text pages sharp with few colours, photos JPEG quality {level[1]})", after <= target
+
+def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=0, password=None):
+    """Make doc smaller, aiming at target bytes. colour: "color", "gray" or "bw". min_dpi: never make pictures
+    coarser than this. Small documents: exact search with every picture in memory. Large ones (many or big
+    pictures): estimate from a sample and process one picture at a time, so memory stays low.
+    Returns (document (may be a new one), size before, size after, what was done)."""
+    before = pdf_size(doc)
+    progress("Making fonts smaller\u2026")
+    try: doc.subset_fonts()
+    except Exception: pass
+    if colour in ("gray", "bw"):
+        progress("Converting to greyscale\u2026")
+        doc.recolor(1)
+    base = pdf_size(doc)
+    if base <= target and colour == "color":
+        return doc, before, base, "fonts and file structure only (pictures unchanged)"
+    progress("Reading pictures\u2026")
+    items = image_items(doc)
+    if not items:
+        return doc, before, base, "fonts and file structure (no pictures to shrink)"
+    levels = [lv for lv in (BW_LEVELS if colour == "bw" else SHRINK_LEVELS) if lv[0] >= min_dpi]
+    describe_level = lambda lv: f"pictures at up to {lv[0]} dpi" + (f", JPEG quality {lv[1]}" if lv[1] else ", black and white")
+    if sum(it[3] for it in items) > EXACT_LIMIT_MPX * 1_000_000:
+        doc, after, level = shrink_large(doc, target, colour, progress, levels, base, items, password)
+        return doc, before, after, describe_level(level)
+    images = []                                            # small enough: every picture in memory, exact sizes
+    for x, dpi, old, _ in items:
+        img = decode_image(doc, x)
+        if img is not None: images.append((x, dpi, img, old))
+    cache = {}
+    def fits(level):
+        if level not in cache: cache[level] = plan_level(images, level, colour)
+        return base - cache[level][1] <= target
+    level, _ = search_levels(levels, fits, progress, "Trying pictures at")
+    fits(level)
+    progress("Applying\u2026")
+    apply_plan(doc, cache[level][0])
+    return doc, before, pdf_size(doc), describe_level(level)
+
+# ---------- lock indicator ----------
+LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D32"
+
+def lock_image(size, color, open_=False):
+    """A small padlock (closed or open) as PNG data for tk.PhotoImage, drawn sharp at any screen scale."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    S = 8; N = size * S
+    img = Image.new("RGBA", (N, N), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
+    rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+    w = round(N * 0.13)                                   # shackle thickness
+    left, right, top = round(N * 0.24), round(N * 0.76), round(N * 0.06)
+    if open_: left, right, top = left + round(N * 0.22), right + round(N * 0.22), top - round(N * 0.02)
+    d.arc([left, top, right, top + (right - left)], 180, 360, fill=rgb, width=w)
+    mid = top + (right - left) // 2
+    d.line([(left + w // 2, mid), (left + w // 2, round(N * 0.50))], fill=rgb, width=w)
+    d.line([(right - w // 2 - 1, mid), (right - w // 2 - 1, round(N * (0.36 if open_ else 0.50)))], fill=rgb, width=w)
+    d.rounded_rectangle([round(N * 0.12), round(N * 0.44), round(N * 0.88) if not open_ else round(N * 0.80),
+                         round(N * 0.96)], round(N * 0.10), fill=rgb)
+    kx, ky = (round(N * 0.50), round(N * 0.66)) if not open_ else (round(N * 0.46), round(N * 0.66))
+    d = ImageDraw.Draw(img)
+    d.ellipse([kx - N // 14, ky - N // 14, kx + N // 14, ky + N // 14], fill=(255, 255, 255, 255))   # keyhole
+    d.rectangle([kx - N // 32, ky, kx + N // 32, ky + N // 7], fill=(255, 255, 255, 255))
+    out = BytesIO(); img.resize((size, size), Image.LANCZOS).save(out, "PNG")
+    return out.getvalue()
+
+# ---------- settings (settings.json next to the program, so PdfEdit stays portable) ----------
+SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+TEXT_SIZE_MIN, TEXT_SIZE_MAX = 6, 40
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def save_setting(key, value):
+    """Remember one setting; quietly does nothing if the folder can't be written (e.g. a read-only USB stick)."""
+    data = load_settings(); data[key] = value
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
+
+# ---------- window placement ----------
+def screen_area(win):
+    """(x, y, width, height) of the usable part of the screen the PdfEdit window is on (Windows: without the
+    taskbar, on the right monitor); elsewhere the whole screen."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+            top = win.winfo_toplevel()
+            hwnd = int(top.wm_frame(), 16) or top.winfo_id()
+            mon = ctypes.windll.user32.MonitorFromWindow(wintypes.HWND(hwnd), 1)   # 1 = nearest monitor
+            mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if ctypes.windll.user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                r = mi.rcWork
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+
+def center_on_screen(d, owner, width=None, height=None, move_only=False):
+    """Place window d in the middle of the screen (the one the PdfEdit window is on), title bar included."""
+    d.update_idletasks()
+    w, h = width or d.winfo_reqwidth(), height or d.winfo_reqheight()
+    sx, sy, sw, sh = screen_area(owner)
+    edge, title = 0, 0
+    if d.winfo_ismapped():                               # Windows' title bar and edge, once the window shows
+        edge = max(0, d.winfo_rootx() - d.winfo_x()); title = max(0, d.winfo_rooty() - d.winfo_y())
+    w, h = min(w, sw - 2 * edge), min(h, sh - title - edge)
+    x, y = sx + (sw - w - 2 * edge) // 2, sy + (sh - h - title - edge) // 2
+    d.geometry(f"{w}x{h}+{x}+{y}" if (width or height) and not move_only else f"+{x}+{y}")
+
+# ---------- dialog windows: deep maroon frame and title bar, no icon ----------
+DIALOG_COLOR = "#6B111A"               # PdfEdit deep maroon: frame, window edge and title bar of every dialog
+DIALOG_FRAME = 3                       # frame thickness inside the window (pixels)
+HOVER_BG = "#F2E3E5"                   # mouse over a button: soft maroon background (text in DIALOG_COLOR)
+PRESS_BG = "#E6CDD1"                   # while a button is pressed
+
+def _colorref(hex_color):
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return b << 16 | g << 8 | r                          # Windows COLORREF: 0x00BBGGRR
+
+def style_window(win, remove_icon=True):
+    """Windows 11: title bar and window edge in the dialog colour, white title text (Windows 10 ignores this,
+    PdfEdit's own frame still shows). remove_icon: no icon in the title bar (windows with a taskbar button
+    keep theirs, Windows shows it on the taskbar)."""
+    if sys.platform != "win32": return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        hwnd = wintypes.HWND(int(win.wm_frame(), 16))
+        dwm = ctypes.windll.dwmapi
+        for attr, value in ((34, _colorref(DIALOG_COLOR)), (35, _colorref(DIALOG_COLOR)), (36, _colorref("#FFFFFF"))):
+            v = ctypes.c_int(value)                          # 34 border, 35 title bar, 36 title text
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        if remove_icon:
+            u = ctypes.windll.user32
+            u.SetWindowLongW(hwnd, -20, u.GetWindowLongW(hwnd, -20) | 0x1)   # dialog frame: no title bar icon
+            u.SendMessageW(hwnd, 0x80, 0, 0); u.SendMessageW(hwnd, 0x80, 1, 0)   # drop the small and big icon
+            u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x20)       # redraw the frame
+    except Exception:
+        pass
+
+class Dialog(tk.Toplevel):
+    """Every PdfEdit window that opens on top: deep maroon frame (and on Windows 11 title bar and edge)."""
+    def __init__(self, master=None, **kw):
+        kw.setdefault("highlightthickness", DIALOG_FRAME)
+        kw.setdefault("highlightbackground", DIALOG_COLOR); kw.setdefault("highlightcolor", DIALOG_COLOR)
+        super().__init__(master, **kw)
+        self._styled = False
+        try: self.attributes("-alpha", 0.0)              # invisible until it's in the middle (no flash top left)
+        except tk.TclError: pass
+        self.geometry("+-30000+-30000")                  # and off-screen, should a system ignore the invisibility
+        self.bind("<Map>", self._style, add="+")
+    def _style(self, e=None):
+        if e is not None and e.widget is not self: return
+        if not self._styled:
+            self._styled = True
+            style_window(self, remove_icon=bool(self.wm_transient()))   # own taskbar button: keep the icon
+        self.after_idle(self._reveal)                    # always in the middle of the screen when it appears
+    def _reveal(self):
+        if not self.winfo_exists(): return
+        self.center(); self.update_idletasks()           # moved (and coloured) first...
+        try: self.attributes("-alpha", 1.0)              # ...then shown
+        except tk.TclError: pass
+    def center(self):
+        """Middle of the screen, at the window's current size (title bar included)."""
+        if not self.winfo_exists(): return
+        self.update_idletasks()
+        w, h = self.winfo_width(), self.winfo_height()
+        if w <= 1 or h <= 1: w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        center_on_screen(self, self.master.winfo_toplevel() if self.master else self, width=w, height=h, move_only=True)
+
+# ---------- tooltips: what a button or menu item does (mouse still on it for 3 seconds) ----------
+TIP_DELAY = 3000                                          # ms without moving the mouse
+TIPS = {
+    "File": "Open and save PDFs, document properties and PdfEdit settings.",
+    "Home": "Editing tools: Erase and Shrink.",
+    "Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
+    "Page": "Page tools: Deskew and Delete.",
+    "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
+    "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
+    "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
+    "Redo": "Redo the change you just undid (Ctrl+Y).",
+    "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
+    "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
+    "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
+    "Remove Security": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
+    "Sanitize": "Remove all hidden document information: title, author, dates, program names, XMP data and the file ID. Takes effect when you save.",
+    "\u2212": "Zoom out (Ctrl + mouse wheel down).",
+    "+": "Zoom in (Ctrl + mouse wheel up).",
+    "1:1": "Actual size: the page as big as on paper (Ctrl+0).",
+    "lock": "How this PDF is protected. Click for Document Properties.",
+    "Open...": "Open a PDF file (Ctrl+O).",
+    "Save": "Save the changes to this file (Ctrl+S).",
+    "Save As...": "Save the PDF with a new name or in another folder (Ctrl+Shift+S).",
+    "Document Properties": "Everything about this PDF: title, author, dates, security, pages, fonts and more (Ctrl+I).",
+    "Set As Default": "Make PdfEdit the app that opens PDF files in Windows.",
+    "Right-click Menu (Convert / Combine)": "Add \u201cConvert to PDF\u201d and \u201cCombine PDF files\u201d to the right-click menu in File Explorer.",
+    "Text Size...": "Change the text size of PdfEdit's buttons, menus and windows.",
+}
+
+# ---------- GUI ----------
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("PdfEdit"); self.geometry("900x1000")              # size when un-maximized
+        try: self.state("zoomed")                                        # start maximized (Windows)
+        except tk.TclError:
+            try: self.attributes("-zoomed", True)                        # (Linux)
+            except tk.TclError: pass
+        self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
+        self.lefts, self._render_job, self.panning, self.password, self.open_pw = [], None, False, None, None
+        self._note_until = 0
+        self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
+        if sys.platform == "win32":
+            try:                                           # own taskbar button with the PdfEdit icon (not Python's)
+                import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PdfEdit.PdfEdit")
+            except Exception: pass
+        try: self.iconbitmap(default=ICON_FILE)            # window + dialogs (Windows reads the .ico directly)
+        except Exception:
+            try:
+                from PIL import Image, ImageTk
+                self._icon = ImageTk.PhotoImage(Image.open(ICON_FILE).convert("RGBA").resize((64, 64)))
+                self.iconphoto(True, self._icon)
+            except Exception: pass
+        # one font for the toolbar, File menu and status text: File > Text Size changes it everywhere at once
+        base = tkfont.nametofont("TkDefaultFont").actual()
+        self.default_text_size = 11
+        size = load_settings().get("text_size", self.default_text_size)
+        if not isinstance(size, int) or not TEXT_SIZE_MIN <= size <= TEXT_SIZE_MAX: size = self.default_text_size
+        self.ui_font = tkfont.Font(family=base["family"], size=size)
+        self.ui_bold = tkfont.Font(family=base["family"], size=size, weight="bold")
+        self.ui_title = tkfont.Font(family=base["family"], size=size, weight="bold")   # dialog headings: same size, bold
+        self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Courier", size=size)
+        self.set_tk_fonts(size)
+        bar = self.bar = tk.Frame(self, height=30); bar.pack(fill="x")
+        self.bar_items = []                                # toolbar buttons, laid out (and wrapped) by layout_bar
+        fm = tk.Menubutton(bar, text="File", relief="flat", padx=8, pady=4, font=self.ui_font)
+        menu = tk.Menu(fm, tearoff=0, font=self.ui_font)
+        menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.open)
+        menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
+        menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_as)
+        menu.add_separator()
+        menu.add_command(label="Document Properties", accelerator="Ctrl+I", command=self.show_info)
+        menu.add_separator()
+        menu.add_command(label="Set As Default", command=self.set_default)
+        self.ctx_var = tk.BooleanVar(value=context_menu_on())
+        menu.add_checkbutton(label="Right-click Menu (Convert / Combine)", variable=self.ctx_var, command=self.toggle_context_menu)
+        menu.add_command(label="Text Size...", command=self.ask_text_size)
+        fm.config(menu=menu); self.bar_items.append(fm)
+        def menu_tip(e=None):
+            self.hide_tip()
+            try: i = menu.index("active")
+            except tk.TclError: i = None
+            if i is None or menu.type(i) == "separator": return
+            text = TIPS.get(menu.entrycget(i, "label"))
+            if text: self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(text))
+        menu.bind("<<MenuSelect>>", menu_tip)
+        menu.bind("<Unmap>", lambda e: self.hide_tip(), add="+")
+        self.dirty = False                                 # changes not yet saved
+        self.compact = False                               # save with compact file structure (after Shrink)
+        self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
+        self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
+        self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
+        # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
+        for txt, cmd in [("Undo", self.do_undo), ("Redo", self.do_redo),
+                         ("−", lambda: self.set_zoom(1 / 1.2)), ("+", lambda: self.set_zoom(1.2)), ("1:1", lambda: self.set_zoom(None))]:
+            b = tk.Button(bar, text=txt, command=cmd, relief="flat", padx=8, font=self.ui_font); self.bar_items.append(b)
+        tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
+        # line 2: the tabs, centred; line 3: the chosen tab's functions, centred under them
+        tab_row = tk.Frame(self); tab_row.pack(fill="x")
+        tabs = tk.Frame(tab_row); tabs.pack(pady=(3, 0))
+        tool_row = tk.Frame(self); tool_row.pack(fill="x")
+        tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
+        self.tabs, self.tool_frames, self.tool_buttons = {}, {}, []
+        for i, (name, tools) in enumerate((("Home", [("Erase", self.erase), ("Shrink", self.shrink)]),
+                                           ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
+                                                         ("Sanitize", self.sanitize)]),
+                                           ("Page", [("Deskew", self.deskew), ("Delete", self.delete_pages)]))):
+            if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
+            cell = tk.Frame(tabs); cell.pack(side="left")
+            lb = tk.Label(cell, text=name, font=self.ui_font, padx=10, pady=2, cursor="hand2")
+            lb.pack(); line = tk.Frame(cell, height=3); line.pack(fill="x", padx=8)
+            lb.bind("<Button-1>", lambda e, n=name: self.select_tab(n))
+            self.tabs[name] = (lb, line)
+            fr = self.tool_frames[name] = tk.Frame(tool_row)
+            for txt, cmd in tools:
+                b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
+                b.pack(side="left"); self.tool_buttons.append(b)
+                if txt == "Erase": self.erase_btn = b
+        # mouse over a button: soft maroon background, maroon text (darker while pressed)
+        for b in self.bar_items + self.tool_buttons:
+            b.normal = (b.cget("bg"), b.cget("fg"))
+            b.config(activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
+            b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
+            b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
+        self.tip, self.tip_job = None, None
+        for b in self.bar_items + self.tool_buttons:
+            self.add_tip(b, TIPS.get(b.cget("text"), ""))
+        for name, (lb, _) in self.tabs.items():
+            self.add_tip(lb, TIPS.get(name, ""))
+        self.current_tab = None; self.select_tab("Home")
+        self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
+        self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
+        bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
+        # lock indicator (left of the status text): shows whether the open file is protected, and the password
+        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_bold)
+        self.lock.bind("<Button-1>", lambda e: self.doc and self.show_info())
+        self.add_tip(self.lock, TIPS["lock"])
+        self.lock_imgs, self.file_locked = {}, False
+        self.make_lock_images()
+        self.cv = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=20)
+        self.sb = tk.Scrollbar(self, command=self.cv.yview, width=22); self.sb.pack(side="right", fill="y")
+        self.hsb = tk.Scrollbar(self, orient="horizontal", command=self.cv.xview, width=22)
+        self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
+        self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
+        self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
+        self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
+        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * e.delta // 120, "units"))
+        self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
+        self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
+        self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: self.erasing and self.erase_off("Erase cancelled"),
+                     "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
+                     "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
+            self.bind(k, lambda e, f=f: self.doc and f())
+
+    def load(self, path, keep_zoom=False, password=None, data=None):
+        """Open a PDF. If it needs a password: try the given one, then passwords.txt, then ask.
+        Returns False (and keeps the current document) if no password was given.
+        With data: a new PDF that isn't saved yet (Combine, Convert); path is the name suggested for it."""
+        doc, pw, note = (pymupdf.open("pdf", data) if data is not None else pymupdf.open(path)), None, ""
+        if doc.needs_pass:
+            pw, line = unlock(doc, password)
+            if pw:
+                note = "Unlocked with password from passwords.txt:  \u201c%s\u201d" % pw if line else ""
+            else:
+                pw = self.ask_password(os.path.basename(path), doc)
+                if pw is None:
+                    doc.close(); self.say("Not opened: " + os.path.basename(path) + " needs a password")
+                    return False
+                note = "Unlocked with the password you entered"
+        reset_cache()
+        if self.erasing: self.erase_off()
+        if not keep_zoom: self.zoom = self.actual
+        if self.doc: self.doc.close()
+        self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
+        self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
+        self.dirty = self.is_new
+        self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
+        self.compact = doc.xref_get_key(-1, "Type")[1] == "/XRef"         # saved compactly (object streams)?
+        self.set_title()
+        self.reset(); self.cv.yview_moveto(0)
+        if note: self.say(note)
+        return True
+
+    def say(self, text):
+        """Show a message in the status bar for at least 5 seconds (scrolling won't replace it)."""
+        self.status.config(text=text); self._note_until = time.time() + 5
+
+    def protected(self):
+        """Is the current document protected (open password, or restrictions such as no editing/printing)?"""
+        return bool(self.doc and (self.password or self.doc.metadata.get("encryption")))
+
+    def set_title(self):
+        lock = "   (password protected)" if self.password else "   (restricted)" if self.protected() else ""
+        self.title("PdfEdit - " + os.path.basename(self.path) + ("   (not saved)" if self.is_new else "") + lock)
+        self.show_lock()
+
+    def layout_bar(self, e=None):
+        """Lay out the toolbar left to right; when the window is too narrow for the chosen text size,
+        continue on a new row. The lock indicator and status text stay at the right end."""
+        W = self.bar.winfo_width()
+        if W <= 1: return
+        h = max(w.winfo_reqheight() for w in self.bar_items + [self.right])
+        x = y = 0; spots = []
+        for w in self.bar_items:
+            bw = w.winfo_reqwidth()
+            if x and x + bw > W: x, y = 0, y + h       # wrap to the next row
+            spots.append((w, x, y)); x += bw
+        rw = self.right.winfo_reqwidth()
+        if x and x + rw + 12 > W: x, y = 0, y + h
+        for w, wx, wy in spots: w.place(x=wx, y=wy, height=h)
+        self.right.place(x=max(x, W - rw), y=y, height=h)
+        if int(self.bar.cget("height")) != y + h: self.bar.config(height=y + h)
+
+    def set_tk_fonts(self, n):
+        """Tk's own fonts (used by every window part that has no font of its own) follow the chosen size."""
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont",
+                     "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont", "TkFixedFont"):
+            try: tkfont.nametofont(name).configure(size=n)
+            except tk.TclError: pass
+
+    def message(self, title, text, kind="info", buttons=(("OK", True),), parent=None):
+        """PdfEdit's own message box (Windows' standard one can't change its text size): uses the chosen text
+        size, sits in the middle of the screen. Returns the value of the button clicked (Esc / X: the last)."""
+        owner = parent or self
+        d = Dialog(owner); d.title(title); d.resizable(False, False)
+        if owner.winfo_viewable(): d.transient(owner)
+        res = [buttons[-1][1]]
+        body = tk.Frame(d); body.pack(fill="both", expand=True, padx=20, pady=(18, 12))
+        try: tk.Label(body, image=f"::tk::icons::{kind}").pack(side="left", anchor="n", padx=(0, 14))
+        except tk.TclError: pass
+        tk.Label(body, text=text, font=self.ui_font, justify="left", anchor="w",
+                 wraplength=self.ui_font.measure("0") * 64).pack(side="left", fill="both")
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(4, 16))
+        def pick(v): res[0] = v; d.destroy()
+        btns = []
+        for label, value in reversed(buttons):            # right-aligned, in the given order
+            b = tk.Button(bf, text=label, width=max(10, len(label) + 2), font=self.ui_font, command=lambda v=value: pick(v))
+            b.pack(side="right", padx=4); btns.append(b)
+        btns[-1].focus_set()                               # the first button is the default
+        d.bind("<Return>", lambda e: pick(buttons[0][1])); d.bind("<Escape>", lambda e: pick(buttons[-1][1]))
+        d.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
+        center_on_screen(d, self); d.lift(); d.grab_set(); owner.wait_window(d)
+        return res[0]
+
+    def ask_yes_no(self, title, text, parent=None):
+        return self.message(title, text, "question", (("Yes", True), ("No", False)), parent)
+    def info(self, title, text, parent=None): self.message(title, text, "information", parent=parent)
+    def warn(self, title, text, parent=None): self.message(title, text, "warning", parent=parent)
+    def error(self, title, text, parent=None): self.message(title, text, "error", parent=parent)
+
+    def make_lock_images(self):
+        """Padlock pictures sized to match the toolbar text."""
+        px = max(12, round(self.ui_font.metrics("linespace") * 0.95))
+        for name, color, open_ in (("locked", LOCKED_COLOR, False), ("unlocked", UNLOCKED_COLOR, True)):
+            try: self.lock_imgs[name] = tk.PhotoImage(data=lock_image(px, color, open_))
+            except Exception: pass
+
+    def set_text_size(self, n, remember=True):
+        """Text size (points) of the toolbar buttons, File menu, lock indicator and status text."""
+        self.ui_font.configure(size=n); self.ui_bold.configure(size=n); self.ui_title.configure(size=n)
+        self.ui_mono.configure(size=n); self.set_tk_fonts(n)
+        self.make_lock_images()
+        if self.doc: self.show_lock()
+        self.after_idle(self.layout_bar)
+        if remember: save_setting("text_size", n)
+
+    def ask_text_size(self):
+        """File > Text Size: type a number; the toolbar changes as you type. OK keeps it, Cancel goes back."""
+        old = self.ui_font.cget("size")
+        d = Dialog(self); d.title("Text Size"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="Text size of the buttons and status bar", font=self.ui_title,
+                 anchor="w").pack(fill="x", padx=20, pady=(18, 4))
+        tk.Label(d, text=f"Enter a number from {TEXT_SIZE_MIN} to {TEXT_SIZE_MAX}  (default {self.default_text_size})",
+                 font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20, pady=(0, 10))
+        v = tk.StringVar(value=str(old))
+        sp = tk.Spinbox(d, from_=TEXT_SIZE_MIN, to=TEXT_SIZE_MAX, increment=1, textvariable=v, width=6,
+                        font=self.ui_title, justify="center")
+        sp.pack(padx=20, anchor="w", ipady=3)
+        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20, pady=(4, 0))
+        def value():
+            try: n = int(v.get().strip())
+            except ValueError: return None
+            return n if TEXT_SIZE_MIN <= n <= TEXT_SIZE_MAX else None
+        def preview(*_):
+            n = value()
+            if n is None:
+                err.config(text=f"Please enter a whole number from {TEXT_SIZE_MIN} to {TEXT_SIZE_MAX}")
+            else:
+                err.config(text=""); self.set_text_size(n, remember=False)
+                center_on_screen(d, self)                  # this window grows/shrinks with the size: keep it centred
+        v.trace_add("write", preview)
+        def ok(e=None):
+            n = value()
+            if n is None: return preview()
+            self.set_text_size(n); d.destroy(); self.say(f"Text size {n}")
+        def cancel(e=None):
+            self.set_text_size(old, remember=False); d.destroy()
+        def default():
+            v.set(str(self.default_text_size))
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 18))
+        tk.Button(bf, text="Default", width=10, font=self.ui_font, command=default).pack(side="left", padx=4)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=cancel).pack(side="right", padx=4)
+        tk.Button(bf, text="OK", width=10, font=self.ui_font, command=ok).pack(side="right", padx=4)
+        d.bind("<Return>", ok); d.bind("<Escape>", cancel); d.protocol("WM_DELETE_WINDOW", cancel)
+        center_on_screen(d, self); sp.focus_set(); sp.selection_range(0, "end"); d.grab_set()
+
+    def show_lock(self):
+        """Lock indicator: locked (with the password), restricted, or unlocked-until-you-save. Hidden otherwise."""
+        if self.password:
+            state, text = "locked", f"Locked   password: \u201c{self.password}\u201d"
+        elif self.protected():
+            state, text = "locked", "Restricted   (no open password)"
+        elif self.file_locked:
+            state, text = "unlocked", "Unlocked   (Save to apply)"
+        else:
+            return self.lock.pack_forget()
+        img = self.lock_imgs.get(state)
+        prefix = "" if img else ("\U0001F512 " if state == "locked" else "\U0001F513 ")
+        self.lock.config(image=img or "", text=prefix + text, fg=LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR)
+        self.lock.pack(side="right", padx=(8, 0), after=self.status)
+
+    def remove_security(self):
+        """Remove the open password and all restrictions; the next Save writes the PDF unprotected. Can be undone."""
+        if not self.doc: return
+        if not self.protected():
+            return self.say("This PDF has no password or restrictions")
+        what = "the password and all restrictions" if self.password else "all restrictions (printing, copying, editing ...)"
+        if not self.ask_yes_no("Remove security", f"Remove {what} from {os.path.basename(self.path)}?\n\n"
+                                   "The next Save writes the PDF without any protection.\nYou can still Undo until you save.", parent=self):
+            return
+        pos = self.cv.yview()[0]
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)   # same content, no encryption
+        self.doc.close(); self.doc = pymupdf.open("pdf", plain); self.password = None
+        reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
+        self.say("Security removed: Save to write the PDF without password or restrictions   (Undo to revert)")
+
+    def sanitize(self):
+        """Remove all metadata (document info, XMP, file ID, application data); the next Save writes the
+        PDF without it. Can be undone until you save."""
+        if not self.doc: return
+        found = metadata_found(self.doc)
+        if not found:
+            return self.say("This PDF has no metadata to remove")
+        if not self.ask_yes_no("Sanitize", f"Remove all metadata from {os.path.basename(self.path)}?\n\n"
+                                   + "\n".join("\u2022 " + f for f in found)
+                                   + ("" if self.doc.metadata.get("encryption") else
+                                      "\n\u2022 File ID (replaced by a random one, so copies can't be matched)") +
+                                   "\n\nThe next Save writes the PDF without it.\nYou can still Undo until you save.", parent=self):
+            return
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        sanitize(self.doc)
+        self.say("Sanitized: Save to write the PDF without metadata   (Undo to revert)")
+
+    def ask_password(self, name, doc, owner=None):
+        """Ask for the password of a protected PDF until it is right; returns it, or None if cancelled."""
+        owner = owner or self
+        d = Dialog(owner); d.title("Password required"); d.resizable(False, False)
+        if owner.winfo_viewable(): d.transient(owner)
+        res, v, keep = [None], tk.StringVar(), tk.BooleanVar(value=True)
+        tk.Label(d, text=f"{name} is password protected.", font=self.ui_bold, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(d, text="No matching password in passwords.txt. Enter the password to open it:",
+                 font=self.ui_font, anchor="w").pack(fill="x", padx=16, pady=(0, 8))
+        en = tk.Entry(d, textvariable=v, show="•", font=self.ui_font, width=36); en.pack(fill="x", padx=16, ipady=4)
+        err = tk.Label(d, text="", fg="#c62828", font=self.ui_bold, anchor="w"); err.pack(fill="x", padx=16, pady=(4, 0))
+        tk.Checkbutton(d, text="Remember this password in passwords.txt", variable=keep, anchor="w", font=self.ui_font).pack(fill="x", padx=12)
+        def ok(e=None):
+            pw = v.get()
+            if pw and doc.authenticate(pw):
+                if keep.get():
+                    try: remember_password(pw)
+                    except OSError as x: self.warn("PdfEdit", f"Could not write passwords.txt:\n{x}", parent=d)
+                res[0] = pw; d.destroy()
+            else:
+                err.config(text="Wrong password, try again."); v.set(""); en.focus_set()
+        bf = tk.Frame(d); bf.pack(pady=(8, 14))
+        tk.Button(bf, text="Open", width=12, font=self.ui_font, command=ok).pack(side="left", padx=6)
+        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); d.lift(); d.attributes("-topmost", True)    # in front, middle of the screen
+        d.after(300, lambda: d.winfo_exists() and d.attributes("-topmost", False))
+        en.focus_force(); d.grab_set(); owner.wait_window(d)
+        return res[0]
+
+    def open(self):
+        p = filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
+        if p: self.load(p)
+
+    # --- continuous view: all pages stacked, only the visible ones are rendered ---
+
+    def reset(self):
+        """Forget rendered pages and text positions (after an edit, undo or new file) and redraw."""
+        self.imgs, self.spans = {}, {}; self.cv.delete("img"); self.draw()
+
+    def draw(self, render=True):
+        """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
+        new rendering replaces them), so there is no blank flash while zooming."""
+        if not self.doc: return
+        W, y, self.tops, self.lefts, maxw = self.cv.winfo_width(), M, [], [], 0
+        self.cv.delete("page"); self.cv.delete("hl")
+        for i, p in enumerate(self.doc):
+            w, h = p.rect.width * self.zoom, p.rect.height * self.zoom
+            x = max(M, (W - w) // 2)                     # centred
+            self.cv.create_rectangle(x, y, x + w, y + h, fill="white", width=0, tags="page")
+            self.tops.append(y); self.lefts.append(x); y += h + M; maxw = max(maxw, w)
+        for i in self.imgs:
+            self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
+        self.cv.tag_raise("img")
+        self.cv.configure(scrollregion=(0, 0, max(W, maxw + 2 * M), y))
+        if render: self.show()
+
+    def scrolled(self, *a):
+        self.sb.set(*a)
+        if not self._render_job: self.after_idle(self.show)            # while zooming, _render_now does it
+
+    def current(self):
+        return self.page_at(self.cv.canvasy(self.cv.winfo_height() / 2))
+
+    def page_at(self, y):
+        return max(0, next((i for i, t in enumerate(self.tops) if t > y), len(self.tops)) - 1)
+
+    def show(self):
+        if not self.tops: return
+        a, b = self.page_at(self.cv.canvasy(0)), self.page_at(self.cv.canvasy(self.cv.winfo_height()))
+        for i in list(self.imgs):                         # free pages far away
+            if i < a - 2 or i > b + 2: del self.imgs[i]; self.cv.delete(f"img{i}")
+        for i in range(a, b + 1):
+            if i not in self.imgs or self.imgs[i][1] != self.zoom:
+                pix = self.doc[i].get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False)
+                # PPM = raw pixels: Tk shows it almost instantly (PNG took 30-180 ms to pack and unpack per page)
+                self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), self.zoom)
+            if self.cv.find_withtag(f"img{i}"):
+                self.cv.itemconfigure(f"img{i}", image=self.imgs[i][0]); self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
+            else:
+                self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
+        if time.time() > self._note_until:               # don't hide a message that was just shown
+            self.status.config(text=f"Page {self.current() + 1} / {len(self.doc)}   click text to edit")
+
+    def goto(self, i):
+        i = min(max(i, 0), len(self.tops) - 1)
+        self.cv.yview_moveto((self.tops[i] - M) / float(self.cv.cget("scrollregion").split()[3]))
+
+    def set_zoom(self, f):
+        if not self.doc: return
+        pos = self.cv.yview()[0]
+        self.zoom = self.actual if f is None else min(5, max(0.3, self.zoom * f))
+        self.draw(render=False); self.cv.yview_moveto(pos)            # instant: new layout, old pictures
+        # render once the zoom clicks stop (a fast mouse-wheel spin gives many steps: render only the last)
+        if self._render_job: self.after_cancel(self._render_job)
+        self._render_job = self.after(60, self._render_now)
+
+    def _render_now(self):
+        self._render_job = None; self.show()
+
+    # --- editing ---
+
+    def span_at(self, e):
+        if not self.tops: return None, None
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        x, y = (cx - self.lefts[i]) / self.zoom, (cy - self.tops[i]) / self.zoom
+        if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
+        return i, next((s for s in self.spans[i] if pymupdf.Rect(s["bbox"]).contains((x, y))), None)
+
+    def hover(self, e):
+        if self.erasing: return self.cv.config(cursor="crosshair")
+        i, s = self.span_at(e); self.cv.delete("hl")
+        if s:
+            x0, y0, x1, y1 = [v * self.zoom for v in s["bbox"]]
+            ox, oy = self.lefts[i], self.tops[i]
+            self.cv.create_rectangle(x0 + ox, y0 + oy, x1 + ox, y1 + oy, outline="#2a7de1", tags="hl")
+        self.cv.config(cursor="xterm" if s else "")
+
+    def press(self, e):
+        """Mouse down: on text, edit it; anywhere else, start moving the view (drag to pan)."""
+        if self.erasing: return self.erase_press(e)
+        if self.doc and self.span_at(e)[1]: return self.click(e)
+        self.panning = True; self.cv.scan_mark(e.x, e.y); self.cv.config(cursor="fleur")
+
+    def drag(self, e):
+        if self.erase_start: return self.erase_drag(e)
+        if self.panning: self.cv.scan_dragto(e.x, e.y, gain=1)     # the page follows the mouse
+
+    def release(self, e):
+        if self.erase_start: return self.erase_release(e)
+        if self.panning:
+            self.panning = False; self.cv.config(cursor=""); self.hover(e)
+
+    # --- Erase: click the button, drag one rectangle, release: everything inside is deleted ---
+
+    def erase(self):
+        if not self.doc: return
+        if self.erasing: return self.erase_off("Erase cancelled")
+        self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
+        self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # Erase is on
+        self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)"); self._note_until = time.time() + 3600
+
+    def select_tab(self, name):
+        """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
+        if self.erasing and name != "Home": self.erase_off()
+        for n, (lb, line) in self.tabs.items():
+            on = n == name
+            lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
+            line.config(bg=DIALOG_COLOR if on else lb.master.cget("bg"))
+            self.tool_frames[n].pack_forget()
+        self.tool_frames[name].pack(pady=(0, 3))
+        self.current_tab = name
+
+    def add_tip(self, widget, text):
+        """Show text under the mouse once it has rested on widget for TIP_DELAY without moving."""
+        if not text: return
+        def restart(e):
+            if self.tip: return                            # already showing: moving inside keeps it
+            self.hide_tip(); self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(text))
+        widget.bind("<Enter>", restart, add="+"); widget.bind("<Motion>", restart, add="+")
+        widget.bind("<Leave>", lambda e: self.hide_tip(), add="+")
+        widget.bind("<ButtonPress>", lambda e: self.hide_tip(), add="+")
+
+    def show_tip(self, text):
+        """A small note just below the mouse pointer, in the chosen text size, kept on the screen."""
+        self.hide_tip()
+        t = self.tip = tk.Toplevel(self); t.withdraw(); t.overrideredirect(True)
+        try: t.attributes("-topmost", True)
+        except tk.TclError: pass
+        tk.Label(t, text=text, font=self.ui_font, justify="left", bg="#FFFFF0", fg="#1E1E1E", padx=8, pady=5,
+                 wraplength=self.ui_font.measure("0") * 46, bd=1, relief="solid").pack()
+        t.update_idletasks()
+        px, py = self.winfo_pointerxy()
+        sx, sy, sw, sh = screen_area(self)
+        w, h = t.winfo_reqwidth(), t.winfo_reqheight()
+        x = min(max(sx, px + 12), sx + sw - w - 4)
+        y = py + 22 if py + 22 + h <= sy + sh else py - h - 8   # above the pointer near the bottom of the screen
+        t.geometry(f"+{x}+{y}"); t.deiconify()
+
+    def hide_tip(self):
+        if self.tip_job: self.after_cancel(self.tip_job); self.tip_job = None
+        if self.tip:
+            try: self.tip.destroy()
+            except tk.TclError: pass
+            self.tip = None
+
+    def hover_button(self, b):
+        if b is getattr(self, "erase_btn", None) and self.erasing: return     # Erase on: keeps its maroon look
+        b.config(bg=HOVER_BG, fg=DIALOG_COLOR)
+
+    def unhover(self, b):
+        """Mouse left a button: back to its normal look (Erase stays solid maroon while erasing)."""
+        if b is getattr(self, "erase_btn", None) and self.erasing: b.config(bg=DIALOG_COLOR, fg="white")
+        else: b.config(bg=b.normal[0], fg=b.normal[1])
+
+    def erase_off(self, note=None):
+        self.erasing, self.erase_start = False, None
+        self.cv.delete("erase"); self.cv.config(cursor="")
+        self.erase_btn.config(relief="flat", bg=self.erase_btn.normal[0], fg=self.erase_btn.normal[1])
+        self._note_until = 0
+        if note: self.say(note)
+
+    def _clamp(self, i, e):
+        """Mouse position in canvas coordinates, kept on page i."""
+        p = self.doc[i].rect
+        x = min(max(self.cv.canvasx(e.x), self.lefts[i]), self.lefts[i] + p.width * self.zoom)
+        y = min(max(self.cv.canvasy(e.y), self.tops[i]), self.tops[i] + p.height * self.zoom)
+        return x, y
+
+    def erase_press(self, e):
+        i = self.page_at(self.cv.canvasy(e.y))
+        x, y = self._clamp(i, e)
+        self.erase_start = (i, x, y)
+        self.cv.create_rectangle(x, y, x, y, outline="#d32f2f", width=2, dash=(6, 3), fill="#d32f2f",
+                                 stipple="gray25", tags="erase")
+
+    def erase_drag(self, e):
+        i, x0, y0 = self.erase_start
+        x, y = self._clamp(i, e)                           # the rectangle stays on the page it started on
+        self.cv.coords("erase", x0, y0, x, y)
+
+    def erase_release(self, e):
+        i, x0, y0 = self.erase_start
+        x1, y1 = self._clamp(i, e)
+        if abs(x1 - x0) < 4 or abs(y1 - y0) < 4:          # a click, not a drag: keep waiting for a rectangle
+            self.erase_start = None; self.cv.delete("erase"); return
+        z, ox, oy = self.zoom, self.lefts[i], self.tops[i]
+        rect = pymupdf.Rect((min(x0, x1) - ox) / z, (min(y0, y1) - oy) / z, (max(x0, x1) - ox) / z, (max(y0, y1) - oy) / z)
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            what = erase_area(self.doc, i, rect)
+        finally:
+            self.config(cursor="")
+        self.erase_off()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.say(f"Erased on page {i + 1}: {what}   (Undo to bring it back)")
+
+    def click(self, e):
+        i, s = self.span_at(e)
+        if not s: return
+        new = self.ask_text(s, i)
+        if new is None or new == s["text"]: return
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        note = edit_span(self.doc, i, s, new)
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.say("Edited using " + note)
+
+    def ask_text(self, s, i):
+        """Larger edit box: shows the font and, live while typing, which font the edit will use."""
+        d = Dialog(self); d.title("Edit text"); d.transient(self); d.resizable(True, False)
+        res = [None]
+        tk.Label(d, text=f"Font: {s['font']}   {s['size']:.1f} pt", anchor="w", font=self.ui_font).pack(fill="x", padx=14, pady=(14, 6))
+        v = tk.StringVar(value=s["text"])
+        en = tk.Entry(d, textvariable=v, font=self.ui_font, width=max(45, len(s["text"]) + 5)); en.pack(fill="x", padx=14, ipady=5)
+        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=14, pady=(8, 0))
+        detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70); detail.pack(fill="x", padx=14, pady=(2, 0))
+        page = self.doc[i]
+        orig, onote, oL, oinfo = pick_font(self.doc, page, s, s["text"])   # the font as it is now
+        exact_std = onote.startswith("standard") and norm(onote[18:]) in (norm(s["font"]), "times" if norm(s["font"]) == "timesroman" else "")
+        def check(*_):
+            t = v.get() or " "; _, note, _, fi = pick_font(self.doc, page, s, t)
+            if note.startswith("standard") and exact_std:      # a standard PDF font: the built-in copy IS the original
+                head, more, col = "✔  Original font found (standard PDF font " + note[18:] + ")", "", "#1a7f37"
+            else:
+                head, more, col = describe(s, t, fi, orig, oinfo, oL)
+            info.config(text=head, fg=col); detail.config(text=more, fg="#333")
+        v.trace_add("write", check); check()
+        def ok(e=None): res[0] = v.get(); d.destroy()
+        bf = tk.Frame(d); bf.pack(pady=14)
+        tk.Button(bf, text="OK", width=12, font=self.ui_font, command=ok).pack(side="left", padx=6)
+        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self)
+        en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
+        return res[0]
+
+    def flatten(self):
+        """Turn every page into an image (optionally no bigger than a size). Can be undone until you save."""
+        if not self.doc: return
+        choice = self.ask_flatten()
+        if not choice: return
+        mode, limit = choice
+        if limit: return self.flatten_to_size(limit)
+        pos = self.cv.yview()[0]
+        def progress(i):
+            self.say(f"Flattening page {i + 1} / {len(self.doc)} ..."); self.update_idletasks()
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            flat, used = flatten_doc(self.doc, mode, progress=progress, password=self.password)
+        finally:
+            self.config(cursor="")
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.doc = pymupdf.open("pdf", flat.tobytes(garbage=3, deflate=True, no_new_id=True))
+        reset_cache(); self.reset(); self.cv.yview_moveto(pos)
+        dpis = sorted({d for d, _ in used})
+        res = f"{dpis[0]} dpi" if len(dpis) == 1 else f"{dpis[0]}-{dpis[-1]} dpi"
+        fmts = " + ".join(sorted({f.upper() for _, f in used}))
+        self.say(f"Flattened {len(self.doc)} page(s): {FLATTEN_MODES[mode][0]}, {res}, {fmts}"
+                                f"   (Undo to revert, Save to keep)")
+
+    def ask_flatten(self):
+        """Choose how to flatten: returns (mode, size limit in bytes or None), or None if cancelled.
+        With a size limit the quality is chosen automatically, so the three choices are greyed out."""
+        d = Dialog(self); d.title("Flatten to image"); d.transient(self); d.resizable(False, False)
+        res, choice = [None], tk.StringVar(value="document")
+        tk.Label(d, text=f"Turn all {len(self.doc)} page(s) into images", font=self.ui_title,
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(d, text="Text will no longer be selectable, searchable or editable; OCR is needed to read it again.\n"
+                         "Links, comments and form fields become part of the picture. You can Undo until you save.",
+                 font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=16, pady=(0, 10))
+        mode_widgets = []
+        for key, (title, text) in FLATTEN_MODES.items():
+            rb = tk.Radiobutton(d, text=title, variable=choice, value=key, font=self.ui_bold, anchor="w")
+            rb.pack(fill="x", padx=12)
+            lb = tk.Label(d, text=text, font=self.ui_font, fg="#333", justify="left", anchor="w", wraplength=520)
+            lb.pack(fill="x", padx=38, pady=(0, 8)); mode_widgets += [rb, lb]
+        # optional size limit
+        box = tk.Frame(d, bd=1, relief="groove"); box.pack(fill="x", padx=16, pady=(6, 4))
+        row = tk.Frame(box); row.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(row, text="Limit file size to", font=self.ui_bold).pack(side="left")
+        lim = tk.StringVar()
+        en = tk.Entry(row, textvariable=lim, width=7, font=self.ui_title, justify="center"); en.pack(side="left", padx=8)
+        tk.Label(row, text="MB   (optional)", font=self.ui_font).pack(side="left")
+        tk.Label(box, text="Leave empty for no limit. With a limit, PdfEdit picks the best quality that fits.",
+                 font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=10, pady=(0, 8))
+        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=16)
+        def limit():
+            t = lim.get().replace(",", ".").strip()
+            if not t: return None
+            try: n = float(t)
+            except ValueError: return -1
+            return int(n * 1048576) if n > 0 else -1
+        def on_limit(*_):
+            on = bool(lim.get().strip())
+            for w in mode_widgets: w.config(state="disabled" if on else "normal")
+            err.config(text="" if limit() != -1 else "Please enter a size in MB, for example 2 or 0.5")
+        lim.trace_add("write", on_limit)
+        def ok(e=None):
+            n = limit()
+            if n == -1: return on_limit()
+            res[0] = (choice.get(), n); d.destroy()
+        bf = tk.Frame(d); bf.pack(pady=(4, 14))
+        tk.Button(bf, text="Flatten", width=12, font=self.ui_bold, command=ok).pack(side="left", padx=6)
+        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); d.grab_set(); self.wait_window(d)
+        return res[0]
+
+    def flatten_to_size(self, limit):
+        """Flatten so the file is at most limit bytes, keeping text readable (at least READABLE_DPI) unless
+        the user agrees to go below that. Every page is rendered once, straight at the quality that fits."""
+        pos = self.cv.yview()[0]
+        def progress(text): self.status.config(text="Flatten: " + text); self.update()
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            doc, after, what, ok = flatten_to_size_doc(self.doc, limit, progress, min_dpi=READABLE_DPI, password=self.password)
+        except Exception as e:
+            self.config(cursor="")
+            return self.error("Flatten", f"Could not flatten this PDF:\n{e}", parent=self)
+        self.config(cursor="")
+        note = ""
+        if not ok:
+            again = self.ask_yes_no("Flatten",
+                f"{nice_mb(limit)} can't be reached while keeping the text easy to read.\n\n"
+                f"The smallest readable result is about {nice_mb(after)}.\n\n"
+                f"Make it {nice_mb(limit)} anyway? (Text may be blurry and hard to read.)\n\n"
+                f"Yes: go smaller        No: keep the readable {nice_mb(after)} version", parent=self)
+            if again:
+                self.config(cursor="watch")
+                try:
+                    doc, after, what, ok = flatten_to_size_doc(self.doc, limit, progress, password=self.password)
+                finally:
+                    self.config(cursor="")
+                if not ok: note = "   (the smallest possible)"
+            else:
+                note = "   (smallest with readable text)"
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.doc = doc; self.compact = True
+        reset_cache(); self.reset(); self.cv.yview_moveto(pos)
+        self.say(f"Flattened {len(self.doc)} page(s) to about {nice_mb(after)}{note}: {what}.   (Undo to revert, Save to keep)")
+        self._note_until = time.time() + 12
+
+    def snapshot(self):
+        """In-memory copy for Undo/Redo: (PDF bytes, password to protect it with on Save).
+        A protected PDF is copied with its protection: copying it unprotected would damage the open
+        document's protection data, and the next Save would be broken."""
+        self.dirty = True                                  # called before every change (and by Undo / Redo)
+        return self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True), self.password
+
+    def do_undo(self): self.step(self.undo, self.redo, "Undo")
+    def do_redo(self): self.step(self.redo, self.undo, "Redo")
+
+    def step(self, src, dst, name):
+        """Undo/Redo: swap the current document with a saved copy (up to HISTORY steps each way)."""
+        if not src: return self.say(f"Nothing to {name.lower()}")
+        pos = self.cv.yview()[0]
+        dst.append(self.snapshot()); del dst[:-HISTORY]
+        data, self.password = src.pop()                     # each copy remembers its own protection
+        self.doc = pymupdf.open("pdf", data)
+        if self.doc.needs_pass: self.doc.authenticate(self.open_pw or "")
+        reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
+        self.say(f"{name}   ({len(self.undo)} undo / {len(self.redo)} redo left)")
+
+    def save(self):
+        """Write to a temp file, then replace the original (works after undo/redo too).
+        A new PDF that was never saved asks where to save it."""
+        if not self.doc: return
+        if self.is_new: return self.save_as()
+        tmp = self.path + ".tmp"
+        save_pdf(self.doc, tmp, self.password, self.compact); self.doc.close()
+        os.replace(tmp, self.path); self.doc = pymupdf.open(self.path); reset_cache(); self.dirty = False
+        if self.doc.needs_pass: self.doc.authenticate(self.password or "")
+        self.file_locked = self.protected()
+        self.set_title()
+        self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
+
+    def save_as(self):
+        """Returns True if the PDF was saved, False if the user cancelled."""
+        if not self.doc: return False
+        name = os.path.basename(self.path) if self.is_new else os.path.splitext(os.path.basename(self.path))[0] + "_edited.pdf"
+        p = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
+                                         initialdir=os.path.dirname(os.path.abspath(self.path)), initialfile=name)
+        if not p: return False
+        if os.path.abspath(p) == os.path.abspath(self.path) and not self.is_new:
+            self.save(); return True
+        save_pdf(self.doc, p, self.password, self.compact); self.load(p, keep_zoom=True, password=self.password)
+        self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
+        return True
+
+    def show_info(self):
+        """File > Document Properties: everything about the open PDF in a window that can be copied."""
+        if not self.doc: return self.say("Open a PDF first")
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            info = pdf_info(self.doc, self.path, self.password, self.dirty, self.is_new)
+        finally:
+            self.config(cursor="")
+        d = Dialog(self); d.title("Document Properties - " + os.path.basename(self.path)); d.transient(self)
+        d.withdraw()                                       # fill it first, then show it in the middle of the screen
+        bf = tk.Frame(d); bf.pack(side="bottom", fill="x", pady=8)
+        sb = tk.Scrollbar(d); sb.pack(side="right", fill="y")
+        col = min(max((self.ui_font.measure(l) for _, rows in info for l, _ in rows if l), default=150) + 24,
+                  self.ui_font.measure("0") * 34)          # label column: as wide as the longest label
+        t = tk.Text(d, wrap="word", font=self.ui_font, padx=14, pady=10, relief="flat",
+                    yscrollcommand=sb.set, tabs=(col,), spacing1=1, spacing3=1)
+        t.pack(fill="both", expand=True); sb.config(command=t.yview)
+        t.tag_config("head", font=self.ui_bold, spacing1=12, spacing3=4, foreground="#1a4f8b")
+        t.tag_config("label", foreground="#555"); t.tag_config("row", lmargin2=col)
+        t.tag_config("raw", font=self.ui_mono, lmargin1=0)
+        plain = []
+        for section, rows in info:
+            t.insert("end", section + "\n", "head"); plain.append("\n" + section.upper())
+            for label, value in rows:
+                if section.endswith("(raw)"):
+                    t.insert("end", value + "\n", "raw"); plain.append(value); continue
+                t.insert("end", (label + "\t") if label else "\t", ("label", "row")); t.insert("end", str(value) + "\n", "row")
+                plain.append(f"{label}: {value}" if label else str(value))
+        t.config(state="disabled")
+        def copy():
+            self.clipboard_clear(); self.clipboard_append("\n".join(plain).strip()); self.say("Info copied to the clipboard")
+        tk.Button(bf, text="Copy all", width=12, font=self.ui_font, command=copy).pack(side="left", padx=(14, 6))
+        tk.Button(bf, text="Close", width=12, font=self.ui_font, command=d.destroy).pack(side="right", padx=14)
+        d.bind("<Escape>", lambda e: d.destroy()); t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta // 120, "units"))
+        sh = screen_area(self)[3]
+        center_on_screen(d, self, width=min(self.ui_font.measure("0") * 95, screen_area(self)[2] - 80),
+                         height=min(round(900 * self.winfo_fpixels("1i") / 96), sh - 80))
+        d.deiconify(); d.focus_set()
+
+    def set_default(self):
+        """File > Set As Default: register PdfEdit for PDF files, then open Windows Settings on PdfEdit's page,
+        where Windows 11 asks the user to confirm with "Set default" (apps can't change the default themselves)."""
+        if sys.platform != "win32":
+            return self.info("Set As Default", "This works on Windows only.", parent=self)
+        if is_default_pdf_app():
+            refresh_registration()
+            return self.info("Set As Default", "PdfEdit is already your default app for PDF files.", parent=self)
+        try:
+            register_pdf_app()
+        except OSError as e:
+            return self.error("Set As Default", f"Could not register PdfEdit with Windows:\n{e}", parent=self)
+        self.info("Set As Default",
+            "PdfEdit is now registered as a PDF app.\n\n"
+            "Windows 11 only lets you choose the default app yourself, so Settings opens next on PdfEdit's page:\n\n"
+            "    click  \u201cSet default\u201d  at the top (or click .pdf and choose PdfEdit).\n\n"
+            "If you move the PdfEdit folder later, just start PdfEdit once from the new place.", parent=self)
+        for uri in ("ms-settings:defaultapps?registeredAppUser=PdfEdit", "ms-settings:defaultapps"):
+            try:
+                os.startfile(uri); break
+            except OSError:
+                continue
+
+    def shrink(self):
+        """Shrink: ask for the largest file size wanted and colour/greyscale/black and white, then make the PDF
+        as close to that size as possible (fonts and structure first, pictures only as much as needed)."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        self.config(cursor="watch"); self.update_idletasks()
+        try: now = pdf_size(self.doc)
+        finally: self.config(cursor="")
+        disk = os.path.getsize(self.path) if os.path.exists(self.path) else now
+        d = Dialog(self); d.title("Shrink - PdfEdit"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(18, 4))
+        tk.Label(d, text=f"Now: {nice_mb(disk)}" + (f"   (about {nice_mb(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
+                 font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20)
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(14, 4))
+        tk.Label(row, text="Make it at most", font=self.ui_font).pack(side="left")
+        suggest = now / 2 / 1048576                        # half the current size, in MB
+        v = tk.StringVar(value=f"{suggest:.1f}" if suggest >= 0.1 else f"{max(suggest, 0.01):.2f}")
+        en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
+        tk.Label(row, text="MB", font=self.ui_font).pack(side="left")
+        gray, bw = tk.BooleanVar(), tk.BooleanVar()        # neither ticked: colours stay as they are
+        cf = tk.Frame(d); cf.pack(fill="x", padx=20, pady=(12, 0))
+        tk.Checkbutton(cf, text="Greyscale", variable=gray, font=self.ui_font,
+                       command=lambda: gray.get() and bw.set(False)).pack(side="left", padx=(0, 14))
+        tk.Checkbutton(cf, text="Black and white", variable=bw, font=self.ui_font,
+                       command=lambda: bw.get() and gray.set(False)).pack(side="left")
+        tk.Label(d, text="Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
+                         "reduced only as much as needed to reach the size. Text stays sharp.",
+                 font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=20, pady=(12, 0))
+        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
+        res = [None]
+        def ok(e=None):
+            try: n = float(v.get().replace(",", ".").strip())
+            except ValueError: n = 0
+            if n <= 0: return err.config(text="Please enter a size in MB, for example 2 or 0.5")
+            res[0] = (int(n * 1048576), "bw" if bw.get() else "gray" if gray.get() else "color"); d.destroy()
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(8, 18))
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
+        tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok).pack(side="right", padx=4)
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); en.focus_set(); en.selection_range(0, "end"); d.grab_set(); self.wait_window(d)
+        if not res[0]: return
+        target, colour = res[0]
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text="Shrink: " + text); self.update()
+        try:
+            self.doc, before, after, what = shrink_doc(self.doc, target, colour, progress, password=self.password)
+        except Exception as e:
+            self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
+            return self.error("Shrink", f"Could not shrink this PDF:\n{e}", parent=self)
+        self.config(cursor="")
+        self.compact = True; reset_cache(); self.reset()
+        msg = f"Shrunk: {nice_mb(disk)} \u2192 about {nice_mb(after)}   ({what}).   Save to keep it, or Undo."
+        if after > target:
+            self.info("Shrink", f"{nice_mb(target)} can't be reached without making the text unreadable.\n\n"
+                                f"The smallest PdfEdit can make it is about {nice_mb(after)} ({what}).\n\n"
+                                "Save to keep it, or Undo to go back.", parent=self)
+        self.say(msg); self._note_until = time.time() + 12
+
+    def delete_pages(self):
+        """Page > Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        n, cur = len(self.doc), self.current() + 1
+        if n == 1: return self.info("Delete pages", "This PDF has only one page: a PDF needs at least one page.")
+        d = Dialog(self); d.title("Delete pages"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="Delete pages", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        tk.Label(d, text=f"This PDF has {n} pages. You are on page {cur}.", font=self.ui_font, fg="#555",
+                 anchor="w").pack(fill="x", padx=20, pady=(0, 10))
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=2)
+        tk.Label(row, text="Pages to delete:", font=self.ui_font).pack(side="left")
+        v = tk.StringVar(d, value=str(cur))
+        en = tk.Entry(row, textvariable=v, width=22, font=self.ui_font); en.pack(side="left", padx=8, ipady=3)
+        tk.Label(d, text="One page (3), a range (3-7), or several (1, 4, 7-9)", font=self.ui_font, fg="#777",
+                 anchor="w").pack(fill="x", padx=20, pady=(4, 0))
+        summary = tk.Label(d, font=self.ui_bold, anchor="w", justify="left", wraplength=self.ui_font.measure("0") * 52)
+        summary.pack(fill="x", padx=20, pady=(12, 2))
+        tk.Label(d, text="You can Undo until you save.", font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=20)
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(12, 16))
+        res = [None]
+        def check(*_):
+            try:
+                pages = parse_pages(v.get(), n)
+            except ValueError as e:
+                summary.config(text=str(e)[0].upper() + str(e)[1:], fg="#c62828"); ok_btn.config(state="disabled"); return None
+            left = n - len(pages)
+            summary.config(text=f"Will delete: {describe_pages(pages)}   ({len(pages)} page{'s' if len(pages) != 1 else ''}, "
+                                f"{left} page{'s' if left != 1 else ''} left)", fg=DIALOG_COLOR)
+            ok_btn.config(state="normal"); return pages
+        def ok(e=None):
+            pages = check()
+            if pages: res[0] = pages; d.destroy()
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
+        ok_btn = tk.Button(bf, text="Delete", width=10, font=self.ui_bold, command=ok); ok_btn.pack(side="right", padx=4)
+        v.trace_add("write", check); check()
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
+        if not res[0]: return
+        pages = res[0]
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.doc.delete_pages([p - 1 for p in pages])
+        reset_cache(); self.reset()
+        self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
+        self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
+
+    def deskew(self):
+        """Page > Deskew: straighten this page or all pages (scanned pages only; nothing is re-compressed)."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        cur = self.current()
+        which = "this" if len(self.doc) == 1 else self.message("Deskew", f"Straighten only this page (page {cur + 1}), or all {len(self.doc)} pages?\n\n"
+                             "Scanned pages that are slightly tilted are turned straight. Pages that are already "
+                             "straight, or aren't scans, stay as they are. No quality is lost.",
+                             "question", (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
+        if not which: return
+        pages = [cur] if which == "this" else list(range(len(self.doc)))
+        was_dirty = self.dirty
+        snap = self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text="Deskew: " + text); self.update()
+        try:
+            done, scans = deskew_pages(self.doc, pages, progress, self.password)
+        except Exception as e:
+            self.config(cursor=""); return self.error("Deskew", f"Could not straighten:\n{e}")
+        self.config(cursor="")
+        if not done:
+            self.dirty = was_dirty                         # nothing changed
+            return self.say("No tilted scanned page found: nothing changed" if scans else
+                            "This page isn't a scan (or is blank): nothing to straighten")
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        reset_cache(); self.reset()
+        self.say(f"Straightened {done} page{'s' if done != 1 else ''}"
+                 + (f" (of {scans} scanned)" if which == "all" else "") + ".   (Undo to revert)")
+        self._note_until = time.time() + 10
+
+    def toggle_context_menu(self):
+        """File > Right-click Menu: add or remove "Convert to PDF" and "Combine PDF files" in Explorer."""
+        on = self.ctx_var.get()
+        if sys.platform != "win32":
+            self.ctx_var.set(False); return self.info("PdfEdit", "This works on Windows only.", parent=self)
+        try:
+            set_context_menu(on)
+        except OSError as e:
+            self.ctx_var.set(not on)
+            return self.error("PdfEdit", f"Could not change the right-click menu:\n{e}", parent=self)
+        if on:
+            self.info("Right-click Menu",
+                "Added to the right-click menu in File Explorer:\n\n"
+                "\u2022  Convert to PDF  \u2013 Word documents (.doc, .docx, .rtf, .odt), text files and images\n"
+                "\u2022  Combine PDF files  \u2013 select several PDFs first (up to 100)\n\n"
+                "In Windows 11 they are under \u201cShow more options\u201d (or Shift + right-click).\n\n"
+                "Word documents are converted by Microsoft Word (or LibreOffice) in the background, "
+                "so one of them needs to be installed.", parent=self)
+        else:
+            self.say("Removed from the right-click menu")
+
+    # --- right-click Convert to PDF ---
+    def show_maximized(self):
+        """Show the PdfEdit window maximized and in front (after Convert / Combine kept it hidden)."""
+        self.deiconify()
+        try: self.state("zoomed")
+        except tk.TclError: pass
+        self.lift(); self.focus_force()
+
+    def run_convert(self, queue):
+        """Convert the gathered files, showing progress. One file: open the PDF in PdfEdit afterwards."""
+        self.withdraw()
+        w = Dialog(self); w.title("Convert to PDF - PdfEdit"); w.resizable(True, True)
+        tk.Label(w, text="Converting to PDF", font=self.ui_title, anchor="w").pack(fill="x", padx=16, pady=(14, 6))
+        tv = ttk.Treeview(w, columns=("file", "result"), show="headings", height=8, selectmode="browse")
+        tv.heading("file", text="File"); tv.heading("result", text="Result")
+        tv.column("file", width=280); tv.column("result", width=360)
+        ttk.Style(w).configure("Treeview", font=self.ui_font, rowheight=self.ui_font.metrics("linespace") + 8)
+        ttk.Style(w).configure("Treeview.Heading", font=self.ui_bold)
+        tv.pack(fill="both", expand=True, padx=16)
+        info = tk.Label(w, text="", font=self.ui_font, fg="#555", anchor="w"); info.pack(fill="x", padx=16, pady=(6, 0))
+        bf = tk.Frame(w); bf.pack(fill="x", padx=12, pady=12)
+        import tempfile, shutil
+        tmp = tempfile.mkdtemp(prefix="pdfedit_convert_")  # PDFs are made here first
+        rows, results, events, state = {}, {}, [], {"busy": True, "seen": 0}
+        cancel = threading.Event()
+        def report(src, status, detail): events.append((src, status, detail))
+        def do_cancel():                                   # stop: closes the hidden Word too, then PdfEdit
+            cancel.set(); cancel_btn.config(state="disabled", text="Cancelling\u2026")
+            if not state["busy"]: self.destroy()
+        cancel_btn = tk.Button(bf, text="Cancel", font=self.ui_font, width=10, command=do_cancel)
+        cancel_btn.pack(side="right", padx=4)
+        def worker():
+            while True:
+                time.sleep(0.6)                            # let the other selected files arrive
+                files = queue.take()
+                if not files:
+                    if time.time() - queue.last > 1.5: break
+                    continue
+                files = sorted((f for f in files if f not in results), key=natural_key)
+                for f in files: results[f] = None; events.append((f, "wait", None))
+                if cancel.is_set(): break
+                convert_files(sorted(files, key=natural_key), report, tmp, cancel)
+            queue.close(); events.append((None, "end", None))
+        def pump():
+            while events:
+                src, status, detail = events.pop(0)
+                if status == "end":
+                    state["busy"] = False
+                    if cancel.is_set():
+                        shutil.rmtree(tmp, ignore_errors=True); return self.destroy()
+                    cancel_btn.destroy(); return finish()
+                if src not in rows: rows[src] = tv.insert("", "end", values=(os.path.basename(src), "Waiting"))
+                text = {"wait": "Waiting", "busy": detail or "Converting\u2026"}.get(status)
+                if status == "done": results[src] = detail; text = "\u2714  " + os.path.basename(detail)
+                if status == "error": results[src] = False; text = "\u2716  " + detail
+                tv.item(rows[src], values=(os.path.basename(src), text))
+            w.after(150, pump)
+        def finish():
+            ok = [s for s in sorted(results, key=natural_key) if results[s]]
+            failed = [(s, tv.item(rows[s], "values")[1]) for s in sorted(results, key=natural_key) if not results[s]]
+            if ok:                                         # open every PDF unsaved and maximized; nothing is saved
+                taken = set()
+                names = {}
+                for src in ok:                             # suggested name for Save: next to the original
+                    names[src] = unique_pdf_path(src, taken); taken.add(names[src].lower())
+                first = ok[0]
+                data = open(results[first], "rb").read(); os.remove(results[first])
+                for src in ok[1:]: open_in_new_window(results[src], names[src])   # each deletes its temp copy
+                if len(ok) == 1: shutil.rmtree(tmp, ignore_errors=True)
+                w.destroy(); self.show_maximized(); self.load(names[first], data=data)
+                self.say("Converted. Not saved yet: Save to keep it." if len(ok) == 1 else
+                         f"Converted {len(ok)} files, each in its own window. Not saved yet: Save to keep them.")
+                self._note_until = time.time() + 12
+                if failed:
+                    self.warn("Convert to PDF", f"{len(failed)} file(s) could not be converted:\n\n"
+                        + "\n".join(f"\u2022 {os.path.basename(s)}: {why.lstrip(chr(0x2716)).strip()}" for s, why in failed),
+                        parent=self)
+                return
+            shutil.rmtree(tmp, ignore_errors=True)       # nothing could be converted: show why
+            info.config(text="None of the files could be converted. The reasons are listed above.")
+            tk.Button(bf, text="Close", font=self.ui_font, width=10, command=self.destroy).pack(side="right", padx=4)
+        w.protocol("WM_DELETE_WINDOW", lambda: do_cancel() if state["busy"] else self.destroy())
+        sc = self.winfo_fpixels("1i") / 96
+        place = lambda: w.winfo_exists() and center_on_screen(w, self, width=round(720 * sc), height=round(380 * sc))
+        place(); w.after(120, place)                       # again once shown: the first try can be ignored at startup
+        threading.Thread(target=worker, daemon=True).start(); pump()
+
+    # --- right-click Combine PDF files ---
+    def run_combine(self, queue):
+        """Show the gathered PDFs in order; move them up and down (buttons, Alt+arrows or drag), then combine."""
+        self.withdraw()
+        w = Dialog(self); w.title("Combine PDF files - PdfEdit")
+        tk.Label(w, text="Combine PDF files", font=self.ui_title, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(w, text="Put the files in the order you want, then click Combine. Drag a file, or use Move Up / Move Down.",
+                 font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=16, pady=(0, 8))
+        mid = tk.Frame(w); mid.pack(fill="both", expand=True, padx=16)
+        tv = ttk.Treeview(mid, columns=("n", "file", "pages", "folder"), show="headings", selectmode="extended")
+        for col, text, width, anchor in (("n", "#", 40, "center"), ("file", "File", 300, "w"),
+                                         ("pages", "Pages", 80, "center"), ("folder", "Folder", 300, "w")):
+            tv.heading(col, text=text); tv.column(col, width=width, anchor=anchor, stretch=col in ("file", "folder"))
+        st = ttk.Style(w); st.configure("Treeview", font=self.ui_font, rowheight=self.ui_font.metrics("linespace") + 8)
+        st.configure("Treeview.Heading", font=self.ui_bold)
+        sb = tk.Scrollbar(mid, command=tv.yview); tv.config(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True); sb.pack(side="left", fill="y")
+        side = tk.Frame(mid); side.pack(side="left", fill="y", padx=(12, 0))
+        paths, info = {}, {}                               # row id -> path; path -> (doc or None, pages text)
+        def describe(p):
+            try:
+                d = pymupdf.open(p)
+                if d.needs_pass:                           # try passwords.txt now; ask only when combining
+                    pw, _ = unlock(d)
+                    return d, (f"{len(d)}  \U0001F513" if pw else "\U0001F512 password")
+                return d, str(len(d))
+            except Exception:
+                return None, "can't open"
+        def renumber():
+            for k, iid in enumerate(tv.get_children(), 1):
+                v = list(tv.item(iid, "values")); v[0] = k; tv.item(iid, values=v)
+            combine_btn.config(state="normal" if len(tv.get_children()) >= 1 else "disabled")
+            count.config(text=f"{len(tv.get_children())} files")
+        def add(files):
+            have = set(paths.values())
+            for p in sorted(files, key=natural_key):
+                if p in have or not p.lower().endswith(".pdf"): continue
+                d, pages = describe(p); info[p] = d
+                iid = tv.insert("", "end", values=(0, os.path.basename(p), pages, os.path.dirname(p)))
+                paths[iid] = p; have.add(p)
+            renumber()
+            if sort_dir.get("file") and files: sort_by(sort_dir["file"])     # keep the chosen sort order
+        def move(delta):
+            sel = list(tv.selection())
+            if not sel: return
+            kids = list(tv.get_children())
+            order = sorted(sel, key=kids.index, reverse=delta > 0)
+            for iid in order:
+                i = kids.index(iid); j = max(0, min(len(kids) - 1, i + delta))
+                if (j in [kids.index(x) for x in sel] and j != i): continue
+                tv.move(iid, "", j); kids = list(tv.get_children())
+            tv.see(sel[0]); renumber(); show_sort(None)
+        def remove():
+            for iid in tv.selection():
+                p = paths.pop(iid); d = info.pop(p, None)
+                if d: d.close()
+                tv.delete(iid)
+            renumber()
+        def add_files():
+            fs = filedialog.askopenfilenames(parent=w, title="Add PDF files", filetypes=[("PDF", "*.pdf")])
+            if fs: add([os.path.abspath(f) for f in fs])
+        sort_dir = {"file": None}                          # None, "asc" or "desc" (shown as an arrow in the heading)
+        def show_sort(direction):
+            sort_dir["file"] = direction
+            tv.heading("file", text="File" + {"asc": "  \u25B2", "desc": "  \u25BC"}.get(direction, ""))
+        def sort_by(direction):
+            order = sorted(tv.get_children(), key=lambda i: natural_key(paths[i]), reverse=direction == "desc")
+            for k, iid in enumerate(order): tv.move(iid, "", k)
+            renumber(); show_sort(direction)
+        tv.heading("file", command=lambda: sort_by("desc" if sort_dir["file"] == "asc" else "asc"))
+        drag = {}
+        def press(e): drag["iid"] = tv.identify_row(e.y)
+        def motion(e):
+            iid, target = drag.get("iid"), tv.identify_row(e.y)
+            if iid and target and target != iid:
+                tv.move(iid, "", tv.index(target)); renumber(); show_sort(None)
+        tv.bind("<ButtonPress-1>", press, add="+"); tv.bind("<B1-Motion>", motion)
+        w.bind("<Alt-Up>", lambda e: move(-1)); w.bind("<Alt-Down>", lambda e: move(1)); w.bind("<Delete>", lambda e: remove())
+        for text, cmd in (("Move Up", lambda: move(-1)), ("Move Down", lambda: move(1)), ("Remove", remove),
+                          ("Add Files...", add_files)):
+            tk.Button(side, text=text, font=self.ui_font, width=13, command=cmd).pack(fill="x", pady=3)
+        bf = tk.Frame(w); bf.pack(fill="x", padx=16, pady=14)
+        count = tk.Label(bf, text="", font=self.ui_font, fg="#555"); count.pack(side="left")
+        def cancel():
+            queue.close(); self.destroy()
+        def combine():
+            order = [paths[i] for i in tv.get_children()]
+            if not order: return
+            entries = []
+            for p in order:
+                d = info.get(p)
+                if d is None: return self.error("Combine PDF files", f"Can't open {os.path.basename(p)}.\nRemove it from the list.", parent=w)
+                if d.is_encrypted:                         # still locked: no password from passwords.txt worked
+                    if self.ask_password(os.path.basename(p), d, owner=w) is None: return
+                    tv.set(next(i for i, q in paths.items() if q == p), "pages", f"{len(d)}  \U0001F513")
+                entries.append((p, d))
+            first = order[0]
+            out = unique_pdf_path(os.path.join(os.path.dirname(first), "Combined.pdf"))   # suggested for Save
+            w.config(cursor="watch"); w.update_idletasks()
+            try:
+                data = combine_pdfs(entries)
+            except Exception as e:
+                w.config(cursor=""); return self.error("Combine PDF files", f"Could not combine:\n{e}", parent=w)
+            queue.close()
+            for d in info.values():
+                if d: d.close()
+            w.destroy(); self.show_maximized(); self.load(out, data=data)
+            self.say(f"Combined {len(entries)} files ({len(self.doc)} pages). Not saved yet: Save to keep it.")
+            self._note_until = time.time() + 12
+        combine_btn = tk.Button(bf, text="Combine", font=self.ui_bold, width=12, command=combine)
+        tk.Button(bf, text="Cancel", font=self.ui_font, width=12, command=cancel).pack(side="right", padx=4)
+        combine_btn.pack(side="right", padx=4)
+        w.protocol("WM_DELETE_WINDOW", cancel); w.bind("<Escape>", lambda e: cancel())
+        def poll():                                        # files from the other selected items keep arriving
+            new = queue.take()
+            if new: add(new)
+            if w.winfo_exists() and queue.srv: w.after(200, poll)
+        add(queue.take())
+        sc = self.winfo_fpixels("1i") / 96
+        place = lambda: w.winfo_exists() and center_on_screen(w, self, width=round(940 * sc), height=round(520 * sc))
+        place(); w.after(120, place)                       # again once shown: the first try can be ignored at startup
+        w.lift(); w.attributes("-topmost", True); w.after(400, lambda: w.winfo_exists() and w.attributes("-topmost", False))
+        w.focus_force(); poll()
+
+    def on_close(self):
+        """Closing PdfEdit: if the open PDF has edits that aren't saved, offer Save (same file), Save As (a copy)
+        or Don't Save (close without saving). With no edits, PdfEdit just closes. Uses the File > Text Size size."""
+        if not self.doc or not self.dirty: return self.destroy()
+        if self.erasing: self.erase_off()
+        name = os.path.basename(self.path)
+        d = Dialog(self); d.title("PdfEdit"); d.transient(self); d.resizable(False, False)
+        choice = ["cancel"]                                # the dialog's own X or Esc: back to editing
+        tk.Label(d, text=f"{name} has not been saved yet" if self.is_new else f"You have unsaved edits in {name}", font=self.ui_title,
+                 anchor="w").pack(fill="x", padx=24, pady=(22, 14))
+        rows = tk.Frame(d); rows.pack(fill="x", padx=24, pady=(0, 20))
+        choices = ((("Save", "Choose a folder and name, then save it"),
+                    ("Don't Save", "Close without saving (this PDF is lost)")) if self.is_new else
+                   (("Save", "Save the changes to this file"),
+                    ("Save As", "Save the changes as a copy, with a new name"),
+                    ("Don't Save", "Close without saving (your edits are lost)")))
+        for r, (btn, what) in enumerate(choices):
+            tk.Label(rows, text=btn, font=self.ui_bold, anchor="w").grid(row=r, column=0, sticky="w", pady=3)
+            tk.Label(rows, text=what, font=self.ui_font, fg="#333", anchor="w").grid(row=r, column=1, sticky="w", padx=(18, 0), pady=3)
+        bf = tk.Frame(d); bf.pack(padx=20, pady=(0, 22))
+        def pick(c): choice[0] = c; d.destroy()
+        for text, c in (("Save", "save"), ("Save As", "save_as"), ("Don't Save", "close")):
+            if self.is_new and c == "save_as": continue        # never saved: Save already asks where
+            b = tk.Button(bf, text=text, width=12, font=self.ui_font, command=lambda c=c: pick(c))
+            b.pack(side="left", padx=8, ipady=4)
+            if c == "save": b.focus_set()
+        d.bind("<Return>", lambda e: pick("save")); d.bind("<Escape>", lambda e: pick("cancel"))
+        center_on_screen(d, self); d.grab_set(); self.wait_window(d)
+        c = choice[0]
+        if c == "cancel": return
+        try:
+            if c == "save": self.save()
+            elif c == "save_as" and not self.save_as(): return    # Save As dialog cancelled: keep working
+        except Exception as e:
+            return self.error("PdfEdit", f"Could not save:\n{e}\n\nPdfEdit stays open, your edits are kept.", parent=self)
+        self.destroy()
+
+    def report_callback_exception(self, exc, val, tb):
+        self.error("PdfEdit error", f"{exc.__name__}: {val}", parent=self)
+
+if __name__ == "__main__":
+    app = App()
+    try: refresh_registration()                            # keep the PDF association working if the folder moved
+    except Exception: pass
+    threading.Thread(target=font_index, daemon=True).start()   # index fonts while the user opens a file
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode in HANDOFF_PORTS:                              # right-click Convert to PDF / Combine PDF files
+        queue = HandoffQueue(HANDOFF, [p for p in sys.argv[2:] if os.path.isfile(p)])
+        (app.run_convert if mode == "--convert" else app.run_combine)(queue)
+    elif mode == "--new" and len(sys.argv) >= 4:            # a converted PDF from another window: open it unsaved
+        try:
+            with open(sys.argv[2], "rb") as f: data = f.read()
+            app.load(sys.argv[3], data=data)
+            app.say("Converted. Not saved yet: Save to keep it."); app._note_until = time.time() + 12
+        except Exception as e:
+            app.error("PdfEdit", f"Could not open the converted PDF:\n{e}")
+        finally:
+            try:
+                os.remove(sys.argv[2]); os.rmdir(os.path.dirname(sys.argv[2]))   # temp copy (and folder when empty)
+            except OSError: pass
+    elif mode:
+        try: app.load(mode)
+        except Exception as e: app.error("PdfEdit", f"Could not open file:\n{e}")
+    app.mainloop()

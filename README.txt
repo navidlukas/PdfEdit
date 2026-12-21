@@ -1,0 +1,94 @@
+PDFEDIT  v1.0.0  (portable PDF editor for Windows)
+==================================================
+
+A small, portable PDF editor: click any text to edit it in its original font, erase
+areas, shrink, flatten and sanitize files, straighten scans and delete pages. Right-click
+in Explorer to convert documents to PDF or combine several PDFs into one.
+
+INSTALL (easiest)
+  Download PdfEdit-1.0.0.zip from the Releases page, unzip it anywhere and
+  double-click PdfEdit.exe. Nothing to install, no admin rights needed.
+  Windows SmartScreen shows one "unrecognized app" warning the first time
+  (the app is not code-signed): click "More info" then "Run anyway".
+  After that it opens with no warning.
+
+RUN FROM SOURCE (optional)
+  1. Install Python 3.12 (with Tk) from https://www.python.org
+  2. pip install pymupdf pillow fonttools
+  3. python pdfedit.py  [file.pdf]
+
+USING IT
+  Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
+  Below it three tabs, each with its own tools:
+
+  - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
+    if the font inside the PDF is missing letters you typed, it uses the same font from
+    the fonts folder or Windows, or a similar free one (see fonts\README.txt).
+
+  HOME
+  - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
+    for good and filled with the surrounding colour.
+  - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
+    Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+
+  SECURITY
+  - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
+    Choose Standard (small), As current document (medium) or Lossless (best), or limit the
+    result to a file size in MB.
+  - Remove Security: removes the password and all restrictions when you save.
+  - Sanitize: removes all hidden document information when you save: title, author, dates,
+    program names, XMP data and the file ID.
+
+  PAGE
+  - Deskew: straightens scanned pages that are slightly tilted (this page or all pages).
+    The scan itself is not re-compressed, so no quality is lost.
+  - Delete: delete one page (3), a range (3-7) or several (1, 4, 7-9).
+
+  Undo / Redo work for every change until you save (up to 5 steps).
+  Normal saves never add, remove or change the PDF's metadata (dates, author, file ID ...);
+  only Sanitize does.
+  Hover over any button for 3 seconds to see what it does.
+
+FILE MENU
+  - Open / Save / Save As
+  - Document Properties (Ctrl+I): everything about the PDF - title, author, dates,
+    security, pages, fonts and more.
+  - Set As Default: makes PdfEdit the PDF app for your Windows user (opens Windows'
+    Default apps page so you can confirm). PDF files then show the PdfEdit icon.
+  - Right-click Menu (Convert / Combine): adds to Explorer's right-click menu
+      Convert to PDF     - Word documents (needs Microsoft Word), text files and images
+      Combine PDF files  - select several PDFs; put them in order, then Combine
+    The results open in PdfEdit unsaved; save them only if you want to keep them.
+  - Text Size: the size of all text in PdfEdit (6 to 40, default 11).
+
+PASSWORD-PROTECTED PDFS
+  - PdfEdit tries every line of passwords.txt (next to PdfEdit.exe) before asking.
+    When you type a password you can tick "Remember this password" to add it there.
+  - The lock indicator shows how the open PDF is protected and which password opened it.
+  - passwords.txt is plain text: keep it private and don't share it with the app folder.
+
+PORTABLE
+  Copy the whole "PdfEdit" folder anywhere (USB stick, another PC).
+  Everything is kept inside it:
+
+    PdfEdit\
+      PdfEdit.exe      <- the launcher
+      pdfedit.py       <- the app
+      PdfEdit.ico      <- icon for the window and for PDF files
+      runtime\         <- its own private Python with PyMuPDF, Pillow and fontTools
+      fonts\           <- extra fonts for editing text (optional, see README.txt inside)
+      passwords.txt    <- your saved PDF passwords (created when you first save one)
+      settings.json    <- text size and options (created when you change them)
+
+  If you move the folder after using Set As Default or the right-click menu, PdfEdit
+  updates those entries by itself the next time it starts.
+
+REQUIREMENTS
+  Windows 10 or 11 (64-bit).
+  Microsoft Word only for converting Word documents to PDF.
+  Don't put the folder in "Program Files" (the app must be able to write next to itself).
+
+LICENSE
+  PdfEdit is free software under the GNU Affero General Public License v3.0 (see LICENSE).
+  It is built on MuPDF / PyMuPDF by Artifex Software (AGPL-3.0), Pillow (MIT-CMU),
+  fontTools (MIT) and Python (PSF License). Their licence files are in the runtime folder.
