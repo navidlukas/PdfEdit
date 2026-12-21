@@ -3066,7 +3066,7 @@ class FontPicker(tk.Frame):
         self.lab.pack(side="left", fill="x", expand=True)
         self.arrow = tk.Label(self, text="\u25be", font=ui_font, bg="white", padx=4)
         self.arrow.pack(side="right")
-        for w in (self, self.lab, self.arrow): w.bind("<Button-1>", lambda e: self.open())
+        for w in (self, self.lab, self.arrow): w.bind("<Button-1>", lambda e: self.open_safely())
         self.fonts, self.pop = {}, None
         self.size = abs(ui_font.actual()["size"]) + 2
 
@@ -3088,11 +3088,27 @@ class FontPicker(tk.Frame):
                                 else (self.ui_font, False))
         return self.fonts[name]
 
+    def open_safely(self):
+        """Open the list; if anything goes wrong, say so (instead of nothing happening)."""
+        try:
+            self.open()
+        except Exception as ex:
+            import traceback
+            try:
+                if self.pop: self.pop.destroy()
+            except tk.TclError: pass
+            self.pop = None
+            from tkinter import messagebox
+            messagebox.showerror("Font list", f"The font list could not open:\n{ex}\n\n{traceback.format_exc(limit=3)}",
+                                 parent=self.winfo_toplevel())
+        return "break"
+
     def open(self):
         if self.pop: return self.close()
         load_private_fonts()
         top = self.winfo_toplevel()
-        p = self.pop = tk.Toplevel(self); p.overrideredirect(True); p.transient(top)
+        p = self.pop = tk.Toplevel(self); p.withdraw(); p.overrideredirect(True)   # (not "transient": on Windows that
+                                                          # can hide a frameless window behind its owner)
         fr = tk.Frame(p, bd=1, relief="solid", bg="white"); fr.pack(fill="both", expand=True)
         self.rowh = rh = int(tkfont.Font(family=self.ui_font.actual()["family"], size=self.size).metrics("linespace") * 1.55)
         w = max(self.winfo_width(), self.ui_font.measure("0") * 34)
@@ -3125,7 +3141,20 @@ class FontPicker(tk.Frame):
         p.bind("<Key>", self.jump)
         p.bind("<Button-1>", lambda e: self.close() if e.widget is p else None)    # a click outside the list
         self.old_grab = top.grab_current()
-        p.focus_force(); p.grab_set()
+        p.deiconify(); p.lift()
+        try: p.attributes("-topmost", True)               # above the window it belongs to
+        except tk.TclError: pass
+        p.update_idletasks(); self.grab_list(5)
+        cv.bind("<Configure>", lambda e: self.draw())      # drawn again once it really is on screen
+        cv.yview_moveto(max(0, self.hot - rows // 2) / max(1, len(self.values))); self.draw()
+
+    def grab_list(self, tries):
+        """Send the mouse and keys to the open list. Windows refuses until the list is on screen: try again."""
+        if not self.pop: return
+        try:
+            self.pop.focus_force(); self.pop.grab_set()
+        except tk.TclError:
+            if tries > 0: self.pop.after(30, lambda: self.grab_list(tries - 1))
 
     def scroll(self, *a):
         if a[0] == "scroll" and a[2] == "units": self.cv.yview_scroll(int(a[1]) * self.rowh * 3, "units")
