@@ -4193,6 +4193,17 @@ class App(tk.Tk):
             if inside_outer and not inside_inner: return i, s
         return None, None
 
+    def picture_at(self, e):
+        """(page, picture) the mouse is over (the one drawn last when they overlap), or (None, None).
+        Scans and page backgrounds (BORDER_GRIP's 85% rule) don't count."""
+        if not self.tops: return None, None
+        self.border_at(e)                                  # (loads the page's texts and pictures)
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        for q in reversed(self.pics.get(i, [])):
+            x0, y0, x1, y1 = self.span_box(i, q)
+            if x0 <= cx <= x1 and y0 <= cy <= y1: return i, q
+        return None, None
+
     TRASH = 20                                            # size of the trash-bin button on a blue frame (pixels)
 
     def on_trash(self, e):
@@ -4244,6 +4255,9 @@ class App(tk.Tk):
         if not s:                                          # on a table, but not on one of its texts: the table
             ti, t = self.table_at(e)
             if t: i, s = ti, t
+        if not s:                                          # anywhere over a picture: its frame
+            pi, q = self.picture_at(e)
+            if q: i, s = pi, q
         if not s and getattr(self, "hl_item", None):       # just outside the frame, near its bin: keep the frame
             hi, hs, hr = self.hl_item; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
             if hr[0] - 8 <= cx <= hr[2] + 8 and hr[1] - 8 <= cy <= hr[3] + 8: i, s = hi, hs
@@ -4253,7 +4267,8 @@ class App(tk.Tk):
             self.cv.create_rectangle(*box, outline="#2a7de1", width=2 if bs else 1, tags="hl")
             self.hl_item = (i, s, self.draw_trash(box))
         table = bool(s) and "table" in s
-        self.cv.config(cursor="fleur" if bs else "" if table else "xterm" if s else "")
+        picture = bool(s) and "xref" in s
+        self.cv.config(cursor="fleur" if bs else "" if table or picture else "xterm" if s else "")
 
     def press(self, e):
         """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
