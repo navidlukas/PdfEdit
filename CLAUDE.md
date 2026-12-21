@@ -36,6 +36,9 @@
   `change_page_pictures` edits page pictures; `transform_picture` moves / resizes one drawing of a picture;
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines.
+  Windows: `Slider` (marked slider), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`.
+  `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
+  measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
   Its look comes from `theme_window` as it opens (white body, warm greys, thin-outlined boxes, maroon ticks):
   put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`.

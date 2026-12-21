@@ -40,6 +40,15 @@ USING IT
     (To remove a whole area with its text, use Erase.) Undo brings it back.
   - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
+  - Right-click a picture for two more:
+    Downsample: the Downsample window for just this picture (resolution and quality, with the new
+    file size shown first). A picture shown on several pages changes on all of them.
+    Remove Background: makes the background of a picture see-through, e.g. the paper behind a
+    scanned signature. A preview shows the result (see-through parts as squares; Before / After to
+    compare). Strength (Gentle - Strong) sets how much is removed; click the preview on the
+    background to remove a particular colour instead (a logo on a coloured box). Soft edges keeps
+    ink smooth; "Also inside closed shapes" clears the middle of letters like o, a, e. The picture's
+    pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
   - Edit text: click any text on the page to change it: the words, font, size, colour and bold /
