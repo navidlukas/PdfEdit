@@ -2614,6 +2614,66 @@ def clean_background(doc, pages, progress=lambda text: None):
         progress(f"Page {k} / {len(pages)}\u2026")
     return skipped
 
+# ---------- Auto Contrast (Page tab): one step per click; clicking again makes it stronger ----------
+CONTRAST_GAMMA = 1.7    # each step: middle and dark tones darker (text towards black); white stays white
+CONTRAST_COLOUR = 1.3   # each step: colours this much stronger
+CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
+
+def _contrast_step(im):
+    """One Auto Contrast step: the full range used (darkest ink to black, paper to white), then dark and
+    middle tones darker and colours stronger. Applying it again goes further."""
+    from PIL import ImageEnhance
+    lum = im.convert("L"); hist = lum.histogram(); total = lum.width * lum.height
+    def pct(p):                                             # the tone below which p of the pixels are
+        acc = 0
+        for v, n in enumerate(hist):
+            acc += n
+            if acc >= total * p: return v
+        return 255
+    lo, hi = pct(0.005), pct(0.995)
+    lo = min(lo, 60); hi = max(hi, 200)                     # (never a wild stretch on a nearly flat picture)
+    span = max(1, hi - lo)
+    k = 0.85; kg = k ** CONTRAST_GAMMA                      # near-white (above k) eases into white: paper stays white
+    def f(t): return t ** CONTRAST_GAMMA if t < k else kg + (t - k) * (1 - kg) / (1 - k)
+    curve = [0 if v <= lo else 255 if v >= hi else round(255 * f((v - lo) / span)) for v in range(256)]
+    out = im.point(curve * len(im.getbands()))
+    if im.mode == "RGB":                                    # stronger colours, but not on near-white paper
+        from PIL import Image                               # (that would only make its tint stronger)
+        keep = out.convert("L").point(lambda v: 0 if v < 200 else 255 if v > 235 else (v - 200) * 255 // 35)
+        out = Image.composite(out, ImageEnhance.Color(out).enhance(CONTRAST_COLOUR), keep)
+    return out
+
+def auto_contrast(doc, pages, progress=lambda text: None):
+    """Auto Contrast on the pictures of these pages (scans included). Returns the pages without pictures."""
+    from PIL import Image
+    skipped = []
+    for k, i in enumerate(pages, 1):
+        page, done = doc[i], False
+        area = abs(page.rect)
+        for im in page.get_images(full=True):
+            xref = im[0]
+            try:
+                rects = page.get_image_rects(xref)
+                if not rects or max(abs(r & page.rect) for r in rects) < CONTRAST_MIN * area: continue
+                if doc.xref_get_key(xref, "ImageMask")[1] == "true": continue
+                xref = _private_image(doc, page, xref)
+                pix = pymupdf.Pixmap(doc, xref)
+                if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+                if pix.n == 1: mode = "L"
+                else:
+                    if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    mode = "RGB"
+                if pix.n != (1 if mode == "L" else 3): continue
+                pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                jpeg = im[8] in ("DCTDecode", "JPXDecode") or doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
+                _set_image_pixels(doc, xref, _contrast_step(pic), jpeg, False, quality=88)
+                done = True
+            except Exception:
+                continue
+        if not done: skipped.append(i)
+        progress(f"Page {k} / {len(pages)}\u2026")
+    return skipped
+
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
 WM_SHAPES = 5           # see-through shapes in at most 2 colours, at least this many: lettering turned into outlines
@@ -3665,6 +3725,8 @@ TIPS = {
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
+    "Auto Contrast": "Make faded text black and faded colours stronger (scans and pictures). Click again for "
+                     "more: each click is one step stronger, and Undo takes one step back.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
@@ -3773,7 +3835,8 @@ class App(tk.Tk):
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
                                                      ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
-                                                     ("Clean Background", self.clean_background), ("Delete", self.delete_pages)]),
+                                                     ("Clean Background", self.clean_background), ("Auto Contrast", self.auto_contrast),
+                                                     ("Delete", self.delete_pages)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]))):
             if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
@@ -5336,6 +5399,52 @@ class App(tk.Tk):
         if skipped: msg += (f"  ({describe_pages([p + 1 for p in skipped]).capitalize()} had no scan: left as "
                             + ("it was.)" if len(skipped) == 1 else "they were.)"))
         self.say(msg + "   (Undo to revert)"); self._note_until = time.time() + 10
+
+    def auto_contrast(self):
+        """Page > Auto Contrast: one step on the pictures of the chosen pages. Clicking it again right away
+        (nothing else done in between) does another step on the same pages, without asking again."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        n, title = len(self.doc), "Auto Contrast"
+        last = getattr(self, "_contrast_last", None)        # (pages, steps, the undo entry it made)
+        if last and self.undo and self.undo[-1] is last[2] and not self.redo:
+            pages, step = last[0], last[1] + 1              # clicked again: one step stronger, same pages
+        else:
+            if n == 1:
+                chosen = [1]
+            else:
+                def action(k, every, pages):
+                    return (f"Improve all {k} pages" if every else f"Improve page {pages[0]}" if k == 1
+                            else f"Improve {k} pages")
+                chosen = self.ask_pages(title, "Which pages should get more contrast?", action,
+                                        "Faded text becomes black and faded colours stronger, in scans and pictures. "
+                                        "Click Auto Contrast again for more (it won't ask again). Undo takes one "
+                                        "step back.", allow_all=True, verb="improve", plain="Improve")
+                if not chosen: return
+            pages, step = [p - 1 for p in chosen], 1
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        try:
+            skipped = auto_contrast(self.doc, pages, progress)
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            try: self.doc = pymupdf.open("pdf", snap[0])
+            except Exception: pass
+            reset_cache(); self.reset()
+            return self.error(title, f"Could not change the contrast:\n{e}")
+        self.config(cursor="")
+        done = [p for p in pages if p not in skipped]
+        if not done:
+            self.dirty = was_dirty; self._contrast_last = None
+            return self.say(("This page has" if len(pages) == 1 else "These pages have") +
+                            " no scan or picture: Auto Contrast changes pictures only.")
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self._contrast_last = (pages, step, snap)
+        self.reset_keep_view()
+        where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
+        self.say(f"Auto Contrast step {step} on {where}. Click again for stronger; Undo for one step back.")
+        self._note_until = time.time() + 10
 
     def remove_watermark(self):
         """Home > Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
