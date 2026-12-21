@@ -2509,6 +2509,7 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
 # ---------- Clean Background (Page tab): scanned paper to pure white, specks removed ----------
 CLEAN_WHITE = 0.88      # after evening out the paper: lighter than this (of white) becomes pure white
 CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels around it (2 mm) is a lone speck
+CLEAN_ALONE = 0.006     # ... or with less than this around it in 6 mm: nothing else near (a bigger dot on empty paper)
 CLEAN_SCAN = 0.5        # a picture covering at least this share of the page counts as the scan
 CLEAN_FAINT = 0.15      # a faint grey mark (touching no dark ink) with less than this share of marks around is removed
 CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
@@ -2571,12 +2572,24 @@ def _clean_scan(im, dpi=300):
     lines = lines.filter(ImageFilter.MaxFilter(5))
     others = ImageChops.subtract(dark, lines)
     lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
+    ra = max(6, round(70 * dpi / 300))                      # (about 6 mm around: a colon or full stop always has
+    alone = others.filter(ImageFilter.BoxBlur(ra)).point(lambda v: 255 if v < 255 * CLEAN_ALONE else 0)   # text there)
+    lone = ImageChops.lighter(lone, alone)
     lone = ImageChops.subtract(lone, lines)                 # (the lines themselves stay)
+    # a speck is round: a dash, hyphen or bar on its own (like '-' in an empty table cell) is long and stays
+    k = max(2, round(6 * dpi / 300))                        # (marked along 1 mm in a row: long)
+    long_ = ImageChops.lighter(dark.filter(ImageFilter.BoxBlur((k, 0))), dark.filter(ImageFilter.BoxBlur((0, k))))
+    long_ = long_.point(lambda v: 255 if v > 205 else 0).filter(ImageFilter.MaxFilter(2 * k + 3))
+    lone = ImageChops.subtract(lone, long_)
     # a speck lies on paper: around it mostly white (on a coloured or dark area, like white text on a green
     # band, the little gaps between letters are not specks)
     on_paper = lum.point(lambda v: 255 if v >= cut else 0).filter(ImageFilter.BoxBlur(r)).point(
         lambda v: 255 if v > 255 * 0.6 else 0)
-    specks = ImageChops.darker(ImageChops.darker(dark, lone), on_paper).filter(ImageFilter.MaxFilter(3))
+    specks = ImageChops.darker(ImageChops.darker(dark, lone), on_paper)
+    rest = ImageChops.subtract(ImageChops.subtract(dark, lines), long_)   # a speck goes as a whole: the rest of
+    for _ in range(k):                                                    # its mark too (up to about 1 mm)
+        specks = ImageChops.darker(specks.filter(ImageFilter.MaxFilter(3)), rest)
+    specks = specks.filter(ImageFilter.MaxFilter(3))
     # faint grey streaks: long, light lines that touch no dark ink - the shadow of the paper's edge, folds,
     # scanner glass marks. Printed lines are dark (and their soft edges touch them), so they stay.
     ink = lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(5))
