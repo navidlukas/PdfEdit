@@ -5119,7 +5119,7 @@ class App(tk.Tk):
         top = [f for f, _ in self.document_fonts()]           # the fonts this document uses most, then a line
         families = top + [None] + [f for f in everything if f not in top] if top else everything
         default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
-                        if f in families), everything[0])
+                        if f and f in families), everything[0])   # (never the separator: None)
         fam, size, _, _ = self.text_controls(d, box, families, default, str(prev.get("size", 12)))
         err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
                        font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
