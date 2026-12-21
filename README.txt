@@ -18,7 +18,10 @@ RUN FROM SOURCE (optional)
   3. python pdfedit.py  [file.pdf]
 
 USING IT
-  Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
+  Top line: File, Open, Save, Undo, Redo. On the right: the page number, the zoom (- 100% +; click the
+  percentage for actual size) and the lock (how the PDF is protected; click it for Document Properties).
+  While a tool waits for the mouse (Add Text, Erase, Smart Erase, Copy Area), a maroon bar over the top of
+  the page says what to do, with Cancel (or Esc).
   The tools are in a panel that floats over the left side of the page: move the mouse to the thin
   maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
   Pin (at the top of the panel) keeps it open. Its sections (Edit, Page, Quality, Security) can be

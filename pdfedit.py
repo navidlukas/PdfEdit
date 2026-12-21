@@ -3752,6 +3752,7 @@ TOOL_ICONS = {
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
+    "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
 }
 
 def _icon_polylines(d):
@@ -3949,26 +3950,49 @@ class App(tk.Tk):
         self.erase_kind = "Erase"
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
-        for txt, cmd in [("Undo", self.do_undo), ("Redo", self.do_redo),
-                         ("−", lambda: self.set_zoom(1 / 1.2)), ("+", lambda: self.set_zoom(1.2)), ("1:1", lambda: self.set_zoom(None))]:
-            b = tk.Button(bar, text=txt, command=cmd, relief="flat", padx=8, font=self.ui_font); self.bar_items.append(b)
+        self.bar_tips = {fm: TIPS.get("File", "")}
+        for txt, cmd in (("Open", self.open), ("Save", self.save)):
+            b = tk.Button(bar, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font, highlightthickness=0)
+            self.bar_items.append(b); self.bar_tips[b] = TIPS.get(txt + ("..." if txt == "Open" else ""), "")
+        sep = tk.Frame(bar, width=17); tk.Frame(sep, width=1, bg="#D9D5D6").place(relx=0.5, rely=0.22, relheight=0.56)
+        self.bar_items.append(sep)
+        bpx = max(16, round(self.ui_font.metrics("linespace") * 0.95))
+        self.bar_icons = {k: tk.PhotoImage(data=tool_icon(k, bpx, "#444444", 1.8)) for k in ("undo", "redo")}
+        for k, cmd, tip in (("undo", self.do_undo, "Undo"), ("redo", self.do_redo, "Redo")):
+            b = tk.Button(bar, image=self.bar_icons[k], command=cmd, relief="flat", padx=8, highlightthickness=0)
+            self.bar_items.append(b); self.bar_tips[b] = TIPS.get(tip, "")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         # the tools: a floating panel on the left (build_tools, once the page view exists)
         self.tool_buttons, self.erase_btns = [], {}
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
+        self.tip, self.tip_job = None, None
         for b in self.bar_items:
+            if not isinstance(b, (tk.Button, tk.Menubutton)): continue
             b.normal = (b.cget("bg"), b.cget("fg"))
             b.config(activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
             b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
             b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
-        self.tip, self.tip_job = None, None
-        for b in self.bar_items:
-            self.add_tip(b, TIPS.get(b.cget("text"), ""))
+            self.add_tip(b, self.bar_tips.get(b, ""))
         self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
+        # right end, from the right: lock, zoom, page; messages to their left
+        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_font)
+        self.lock.pack(side="right", padx=(6, 8))
+        zp = tk.Frame(self.right, bg="#F1EEEE", highlightthickness=1, highlightbackground="#E4DFE0")
+        zp.pack(side="right", padx=6, pady=3)
+        for txt, cmd, tip in (("−", lambda: self.set_zoom(1 / 1.2), "−"), (None, None, "1:1"), ("+", lambda: self.set_zoom(1.2), "+")):
+            if txt is None:
+                w = self.zoom_lbl = tk.Label(zp, text="100%", width=5, bg="#F1EEEE", fg="#444", font=self.ui_font, cursor="hand2")
+                w.bind("<Button-1>", lambda e: self.set_zoom(None))
+            else:
+                w = tk.Button(zp, text=txt, command=cmd, relief="flat", bd=0, padx=8, bg="#F1EEEE", font=self.ui_font,
+                              highlightthickness=0, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
+                w.normal = ("#F1EEEE", w.cget("fg"))
+                w.bind("<Enter>", lambda e, b=w: self.hover_button(b), add="+"); w.bind("<Leave>", lambda e, b=w: self.unhover(b), add="+")
+            w.pack(side="left"); self.add_tip(w, TIPS.get(tip, ""))
+        self.page_lbl = tk.Label(self.right, fg="#555", font=self.ui_font); self.page_lbl.pack(side="right", padx=8)
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
         # lock indicator (left of the status text): shows whether the open file is protected, and the password
-        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_bold)
         self.lock.bind("<Button-1>", lambda e: self.doc and self.show_info())
         self.add_tip(self.lock, TIPS["lock"])
         self.lock_imgs, self.file_locked = {}, False
@@ -3981,6 +4005,7 @@ class App(tk.Tk):
         self.hsb = tk.Scrollbar(self, orient="horizontal", command=self.cv.xview, width=22)
         self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
+        self.build_hint()
         self.build_tools()
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
@@ -3991,7 +4016,7 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()) or (self.adding and self.add_text_off("Add Text cancelled")),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": self.cancel_mode,
                      "<Control-v>": lambda: self.paste_start(), "<Control-V>": lambda: self.paste_start(),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
@@ -4158,11 +4183,11 @@ class App(tk.Tk):
         elif self.file_locked:
             state, text = "unlocked", "Unlocked   (Save to apply)"
         else:
-            return self.lock.pack_forget()
-        img = self.lock_imgs.get(state)
+            state, text = "open", "Not protected"
+        img = self.lock_imgs.get("unlocked" if state == "open" else state)
         prefix = "" if img else ("\U0001F512 " if state == "locked" else "\U0001F513 ")
-        self.lock.config(image=img or "", text=prefix + text, fg=LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR)
-        self.lock.pack(side="right", padx=(8, 0), after=self.status)
+        self.lock.config(image=img or "", text=" " + prefix + text, font=self.ui_font if state == "open" else self.ui_bold,
+                         fg="#555" if state == "open" else LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR)
 
     def remove_security(self):
         """Remove the open password and all restrictions; the next Save writes the PDF unprotected. Can be undone."""
@@ -4291,8 +4316,10 @@ class App(tk.Tk):
                 self.cv.itemconfigure(f"img{i}", image=self.imgs[i][0]); self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
             else:
                 self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
+        self.page_lbl.config(text=f"Page {self.current() + 1} / {len(self.doc)}")
+        self.zoom_lbl.config(text=f"{round(self.zoom / self.actual * 100)}%")
         if time.time() > self._note_until:               # don't hide a message that was just shown
-            self.status.config(text=f"Page {self.current() + 1} / {len(self.doc)}   click text to edit")
+            self.status.config(text="")
 
     def goto(self, i):
         i = min(max(i, 0), len(self.tops) - 1)
@@ -4758,10 +4785,9 @@ class App(tk.Tk):
         self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
         self.set_active(self.erase_btn, True)               # the chosen erase button is on
         if getattr(self, "pasting", None): self.paste_off()
-        self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)" if kind == "Erase" else
-                 "Copy Area: drag a box around what to copy   (Esc to cancel)" if kind == "Copy Area" else
-                 "Smart Erase: drag a rectangle over text or marks to remove; the background stays   (Esc to cancel)")
-        self._note_until = time.time() + 3600
+        self.show_hint(kind, "Drag a rectangle over what to delete" if kind == "Erase" else
+                       "Drag a box around what to copy" if kind == "Copy Area" else
+                       "Drag a rectangle over text or marks to remove \u2014 the background stays")
 
     def erase_content(self):
         self.erase("Smart Erase")
@@ -4796,7 +4822,7 @@ class App(tk.Tk):
         self.cv.create_image(cx - w / 2, cy - h / 2, image=self.pasting["img"], anchor="nw", tags=("paste", "pasteimg"))
         self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#2a7de1", width=2, dash=(6, 3), tags="paste")
         self.cv.config(cursor="fleur")
-        self.say(hint + "Click where the copy should go   (Esc to cancel; Ctrl+V puts it again later)"); self._note_until = time.time() + 3600
+        self.show_hint("Copy Area", hint + "Click where the copy should go \u2014 Ctrl+V puts it again later")
 
     def paste_spot(self, e):
         """(page, top-left x, y on screen) for the copy under the mouse: centred on it, kept on the page and
@@ -4884,11 +4910,42 @@ class App(tk.Tk):
         self.paste_start(hint=f"{what} copied. ")          # like Copy Area: the copy follows the mouse at once
 
     def paste_off(self, note=None):
-        self.pasting = None; self.cv.delete("paste"); self.cv.delete("guide"); self.cv.config(cursor="")
+        self.pasting = None; self.cv.delete("paste"); self.cv.delete("guide"); self.cv.config(cursor=""); self.hide_hint()
         self._note_until = 0
         if note: self.say(note)
 
     # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
+
+    def build_hint(self):
+        """The maroon bar over the top of the page view while a tool waits for the mouse (it floats: the page
+        doesn't move): the tool's icon and name, what to do, and Cancel."""
+        h = self.hint = tk.Frame(self, bg=HOVER_BG, highlightthickness=1, highlightbackground="#E6CDD1")
+        self.hint_icon = tk.Label(h, bg=HOVER_BG); self.hint_icon.pack(side="left", padx=(14, 6), pady=7)
+        self.hint_name = tk.Label(h, bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_bold); self.hint_name.pack(side="left")
+        self.hint_text = tk.Label(h, bg=HOVER_BG, fg="#5A2A30", font=self.ui_font); self.hint_text.pack(side="left", padx=12)
+        tk.Button(h, text="Cancel \u00b7 Esc", command=self.cancel_mode, relief="flat", bd=0, padx=10, pady=2, cursor="hand2",
+                  bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_font, highlightthickness=1, highlightbackground=DIALOG_COLOR,
+                  activebackground=PRESS_BG, activeforeground=DIALOG_COLOR).pack(side="right", padx=10, pady=5)
+        self.hint_icons = {}
+
+    def show_hint(self, tool, text):
+        if tool not in self.hint_icons:
+            px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
+            self.hint_icons[tool] = tk.PhotoImage(data=tool_icon(tool, px, DIALOG_COLOR))
+        self.hint_icon.config(image=self.hint_icons[tool]); self.hint_name.config(text=tool); self.hint_text.config(text=text)
+        self.hint.place(in_=self.cv, x=TOOLS_EDGE, y=0, relwidth=1, width=-TOOLS_EDGE)
+        self.hint.lift(); self.tools.lift()
+
+    def hide_hint(self):
+        self.hint.place_forget()
+
+    def cancel_mode(self):
+        """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
+        if not self.doc: return
+        (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
+            (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or \
+            (getattr(self, "moving", None) and self.move_cancel()) or \
+            (self.adding and self.add_text_off("Add Text cancelled"))
 
     def build_tools(self):
         cmds = {"Add Text": self.add_text_mode, "Copy Area": self.copy_area_mode, "Erase": self.erase,
@@ -5092,7 +5149,7 @@ class App(tk.Tk):
     def erase_off(self, note=None):
         self.erasing, self.erase_start = False, None
         self.cv.delete("erase"); self.cv.config(cursor="")
-        self.set_active(self.erase_btn, False)
+        self.set_active(self.erase_btn, False); self.hide_hint()
         self._note_until = 0
         if note: self.say(note)
 
@@ -5741,11 +5798,11 @@ class App(tk.Tk):
         if self.adding: return self.add_text_off("Add Text cancelled")
         self.adding = True; self.cv.delete("hl"); self.hl_item = None; self.cv.config(cursor="crosshair")
         self.set_active(self.add_btn, True)
-        self.say("Add Text: click on the page where the text should start   (Esc to cancel)"); self._note_until = time.time() + 3600
+        self.show_hint("Add Text", "Click where the text should sit \u2014 the lines snap to nearby text")
 
     def add_text_off(self, note=None):
         self.adding = False; self.cv.config(cursor=""); self.cv.delete("guide")
-        self.set_active(self.add_btn, False)
+        self.set_active(self.add_btn, False); self.hide_hint()
         self._note_until = 0
         if note: self.say(note)
 
