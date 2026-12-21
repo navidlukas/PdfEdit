@@ -25,6 +25,6 @@
   `runtime\pythonw -I pdfedit.py`. Windows only; licence AGPL-3.0 (MuPDF).
 - Normal saves must never add, remove or change metadata; only Sanitize does.
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
-- Tabs: Home (Shrink, Convert to Greyscale, Convert to B/W), Erase (Erase, Erase Content), Security (Flatten, Remove Security,
+- Tabs: Home (Shrink, Convert to Greyscale, Convert to B/W, Remove Watermark), Erase (Erase, Erase Content), Security (Flatten, Remove Security,
   Sanitize), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete). Tooltips live in `TIPS` (tab tips under "tab <name>").
 - The owner often asks for a mock-up first: show it before changing the app.

@@ -2154,6 +2154,162 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
                 except Exception: pass
         if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
 
+# ---------- Remove Watermark ----------
+WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
+
+def _content_ops(data):
+    """Content stream -> [(op, operand tokens, start, end)], where start..end covers the operands and the
+    operator. Inline images are one op ('ID') that is passed through untouched."""
+    ops, operands, i, n = [], [], 0, len(data)
+    while i < n:
+        m = _TOKEN.match(data, i)
+        if not m: i += 1; continue
+        kind, tok = m.lastgroup, m.group()
+        if kind == "op":
+            start = operands[0][2] if operands else i
+            if tok == b"ID":
+                end = re.compile(rb"\sEI(?=\s|$)").search(data, m.end())
+                stop = end.end() if end else n
+                ops.append((b"ID", operands, start, stop)); operands = []; i = stop; continue
+            ops.append((tok, operands, start, m.end())); operands = []
+        elif kind not in ("ws", "com"):
+            operands.append((kind, tok, i, m.end()))
+        i = m.end()
+    return ops
+
+def _resource(doc, holder, cat, name):
+    """('xref', n) or ('dict', text) of resource name in category cat (ExtGState, XObject, Properties), or None."""
+    try:
+        kind, val = doc.xref_get_key(holder, f"Resources/{cat}/{name}")
+    except Exception:
+        return None
+    if kind == "xref": return ("xref", int(val.split()[0]))
+    if kind == "dict": return ("dict", val)
+    return None
+
+def _resource_text(doc, res):
+    if not res: return ""
+    return doc.xref_object(res[1], compressed=True) if res[0] == "xref" else res[1]
+
+def _num(tok):
+    try: return float(tok[1])
+    except Exception: return None
+
+def strip_watermarks(doc, page, shared=()):
+    """Remove watermarks from one page: watermark annotations, content marked as a watermark (Acrobat and
+    most PDF tools), watermark layers, see-through text and pictures, and big pale slanted text. Only this
+    page's own drawing instructions change (a watermark shared with other pages stays there).
+    Returns the number of watermark items removed."""
+    removed = 0
+    for a in list(page.annots() or []):
+        if a.type[0] == getattr(pymupdf, "PDF_ANNOT_WATERMARK", 25) or "watermark" in (a.info.get("subject", "") + a.info.get("title", "")).lower():
+            page.delete_annot(a); removed += 1
+    holder = page.xref
+    alpha_cache = {}
+    def gs_alpha(name):
+        if name not in alpha_cache:
+            t = _resource_text(doc, _resource(doc, holder, "ExtGState", name))
+            m = re.search(r"/ca\s+([\d.]+)", t); M = re.search(r"/CA\s+([\d.]+)", t)
+            alpha_cache[name] = (float(m.group(1)) if m else None, float(M.group(1)) if M else None)
+        return alpha_cache[name]
+    def is_wm_props(text):
+        return bool(re.search(r"/Watermark\b|/WM\b|\(Watermark\)", text))
+    contents = page.get_contents(); new_contents = list(contents)
+    for ci, cx in enumerate(contents):
+        data = doc.xref_stream(cx)
+        if not data: continue
+        ops = _content_ops(data)
+        cut = []                                           # (start, end) ranges to remove
+        state = dict(alpha=1.0, rot=False, light=0.0)
+        stack = []
+        k = 0
+        bt = None                                          # current text object: start, info
+        while k < len(ops):
+            op, args, start, end = ops[k]
+            if op == b"BDC" and len(args) >= 2:
+                props = b" ".join(t[1] for t in args[1:]).decode("latin-1")
+                wm = is_wm_props(props)
+                if not wm and args[1][0] == "name":
+                    wm = is_wm_props(_resource_text(doc, _resource(doc, holder, "Properties", args[1][1][1:].decode("latin-1"))))
+                if wm:                                     # skip to the matching EMC
+                    depth, j = 1, k + 1
+                    while j < len(ops) and depth:
+                        if ops[j][0] in (b"BDC", b"BMC"): depth += 1
+                        elif ops[j][0] == b"EMC": depth -= 1
+                        j += 1
+                    cut.append((start, ops[j - 1][3])); removed += 1; k = j; continue
+            elif op == b"q":
+                stack.append(dict(state))
+            elif op == b"Q":
+                if stack: state = stack.pop()
+            elif op == b"cm" and len(args) == 6:
+                a, b, c, d = (_num(t) or 0 for t in args[:4])
+                if abs(b) > 1e-3 or abs(c) > 1e-3: state["rot"] = True
+            elif op == b"gs" and args:
+                ca, CA = gs_alpha(args[0][1][1:].decode("latin-1"))
+                if ca is not None: state["alpha"] = ca
+            elif op in (b"g", b"rg", b"k", b"sc", b"scn") and args:
+                vals = [v for v in (_num(t) for t in args) if v is not None]
+                if vals:
+                    if op == b"k" and len(vals) == 4:
+                        state["light"] = (1 - vals[3]) * (1 - sum(vals[:3]) / 3)
+                    else:
+                        state["light"] = sum(vals) / len(vals)
+            elif op == b"BT":
+                bt = dict(start=start, rot=state["rot"], size=0.0, shows=0)
+            elif op == b"Tm" and bt is not None and len(args) == 6:
+                a, b, c, d = (_num(t) or 0 for t in args[:4])
+                if abs(b) > 1e-3 or abs(c) > 1e-3: bt["rot"] = True
+                bt["scale"] = max(abs(a), abs(b), abs(c), abs(d))
+            elif op == b"Tf" and bt is not None and len(args) == 2:
+                bt["tf"] = abs(_num(args[1]) or 0)
+            elif op in (b"Tj", b"TJ", b"'", b'"') and bt is not None:
+                bt["shows"] += 1
+                bt["size"] = max(bt["size"], bt.get("tf", 0) * bt.get("scale", 1))
+                bt["alpha"] = min(bt.get("alpha", 1.0), state["alpha"]); bt["light"] = state["light"]
+                bt["rot"] = bt["rot"] or state["rot"]              # (a turn may also be set inside the text block)
+            elif op == b"ET" and bt is not None:
+                see_through = bt.get("alpha", 1.0) < 0.95
+                pale_slanted = bt["rot"] and bt["size"] >= WM_BIG_TEXT and bt.get("light", 0) >= 0.6
+                if bt["shows"] and (see_through or pale_slanted):
+                    cut.append((bt["start"], end)); removed += 1
+                bt = None
+            elif op == b"Do" and args:
+                name = args[0][1][1:].decode("latin-1")
+                res = _resource(doc, holder, "XObject", name)
+                text = _resource_text(doc, res)
+                is_img = "/Image" in text
+                if (state["alpha"] < 0.95) or (not is_img and re.search(r"/Watermark\b", text)):
+                    cut.append((start, end)); removed += 1
+            k += 1
+        if cut:
+            out, pos = [], 0
+            for s_, e_ in sorted(cut):
+                if s_ < pos: continue
+                out.append(data[pos:s_]); out.append(b" "); pos = e_
+            out.append(data[pos:])
+            if cx in shared:                               # also drawn on other pages: change a copy for this page
+                nx = doc.get_new_xref(); doc.update_object(nx, "<<>>")
+                doc.update_stream(nx, b"".join(out)); new_contents[ci] = nx
+            else:
+                doc.update_stream(cx, b"".join(out))
+    if new_contents != contents:
+        doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in new_contents) + "]")
+    return removed
+
+def remove_watermarks(doc, pages, progress=lambda text: None):
+    """Remove watermarks from pages (0-based). Returns (pages with watermarks removed, items removed)."""
+    hit = total = 0
+    use = {}                                               # drawing instructions used by more than one page
+    for p in doc:
+        for x in p.get_contents(): use[x] = use.get(x, 0) + 1
+    shared = {x for x, c in use.items() if c > 1}
+    for k, i in enumerate(pages, 1):
+        n = strip_watermarks(doc, doc[i], shared)
+        if n: hit += 1; total += n
+        if k % 5 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
+    return hit, total
+
 # ---------- Shrink (reduce file size) ----------
 # Lossless first (fonts reduced to the letters used, duplicates removed, compact file structure); then, only if
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
@@ -2604,7 +2760,8 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "tab Home": "Editing tools: Shrink, Convert to Greyscale and Convert to B/W.",
+    "tab Home": "Editing tools: Shrink, Convert to Greyscale, Convert to B/W and Remove Watermark.",
+    "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Convert to Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Convert to B/W": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
     "tab Erase": "Erase tools: Erase (everything) and Erase Content (keeps the background).",
@@ -2714,7 +2871,8 @@ class App(tk.Tk):
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
         for i, (name, tools) in enumerate((("Home", [("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
-                                                     ("Convert to B/W", lambda: self.convert_colour("bw"))]),
+                                                     ("Convert to B/W", lambda: self.convert_colour("bw")),
+                                                     ("Remove Watermark", self.remove_watermark)]),
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]),
@@ -3733,6 +3891,48 @@ class App(tk.Tk):
         self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
                  + f" converted to {what}.   (Undo to revert)")
         self._note_until = time.time() + 8
+
+    def remove_watermark(self):
+        """Home > Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        cur, n = self.current(), len(self.doc)
+        if n == 1:
+            chosen = [1]
+        else:
+            def summary(pages):
+                every = len(pages) == n
+                return (f"Will remove watermarks from: {'all ' + str(n) + ' pages' if every else describe_pages(pages)}"
+                        + ("" if every else f"   ({len(pages)} page{'s' if len(pages) != 1 else ''})"))
+            chosen = self.ask_pages("Remove Watermark", "Pages:", "Remove", summary, allow_all=True,
+                                    verb="remove watermarks from",
+                                    note="Removes watermarks that PDF programs add over or under the page. "
+                                         "A watermark that is part of a scanned picture can't be removed here: use Erase Content.")
+            if not chosen: return
+        pages = [p - 1 for p in chosen]
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text="Remove Watermark: " + text); self.update()
+        try:
+            hit, total = remove_watermarks(self.doc, pages, progress)
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            try: self.doc = pymupdf.open("pdf", snap[0])
+            except Exception: pass
+            reset_cache(); self.reset()
+            return self.error("Remove Watermark", f"Could not remove the watermark:\n{e}")
+        self.config(cursor="")
+        if not hit:
+            self.dirty = was_dirty
+            where = "this page" if len(pages) == 1 else "these pages"
+            self.say(f"No watermark found on {where}. (A watermark that is part of a scanned picture: try Erase Content)")
+            self._note_until = time.time() + 10; return
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
+        self.say(f"Watermark removed from {hit} page{'s' if hit != 1 else ''}"
+                 + (f" (no watermark on the other {len(pages) - hit})" if len(pages) > hit else "")
+                 + ".   (Undo to bring it back)")
+        self._note_until = time.time() + 10
 
     def rotate(self, angle):
         """Page > Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
