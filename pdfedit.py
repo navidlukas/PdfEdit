@@ -3830,8 +3830,56 @@ def _icon_polylines(d):
             i += 1
     return out
 
-def tool_icon(name, px, rgb, stroke=1.7):
-    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb')."""
+def rounded_png(w, h, r, fill):
+    """A rounded rectangle w x h (corner radius r) in fill colour, smooth edges, as PNG data."""
+    from PIL import Image, ImageDraw
+    import io
+    k = 4; im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k,
+                                         fill=tuple(int(fill[i:i + 2], 16) for i in (1, 3, 5)) + (255,))
+    b = io.BytesIO(); im.resize((w, h), Image.LANCZOS).save(b, "PNG")
+    return b.getvalue()
+
+class BarButton(tk.Canvas):
+    """A top-bar button drawn to the design's measurements: nothing behind it until the mouse is on it, then
+    a rounded soft-maroon background (darker while pressed). Text (padding pad) or an icon (box size)."""
+    _shapes = {}
+    def __init__(self, parent, command, text=None, font=None, fg="#1E1E1E", image=None, hover_image=None):
+        super().__init__(parent, bg=BAR_BG, highlightthickness=0, bd=0, cursor="hand2")
+        self.command, self.text, self.font, self.fg = command, text, font, fg
+        self.image, self.hover_image, self.state_ = image, hover_image, None
+        self.bind("<Enter>", lambda e: self.paint("hover")); self.bind("<Leave>", lambda e: self.paint(None))
+        self.bind("<ButtonPress-1>", lambda e: self.paint("press"))
+        self.bind("<ButtonRelease-1>", self.release)
+    def shape(self, w, h, r, col):
+        key = (w, h, r, col)
+        if key not in BarButton._shapes: BarButton._shapes[key] = tk.PhotoImage(data=rounded_png(w, h, r, col))
+        return BarButton._shapes[key]
+    def layout(self, radius, pad=None, size=None, image=None, hover_image=None):
+        """pad: (left/right, top/bottom) around the text; size: (w, h) box for an icon."""
+        if image: self.image, self.hover_image = image, hover_image
+        if size: w, h = size
+        else: w, h = self.font.measure(self.text) + 2 * pad[0], self.font.metrics("linespace") + 2 * pad[1]
+        self.config(width=w, height=h); self.delete("all")
+        self.bgs = {"hover": self.shape(w, h, radius, HOVER_BG), "press": self.shape(w, h, radius, PRESS_BG)}
+        self.create_image(0, 0, anchor="nw", tags="bg", state="hidden")
+        if self.text: self.create_text(w / 2, h / 2, text=self.text, font=self.font, fill=self.fg, tags="fg")
+        else: self.create_image(w / 2, h / 2, image=self.image, tags="fg")
+        self.paint(self.state_)
+    def paint(self, state):
+        self.state_ = state
+        if not self.find_withtag("bg"): return
+        if state: self.itemconfigure("bg", image=self.bgs[state], state="normal")
+        else: self.itemconfigure("bg", state="hidden")
+        if self.text: self.itemconfigure("fg", fill=DIALOG_COLOR if state else self.fg)
+        else: self.itemconfigure("fg", image=self.hover_image if state and self.hover_image else self.image)
+    def release(self, e):
+        inside = 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()
+        self.paint("hover" if inside else None)
+        if inside and self.command: self.command()
+
+def tool_icon(name, px, rgb, stroke=1.7, gap=0):
+    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it."""
     from PIL import Image, ImageDraw
     import io
     s = 4 * px; f = s / 24
@@ -3843,7 +3891,10 @@ def tool_icon(name, px, rgb, stroke=1.7):
         if len(pts) > 1: dr.line(pts, fill=col, width=w, joint="curve")
         for qx, qy in (pts[0], pts[-1]):                   # round ends
             dr.ellipse((qx - w / 2, qy - w / 2, qx + w / 2, qy + w / 2), fill=col)
-    b = io.BytesIO(); im.resize((px, px), Image.LANCZOS).save(b, "PNG")
+    im = im.resize((px, px), Image.LANCZOS)
+    if gap:                                            # (empty space after the icon, before a text beside it)
+        wide = Image.new("RGBA", (px + gap, px), (0, 0, 0, 0)); wide.paste(im, (0, 0)); im = wide
+    b = io.BytesIO(); im.save(b, "PNG")
     return b.getvalue()
 
 def mark_icon(kind, on, px, gap):
@@ -3980,10 +4031,14 @@ class App(tk.Tk):
         self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Courier", size=size)
         self.set_tk_fonts(size)
         self.setup_styles()                                # lists and scrollbars in PdfEdit's look
-        bar = self.bar = tk.Frame(self, height=30, bg=BAR_BG); bar.pack(fill="x")
-        self.bar_items = []                                # toolbar buttons, laid out (and wrapped) by layout_bar
-        fm = tk.Menubutton(bar, text="File", relief="flat", padx=12, pady=4, font=self.ui_bold, bg=BAR_BG, fg="#1E1E1E",
-                           highlightthickness=0)
+        bar = self.bar = tk.Frame(self, height=46, bg=BAR_BG); bar.pack(fill="x")
+        self.bar_items = []                                # top bar items, laid out (and wrapped) by layout_bar
+        fam = self.ui_font.actual()["family"]
+        semi = "Segoe UI Semibold" if "Segoe UI Semibold" in tkfont.families(self) else None   # the design's 600 weight
+        self.bar_font = tkfont.Font(family=fam, size=-13)
+        self.bar_bold = tkfont.Font(family=semi or fam, size=-13, weight="normal" if semi else "bold")
+        self.bar_small = tkfont.Font(family=fam, size=-12)
+        fm = BarButton(bar, lambda: self.post_file_menu(), text="File", font=self.bar_bold, fg="#1E1E1E")
         menu = tk.Menu(fm, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
                        activeforeground=DIALOG_COLOR, bd=1, relief="flat", activeborderwidth=0)
         menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.open)
@@ -3996,7 +4051,7 @@ class App(tk.Tk):
         self.ctx_var = tk.BooleanVar(value=context_menu_on())
         menu.add_checkbutton(label="Right-click Menu (Convert / Combine)", variable=self.ctx_var, command=self.toggle_context_menu)
         menu.add_command(label="Text Size...", command=self.ask_text_size)
-        fm.config(menu=menu); self.bar_items.append(fm)
+        self.file_menu, self.file_btn = menu, fm; self.bar_items.append(fm)
         def menu_tip(e=None):
             self.hide_tip()
             try: i = menu.index("active")
@@ -4018,55 +4073,54 @@ class App(tk.Tk):
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         self.bar_tips = {fm: TIPS.get("File", "")}
+        self.bar_text_btns = [fm]
         for txt, cmd in (("Open", self.open), ("Save", self.save)):
-            b = tk.Button(bar, text=txt, command=cmd, relief="flat", bd=0, padx=12, font=self.ui_font, highlightthickness=0,
-                          bg=BAR_BG, fg="#555555")
-            self.bar_items.append(b); self.bar_tips[b] = TIPS.get(txt + ("..." if txt == "Open" else ""), "")
-        sep = tk.Frame(bar, width=17, bg=BAR_BG); tk.Frame(sep, width=1, bg=LINE).place(relx=0.5, rely=0.22, relheight=0.56)
-        self.bar_items.append(sep)
-        bpx = max(18, round(self.ui_font.metrics("linespace") * 1.1))
-        self.bar_icons = {k: tk.PhotoImage(data=tool_icon(k, bpx, "#444444", 1.8)) for k in ("undo", "redo")}
+            b = BarButton(bar, cmd, text=txt, font=self.bar_font, fg="#555555")
+            self.bar_items.append(b); self.bar_text_btns.append(b)
+            self.bar_tips[b] = TIPS.get(txt + ("..." if txt == "Open" else ""), "")
+        self.bar_sep = tk.Frame(bar, width=1, height=20, bg=LINE); self.bar_sep.margin = 6   # (6 px each side)
+        self.bar_items.append(self.bar_sep)
+        self.bar_icon_btns = []
         for k, cmd, tip in (("undo", self.do_undo, "Undo"), ("redo", self.do_redo, "Redo")):
-            b = tk.Button(bar, image=self.bar_icons[k], command=cmd, relief="flat", bd=0, padx=9, highlightthickness=0, bg=BAR_BG)
-            self.bar_items.append(b); self.bar_tips[b] = TIPS.get(tip, "")
+            b = BarButton(bar, cmd); b.icon = k
+            self.bar_items.append(b); self.bar_icon_btns.append(b); self.bar_tips[b] = TIPS.get(tip, "")
         tk.Frame(self, height=1, bg=LINE).pack(fill="x")
         # the tools: a floating panel on the left (build_tools, once the page view exists)
         self.tool_buttons, self.erase_btns = [], {}
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
         self.tip, self.tip_job = None, None
         for b in self.bar_items:
-            if not isinstance(b, (tk.Button, tk.Menubutton)): continue
-            b.normal = (b.cget("bg"), b.cget("fg"))
-            b.config(activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
-            b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
-            b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
-            self.add_tip(b, self.bar_tips.get(b, ""))
+            if isinstance(b, BarButton): self.add_tip(b, self.bar_tips.get(b, ""))
         self.right = tk.Frame(bar, bg=BAR_BG)              # lock indicator + status text, kept at the right
         # right end, from the right: lock, zoom, page; messages to their left
-        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_font, bg=BAR_BG)
-        self.lock.pack(side="right", padx=(6, 10))
-        self.zoom_cv = tk.Canvas(self.right, bg=BAR_BG, highlightthickness=0, cursor="hand2")
-        self.zoom_cv.pack(side="right", padx=8, pady=4)
-        self.zoom_cv.bind("<Configure>", lambda e: None)
-        self.draw_zoom("100%")
+        self.lock = tk.Label(self.right, compound="left", padx=0, pady=0, bd=0, cursor="hand2", font=self.bar_small,
+                             fg="#555", bg=BAR_BG)
+        self.lock.pack(side="right", padx=(14, 0))
+        self.zoom_cv = tk.Canvas(self.right, bg=BAR_BG, highlightthickness=0, bd=0, cursor="hand2")
+        self.zoom_cv.pack(side="right", padx=(14, 0))
+        def zoom_part(e):                                  # − / the percentage / +
+            a, b = self.zoom_parts
+            return 0 if e.x < a else 2 if e.x >= b else 1
         def zoom_click(e):
-            w = int(self.zoom_cv.cget("width")); part = e.x * 3 // max(1, w)
+            part = zoom_part(e)
             (self.set_zoom(1 / 1.2) if part == 0 else self.set_zoom(None) if part == 1 else self.set_zoom(1.2))
         def zoom_hover(e):
-            w = int(self.zoom_cv.cget("width")); part = e.x * 3 // max(1, w)
+            part = zoom_part(e)
             for k in range(3): self.zoom_cv.itemconfigure(f"zh{k}", state="normal" if k == part else "hidden")
             self.hide_tip(); tip = TIPS.get(("\u2212", "1:1", "+")[min(2, part)], "")
             if tip: self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(tip))
         self.zoom_cv.bind("<Button-1>", zoom_click); self.zoom_cv.bind("<Motion>", zoom_hover)
         self.zoom_cv.bind("<Leave>", lambda e: (self.zoom_cv.itemconfigure("zh", state="hidden"), self.hide_tip()))
-        self.page_lbl = tk.Label(self.right, fg="#555", font=self.ui_font, bg=BAR_BG); self.page_lbl.pack(side="right", padx=8)
-        self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font, bg=BAR_BG); self.status.pack(side="right", padx=8)
+        self.page_lbl = tk.Label(self.right, fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
+        self.page_lbl.pack(side="right")
+        self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
+        self.status.pack(side="right", padx=(0, 14))
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
         # lock indicator (left of the status text): shows whether the open file is protected, and the password
         self.lock.bind("<Button-1>", lambda e: self.doc and self.show_info())
         self.add_tip(self.lock, TIPS["lock"])
         self.lock_imgs, self.file_locked = {}, False
-        self.make_lock_images()
+        self.size_bar()
         self.cv = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=1)    # pixel exact (smooth zoom)
         def yscroll(*a):                                   # scrollbar arrows: one SCROLL_STEP per click
             if len(a) == 3 and a[0] == "scroll" and a[2] == "units": return self.cv.yview_scroll(int(a[1]) * SCROLL_STEP, "units")
@@ -4135,21 +4189,22 @@ class App(tk.Tk):
         self.show_lock()
 
     def layout_bar(self, e=None):
-        """Lay out the toolbar left to right; when the window is too narrow for the chosen text size,
-        continue on a new row. The lock indicator and status text stay at the right end."""
+        """Place the top bar's items with the design's spacing (14 px at the ends, 6 px between items, each
+        centred in the 46 px bar). A window too narrow for the chosen Text Size continues on a new row; the
+        page, zoom and lock stay at the right end."""
         W = self.bar.winfo_width()
         if W <= 1: return
-        h = max(w.winfo_reqheight() for w in self.bar_items + [self.right])
-        x = y = 0; spots = []
+        P = self.bar_px; H, pad, gap = P(46), P(14), P(6)
+        x, y = pad, 0
         for w in self.bar_items:
-            bw = w.winfo_reqwidth()
-            if x and x + bw > W: x, y = 0, y + h       # wrap to the next row
-            spots.append((w, x, y)); x += bw
-        rw = self.right.winfo_reqwidth()
-        if x and x + rw + 12 > W: x, y = 0, y + h
-        for w, wx, wy in spots: w.place(x=wx, y=wy, height=h)
-        self.right.place(x=max(x, W - rw), y=y, height=h)
-        if int(self.bar.cget("height")) != y + h: self.bar.config(height=y + h)
+            bw, bh, m = w.winfo_reqwidth(), w.winfo_reqheight(), getattr(w, "margin", 0)
+            g = 0 if x == pad else gap
+            if x > pad and x + g + 2 * m + bw + pad > W: x, y, g = pad, y + H, 0     # wrap to the next row
+            x += g + m; w.place(x=x, y=y + (H - bh) // 2); x += bw + m
+        rw, rh = self.right.winfo_reqwidth(), self.right.winfo_reqheight()
+        if x > pad and x + P(14) + rw + pad > W: x, y = pad, y + H
+        self.right.place(x=max(x + P(14), W - pad - rw), y=y + (H - rh) // 2)
+        if int(self.bar.cget("height")) != y + H: self.bar.config(height=y + H)
 
     def set_tk_fonts(self, n):
         """Tk's own fonts (used by every window part that has no font of its own) follow the chosen size."""
@@ -4306,20 +4361,48 @@ class App(tk.Tk):
     def warn(self, title, text, parent=None): self.message(title, text, "warning", parent=parent)
     def error(self, title, text, parent=None): self.message(title, text, "error", parent=parent)
 
+    def bar_px(self, n):
+        """n pixels of the design (Text Size 10 at 100 % screen scale), at this screen and Text Size."""
+        return max(1, round(n * self.bar_scale))
+
+    def size_bar(self):
+        """Give the top bar the design's measurements: 46 px high, 14 px at the ends, 6 px between items,
+        File / Open / Save padded 6 x 12 px (13 px text), Undo / Redo in 32 px boxes with 18 px icons, a 1 x 20 px
+        divider with 6 px each side, page and lock text 12 px, zoom pill 3 px padding with 28 x 26 px buttons and
+        a 50 px percentage, lock icon 16 px with 6 px to its text, 14 px between the right-hand items."""
+        self.bar_scale = self.winfo_fpixels("1i") / 96 * self.ui_font.cget("size") / 10
+        P = self.bar_px
+        self.bar_font.configure(size=-P(13)); self.bar_bold.configure(size=-P(13)); self.bar_small.configure(size=-P(12))
+        for b in self.bar_text_btns: b.layout(P(6), pad=(P(12), P(6)))
+        self.bar_icons = {}
+        for b in self.bar_icon_btns:
+            img = tk.PhotoImage(data=tool_icon(b.icon, P(18), "#444444", 1.8))
+            hov = tk.PhotoImage(data=tool_icon(b.icon, P(18), DIALOG_COLOR, 1.8))
+            self.bar_icons[b.icon] = (img, hov); b.layout(P(6), size=(P(32), P(32)), image=img, hover_image=hov)
+        self.bar_sep.config(width=1, height=P(20)); self.bar_sep.margin = P(6)
+        self.lock.pack_configure(padx=(P(14), 0)); self.zoom_cv.pack_configure(padx=(P(14), 0))
+        self.status.pack_configure(padx=(0, P(14)))
+        self.make_lock_images()
+        self._zoom_text = None; self.draw_zoom(getattr(self, "zoom_shown", "100%"))
+        if getattr(self, "doc", None): self.show_lock()
+        self.after_idle(self.layout_bar)
+
+    def post_file_menu(self):
+        b = self.file_btn
+        self.file_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + self.bar_px(4))
+
     def make_lock_images(self):
-        """Padlock pictures sized to match the toolbar text."""
-        px = max(12, round(self.ui_font.metrics("linespace") * 0.95))
+        """Padlock pictures: 16 px outline icons with 6 px before the text (the design's sizes)."""
+        P = self.bar_px
         for name, color, icon in (("locked", LOCKED_COLOR, "lock_closed"), ("unlocked", UNLOCKED_COLOR, "lock_open")):
-            try: self.lock_imgs[name] = tk.PhotoImage(data=tool_icon(icon, px, color, 1.8))
+            try: self.lock_imgs[name] = tk.PhotoImage(data=tool_icon(icon, P(16), color, 1.8, gap=P(6)))
             except Exception: pass
 
     def set_text_size(self, n, remember=True):
         """Text size (points) of the toolbar buttons, File menu, lock indicator and status text."""
         self.ui_font.configure(size=n); self.ui_bold.configure(size=n); self.ui_title.configure(size=n)
         self.ui_mono.configure(size=n); self.set_tk_fonts(n)
-        self.make_lock_images()
-        if self.doc: self.show_lock()
-        self.after_idle(self.layout_bar)
+        self.size_bar()
         if remember: save_setting("text_size", n)
 
     def ask_text_size(self):
@@ -4374,7 +4457,7 @@ class App(tk.Tk):
             state, text = "open", "Not protected"
         img = self.lock_imgs.get("unlocked" if state == "open" else state)
         prefix = "" if img else ("\U0001F512 " if state == "locked" else "\U0001F513 ")
-        self.lock.config(image=img or "", text=" " + prefix + text, font=self.ui_font if state == "open" else self.ui_bold,
+        self.lock.config(image=img or "", text=prefix + text, font=self.bar_small,
                          fg="#555" if state == "open" else LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR)
 
     def remove_security(self):
@@ -5105,22 +5188,30 @@ class App(tk.Tk):
     # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
 
     def draw_zoom(self, text):
-        """The zoom control: a rounded pill  \u2212  100%  +  (each part lights up under the mouse)."""
-        cv, f = self.zoom_cv, self.ui_font
-        if getattr(self, "_zoom_text", None) == (text, f.actual()["size"]): return
-        self._zoom_text = (text, f.actual()["size"])
-        h = f.metrics("linespace") + 10; side = f.measure("0") * 3 + 8; mid = f.measure("100%") + 22
-        w = side * 2 + mid
+        """The zoom control, as in the design: a #F4F2F2 pill (radius 8, 3 px padding) holding \u2212 (28 x 26),
+        the percentage (50 px wide, 12 px text) and + (28 x 26), 2 px apart; the part under the mouse lights up."""
+        self.zoom_shown = text
+        cv, P = self.zoom_cv, self.bar_px
+        key = (text, self.bar_scale)
+        if getattr(self, "_zoom_text", None) and self._zoom_text[1:] == key[1:]:
+            if self._zoom_text[0] != text: cv.itemconfigure("pct", text=text); self._zoom_text = key
+            return
+        self._zoom_text = key
+        pad, bw, bh, mid, g = P(3), P(28), P(26), P(50), P(2)
+        w, h = pad * 2 + bw * 2 + mid + g * 2, pad * 2 + bh
         cv.config(width=w, height=h); cv.delete("all")
-        def pill(x0, y0, x1, y1, r, **kw):
-            pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-            return cv.create_polygon(pts, smooth=True, **kw)
-        pill(0, 0, w - 1, h - 1, 8, fill="#F4F2F2", outline="")
-        for k, (x0, x1) in enumerate(((2, side), (side, side + mid), (side + mid, w - 3))):
-            pill(x0, 3, x1, h - 4, 6, fill="#FFFFFF", outline="", state="hidden", tags=(f"zh{k}", "zh"))
-        cv.create_text(side / 2, h / 2, text="\u2212", font=f, fill="#333")
-        cv.create_text(side + mid / 2, h / 2, text=text, font=f, fill="#444")
-        cv.create_text(w - side / 2, h / 2, text="+", font=f, fill="#333")
+        self.zoom_imgs = [tk.PhotoImage(data=rounded_png(w, h, P(8), "#F4F2F2")),
+                          tk.PhotoImage(data=rounded_png(bw, bh, P(5), "#FFFFFF")),
+                          tk.PhotoImage(data=rounded_png(mid, bh, P(5), "#FFFFFF"))]
+        cv.create_image(0, 0, anchor="nw", image=self.zoom_imgs[0])
+        xs = (pad, pad + bw + g, pad + bw + g + mid + g)
+        for k, x0 in enumerate(xs):
+            cv.create_image(x0, pad, anchor="nw", image=self.zoom_imgs[2 if k == 1 else 1], state="hidden",
+                            tags=(f"zh{k}", "zh"))
+        cv.create_text(xs[0] + bw / 2, h / 2, text="\u2212", font=self.bar_font, fill="#1E1E1E")
+        cv.create_text(xs[1] + mid / 2, h / 2, text=text, font=self.bar_small, fill="#444", tags="pct")
+        cv.create_text(xs[2] + bw / 2, h / 2, text="+", font=self.bar_font, fill="#1E1E1E")
+        self.zoom_parts = (xs[1] - g // 2, xs[2] - g // 2)
 
     def build_hint(self):
         """The maroon bar over the top of the page view while a tool waits for the mouse (it floats: the page
