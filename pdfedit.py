@@ -1847,8 +1847,9 @@ class Workers:
     def __exit__(self, *a): self.close()
 
 # ---------- Page tab: Delete Page, Deskew ----------
-def parse_pages(text, n):
-    """'3', '3-7', '1, 4, 7-9' -> sorted page numbers (1-based), or raises ValueError with a readable reason."""
+def parse_pages(text, n, allow_all=False, verb="delete"):
+    """'3', '3-7', '1, 4, 7-9' -> sorted page numbers (1-based), or raises ValueError with a readable reason.
+    allow_all: every page may be chosen (not for deleting: a PDF needs at least one page)."""
     pages = set()
     for part in [p for p in re.split(r"[,;]", text.replace("\u2013", "-")) if p.strip()]:
         m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", part)
@@ -1857,8 +1858,8 @@ def parse_pages(text, n):
         if a > b: a, b = b, a
         if a < 1 or b > n: raise ValueError(f"this PDF has pages 1 to {n}")
         pages.update(range(a, b + 1))
-    if not pages: raise ValueError("enter the pages to delete")
-    if len(pages) == n: raise ValueError("a PDF needs at least one page: you can't delete them all")
+    if not pages: raise ValueError(f"enter the pages to {verb}")
+    if len(pages) == n and not allow_all: raise ValueError("a PDF needs at least one page: you can't delete them all")
     return sorted(pages)
 
 def describe_pages(pages):
@@ -3633,46 +3634,59 @@ class App(tk.Tk):
                                 "Save to keep it, or Undo to go back.", parent=self)
         self.say(msg); self._note_until = time.time() + 12
 
-    def delete_pages(self):
-        """Page > Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+    def ask_pages(self, title, label, button, summary_text, allow_all=False, verb="delete", note=None):
+        """One box for the pages (current page filled in and selected), a hint, a live summary and a button:
+        used by Delete and the colour conversions. summary_text(pages) -> the maroon line.
+        Returns the chosen page numbers (1-based) or None."""
         n, cur = len(self.doc), self.current() + 1
-        if n == 1: return self.info("Delete pages", "This PDF has only one page: a PDF needs at least one page.")
-        d = Dialog(self); d.title("Delete pages"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="Delete pages", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        d = Dialog(self); d.title(title); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
         tk.Label(d, text=f"This PDF has {n} pages. You are on page {cur}.", font=self.ui_font, fg="#555",
                  anchor="w").pack(fill="x", padx=20, pady=(0, 10))
         row = tk.Frame(d); row.pack(fill="x", padx=20, pady=2)
-        tk.Label(row, text="Pages to delete:", font=self.ui_font).pack(side="left")
+        tk.Label(row, text=label, font=self.ui_font).pack(side="left")
         v = tk.StringVar(d, value=str(cur))
         en = tk.Entry(row, textvariable=v, width=22, font=self.ui_font); en.pack(side="left", padx=8, ipady=3)
         tk.Label(d, text="One page (3), a range (3-7), or several (1, 4, 7-9)", font=self.ui_font, fg="#777",
                  anchor="w").pack(fill="x", padx=20, pady=(4, 0))
-        summary = tk.Label(d, font=self.ui_bold, anchor="w", justify="left", wraplength=self.ui_font.measure("0") * 52)
+        wrap = self.ui_font.measure("0") * 52
+        summary = tk.Label(d, font=self.ui_bold, anchor="w", justify="left", wraplength=wrap)
         summary.pack(fill="x", padx=20, pady=(12, 2))
+        if note:
+            tk.Label(d, text=note, font=self.ui_font, fg="#555", anchor="w", justify="left",
+                     wraplength=wrap).pack(fill="x", padx=20, pady=(0, 2))
         tk.Label(d, text="You can Undo until you save.", font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=20)
         bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(12, 16))
         res = [None]
         def check(*_):
             try:
-                pages = parse_pages(v.get(), n)
+                pages = parse_pages(v.get(), n, allow_all, verb)
             except ValueError as e:
                 summary.config(text=str(e)[0].upper() + str(e)[1:], fg="#c62828"); ok_btn.config(state="disabled"); return None
-            left = n - len(pages)
-            summary.config(text=f"Will delete: {describe_pages(pages)}   ({len(pages)} page{'s' if len(pages) != 1 else ''}, "
-                                f"{left} page{'s' if left != 1 else ''} left)", fg=DIALOG_COLOR)
+            summary.config(text=summary_text(pages), fg=DIALOG_COLOR)
             ok_btn.config(state="normal"); return pages
         def ok(e=None):
             pages = check()
             if pages: res[0] = pages; d.destroy()
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        ok_btn = tk.Button(bf, text="Delete", width=10, font=self.ui_bold, command=ok); ok_btn.pack(side="right", padx=4)
+        ok_btn = tk.Button(bf, text=button, width=10, font=self.ui_bold, command=ok); ok_btn.pack(side="right", padx=4)
         v.trace_add("write", check); check()
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
-        if not res[0]: return
-        pages = res[0]
+        return res[0]
+
+    def delete_pages(self):
+        """Page > Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        n = len(self.doc)
+        if n == 1: return self.info("Delete pages", "This PDF has only one page: a PDF needs at least one page.")
+        def summary(pages):
+            left = n - len(pages)
+            return (f"Will delete: {describe_pages(pages)}   ({len(pages)} page{'s' if len(pages) != 1 else ''}, "
+                    f"{left} page{'s' if left != 1 else ''} left)")
+        pages = self.ask_pages("Delete pages", "Pages to delete:", "Delete", summary)
+        if not pages: return
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         self.doc.delete_pages([p - 1 for p in pages])
         reset_cache(); self.reset()
@@ -3680,23 +3694,28 @@ class App(tk.Tk):
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def convert_colour(self, mode):
-        """Home > Convert to Greyscale / Convert to B/W: this page or all pages."""
+        """Home > Convert to Greyscale / Convert to B/W: the pages are chosen like in Delete (current page,
+        several pages or ranges, or all of them)."""
         if not self.doc: return
         if self.erasing: self.erase_off()
         cur, n = self.current(), len(self.doc)
         title = "Convert to Greyscale" if mode == "gray" else "Convert to B/W"
+        what = "greyscale" if mode == "gray" else "black and white"
         if mode == "gray":
-            q = (f"Convert only this page (page {cur + 1}), or all {n} pages to greyscale?\n\n"
-                 "Text, drawings and pictures lose their colours and become shades of grey. "
-                 "The file usually gets smaller. You can Undo until you save.")
+            note = "Text, drawings and pictures lose their colours and become shades of grey."
         else:
-            q = (f"Convert only this page (page {cur + 1}), or all {n} pages to black and white?\n\n"
-                 "Text and lines become pure black on white, and pictures become black and white, like a crisp "
-                 "photocopy. The file usually gets much smaller. You can Undo until you save.")
-        which = "this" if n == 1 else self.message(title, q, "question",
-                                                   (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
-        if not which: return
-        pages = [cur] if which == "this" else list(range(n))
+            note = "Text and lines become pure black on white, pictures black and white, like a crisp photocopy."
+        if n == 1:
+            chosen = [1]
+        else:
+            def summary(pages):
+                every = len(pages) == n
+                return (f"Will convert: {'all ' + str(n) + ' pages' if every else describe_pages(pages)}"
+                        + ("" if every else f"   ({len(pages)} page{'s' if len(pages) != 1 else ''})"))
+            chosen = self.ask_pages(title, "Pages to convert:", "Convert", summary, allow_all=True,
+                                    verb="convert", note=note)
+            if not chosen: return
+        pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
         def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
@@ -3711,9 +3730,8 @@ class App(tk.Tk):
         self.config(cursor="")
         self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
         reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
-        what = "greyscale" if mode == "gray" else "black and white"
-        self.say((f"Page {cur + 1} converted to {what}" if which == "this" else
-                  f"All {n} pages converted to {what}") + ".   (Undo to revert)")
+        self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
+                 + f" converted to {what}.   (Undo to revert)")
         self._note_until = time.time() + 8
 
     def rotate(self, angle):

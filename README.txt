@@ -28,9 +28,10 @@ USING IT
   HOME
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
-  - Convert to Greyscale: text, drawings and pictures become shades of grey (this page or all).
+  - Convert to Greyscale: text, drawings and pictures become shades of grey. Choose the pages
+    like in Delete: one page (3), a range (3-7), several (1, 4, 7-9), or all of them.
   - Convert to B/W: text and lines become pure black on white, pictures black and white - scans
-    like a crisp photocopy, photos as fine dots (this page or all). Files get much smaller.
+    like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
 
   ERASE
   - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
