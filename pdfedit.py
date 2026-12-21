@@ -38,7 +38,10 @@ import tkinter.font as tkfont
 import json
 import pymupdf
 
-BG = "#1D1D1D"          # dark grey around the page
+BG = "#3A3637"          # warm dark grey around the page
+BAR_BG = "#FFFFFF"      # the top bar
+LINE = "#ECE8E9"        # thin lines between areas
+PANEL_BG = "#FAF8F8"    # the tool panel
 SCROLL_STEP = 20        # pixels per scroll step (mouse wheel notch = 3 steps, scrollbar arrow = 1)
 HISTORY = 5             # undo / redo steps kept
 M = 16                  # margin around the page (px)
@@ -3308,7 +3311,7 @@ def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=
     return doc, before, pdf_size(doc), describe_level(level)
 
 # ---------- lock indicator ----------
-LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D32"
+LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D4F"
 
 def lock_image(size, color, open_=False):
     """A small padlock (closed or open) as PNG data for tk.PhotoImage, drawn sharp at any screen scale."""
@@ -3752,6 +3755,7 @@ TOOL_ICONS = {
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
+    "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
     "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
 }
 
@@ -3907,6 +3911,7 @@ class App(tk.Tk):
             except Exception: pass
         # one font for the toolbar, File menu and status text: File > Text Size changes it everywhere at once
         base = tkfont.nametofont("TkDefaultFont").actual()
+        if "Segoe UI" in tkfont.families(self): base["family"] = "Segoe UI"     # the Windows look of the design
         self.default_text_size = 11
         size = load_settings().get("text_size", self.default_text_size)
         if not isinstance(size, int) or not TEXT_SIZE_MIN <= size <= TEXT_SIZE_MAX: size = self.default_text_size
@@ -3915,9 +3920,10 @@ class App(tk.Tk):
         self.ui_title = tkfont.Font(family=base["family"], size=size, weight="bold")   # dialog headings: same size, bold
         self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Courier", size=size)
         self.set_tk_fonts(size)
-        bar = self.bar = tk.Frame(self, height=30); bar.pack(fill="x")
+        bar = self.bar = tk.Frame(self, height=30, bg=BAR_BG); bar.pack(fill="x")
         self.bar_items = []                                # toolbar buttons, laid out (and wrapped) by layout_bar
-        fm = tk.Menubutton(bar, text="File", relief="flat", padx=8, pady=4, font=self.ui_font)
+        fm = tk.Menubutton(bar, text="File", relief="flat", padx=12, pady=4, font=self.ui_bold, bg=BAR_BG, fg="#1E1E1E",
+                           highlightthickness=0)
         menu = tk.Menu(fm, tearoff=0, font=self.ui_font)
         menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.open)
         menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
@@ -3952,16 +3958,17 @@ class App(tk.Tk):
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         self.bar_tips = {fm: TIPS.get("File", "")}
         for txt, cmd in (("Open", self.open), ("Save", self.save)):
-            b = tk.Button(bar, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font, highlightthickness=0)
+            b = tk.Button(bar, text=txt, command=cmd, relief="flat", bd=0, padx=12, font=self.ui_font, highlightthickness=0,
+                          bg=BAR_BG, fg="#555555")
             self.bar_items.append(b); self.bar_tips[b] = TIPS.get(txt + ("..." if txt == "Open" else ""), "")
-        sep = tk.Frame(bar, width=17); tk.Frame(sep, width=1, bg="#D9D5D6").place(relx=0.5, rely=0.22, relheight=0.56)
+        sep = tk.Frame(bar, width=17, bg=BAR_BG); tk.Frame(sep, width=1, bg=LINE).place(relx=0.5, rely=0.22, relheight=0.56)
         self.bar_items.append(sep)
-        bpx = max(16, round(self.ui_font.metrics("linespace") * 0.95))
+        bpx = max(18, round(self.ui_font.metrics("linespace") * 1.1))
         self.bar_icons = {k: tk.PhotoImage(data=tool_icon(k, bpx, "#444444", 1.8)) for k in ("undo", "redo")}
         for k, cmd, tip in (("undo", self.do_undo, "Undo"), ("redo", self.do_redo, "Redo")):
-            b = tk.Button(bar, image=self.bar_icons[k], command=cmd, relief="flat", padx=8, highlightthickness=0)
+            b = tk.Button(bar, image=self.bar_icons[k], command=cmd, relief="flat", bd=0, padx=9, highlightthickness=0, bg=BAR_BG)
             self.bar_items.append(b); self.bar_tips[b] = TIPS.get(tip, "")
-        tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
+        tk.Frame(self, height=1, bg=LINE).pack(fill="x")
         # the tools: a floating panel on the left (build_tools, once the page view exists)
         self.tool_buttons, self.erase_btns = [], {}
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
@@ -3973,24 +3980,26 @@ class App(tk.Tk):
             b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
             b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
             self.add_tip(b, self.bar_tips.get(b, ""))
-        self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
+        self.right = tk.Frame(bar, bg=BAR_BG)              # lock indicator + status text, kept at the right
         # right end, from the right: lock, zoom, page; messages to their left
-        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_font)
-        self.lock.pack(side="right", padx=(6, 8))
-        zp = tk.Frame(self.right, bg="#F1EEEE", highlightthickness=1, highlightbackground="#E4DFE0")
-        zp.pack(side="right", padx=6, pady=3)
-        for txt, cmd, tip in (("−", lambda: self.set_zoom(1 / 1.2), "−"), (None, None, "1:1"), ("+", lambda: self.set_zoom(1.2), "+")):
-            if txt is None:
-                w = self.zoom_lbl = tk.Label(zp, text="100%", width=5, bg="#F1EEEE", fg="#444", font=self.ui_font, cursor="hand2")
-                w.bind("<Button-1>", lambda e: self.set_zoom(None))
-            else:
-                w = tk.Button(zp, text=txt, command=cmd, relief="flat", bd=0, padx=8, bg="#F1EEEE", font=self.ui_font,
-                              highlightthickness=0, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
-                w.normal = ("#F1EEEE", w.cget("fg"))
-                w.bind("<Enter>", lambda e, b=w: self.hover_button(b), add="+"); w.bind("<Leave>", lambda e, b=w: self.unhover(b), add="+")
-            w.pack(side="left"); self.add_tip(w, TIPS.get(tip, ""))
-        self.page_lbl = tk.Label(self.right, fg="#555", font=self.ui_font); self.page_lbl.pack(side="right", padx=8)
-        self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
+        self.lock = tk.Label(self.right, compound="left", padx=6, cursor="hand2", font=self.ui_font, bg=BAR_BG)
+        self.lock.pack(side="right", padx=(6, 10))
+        self.zoom_cv = tk.Canvas(self.right, bg=BAR_BG, highlightthickness=0, cursor="hand2")
+        self.zoom_cv.pack(side="right", padx=8, pady=4)
+        self.zoom_cv.bind("<Configure>", lambda e: None)
+        self.draw_zoom("100%")
+        def zoom_click(e):
+            w = int(self.zoom_cv.cget("width")); part = e.x * 3 // max(1, w)
+            (self.set_zoom(1 / 1.2) if part == 0 else self.set_zoom(None) if part == 1 else self.set_zoom(1.2))
+        def zoom_hover(e):
+            w = int(self.zoom_cv.cget("width")); part = e.x * 3 // max(1, w)
+            for k in range(3): self.zoom_cv.itemconfigure(f"zh{k}", state="normal" if k == part else "hidden")
+            self.hide_tip(); tip = TIPS.get(("\u2212", "1:1", "+")[min(2, part)], "")
+            if tip: self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(tip))
+        self.zoom_cv.bind("<Button-1>", zoom_click); self.zoom_cv.bind("<Motion>", zoom_hover)
+        self.zoom_cv.bind("<Leave>", lambda e: (self.zoom_cv.itemconfigure("zh", state="hidden"), self.hide_tip()))
+        self.page_lbl = tk.Label(self.right, fg="#555", font=self.ui_font, bg=BAR_BG); self.page_lbl.pack(side="right", padx=8)
+        self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font, bg=BAR_BG); self.status.pack(side="right", padx=8)
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
         # lock indicator (left of the status text): shows whether the open file is protected, and the password
         self.lock.bind("<Button-1>", lambda e: self.doc and self.show_info())
@@ -4121,8 +4130,8 @@ class App(tk.Tk):
     def make_lock_images(self):
         """Padlock pictures sized to match the toolbar text."""
         px = max(12, round(self.ui_font.metrics("linespace") * 0.95))
-        for name, color, open_ in (("locked", LOCKED_COLOR, False), ("unlocked", UNLOCKED_COLOR, True)):
-            try: self.lock_imgs[name] = tk.PhotoImage(data=lock_image(px, color, open_))
+        for name, color, icon in (("locked", LOCKED_COLOR, "lock_closed"), ("unlocked", UNLOCKED_COLOR, "lock_open")):
+            try: self.lock_imgs[name] = tk.PhotoImage(data=tool_icon(icon, px, color, 1.8))
             except Exception: pass
 
     def set_text_size(self, n, remember=True):
@@ -4317,7 +4326,7 @@ class App(tk.Tk):
             else:
                 self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
         self.page_lbl.config(text=f"Page {self.current() + 1} / {len(self.doc)}")
-        self.zoom_lbl.config(text=f"{round(self.zoom / self.actual * 100)}%")
+        self.draw_zoom(f"{round(self.zoom / self.actual * 100)}%")
         if time.time() > self._note_until:               # don't hide a message that was just shown
             self.status.config(text="")
 
@@ -4916,6 +4925,24 @@ class App(tk.Tk):
 
     # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
 
+    def draw_zoom(self, text):
+        """The zoom control: a rounded pill  \u2212  100%  +  (each part lights up under the mouse)."""
+        cv, f = self.zoom_cv, self.ui_font
+        if getattr(self, "_zoom_text", None) == (text, f.actual()["size"]): return
+        self._zoom_text = (text, f.actual()["size"])
+        h = f.metrics("linespace") + 10; side = f.measure("0") * 3 + 8; mid = f.measure("100%") + 22
+        w = side * 2 + mid
+        cv.config(width=w, height=h); cv.delete("all")
+        def pill(x0, y0, x1, y1, r, **kw):
+            pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+            return cv.create_polygon(pts, smooth=True, **kw)
+        pill(0, 0, w - 1, h - 1, 8, fill="#F4F2F2", outline="")
+        for k, (x0, x1) in enumerate(((2, side), (side, side + mid), (side + mid, w - 3))):
+            pill(x0, 3, x1, h - 4, 6, fill="#FFFFFF", outline="", state="hidden", tags=(f"zh{k}", "zh"))
+        cv.create_text(side / 2, h / 2, text="\u2212", font=f, fill="#333")
+        cv.create_text(side + mid / 2, h / 2, text=text, font=f, fill="#444")
+        cv.create_text(w - side / 2, h / 2, text="+", font=f, fill="#333")
+
     def build_hint(self):
         """The maroon bar over the top of the page view while a tool waits for the mouse (it floats: the page
         doesn't move): the tool's icon and name, what to do, and Cancel."""
@@ -4933,11 +4960,17 @@ class App(tk.Tk):
             px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
             self.hint_icons[tool] = tk.PhotoImage(data=tool_icon(tool, px, DIALOG_COLOR))
         self.hint_icon.config(image=self.hint_icons[tool]); self.hint_name.config(text=tool); self.hint_text.config(text=text)
-        self.hint.place(in_=self.cv, x=TOOLS_EDGE, y=0, relwidth=1, width=-TOOLS_EDGE)
+        self.hint_on = True; self.place_hint()
+
+    def place_hint(self):
+        """The hint bar starts right of the tool panel when that is pinned open, else right of the edge strip."""
+        if not getattr(self, "hint_on", False): return
+        x = self.tools_width() if getattr(self, "tools_pinned", False) else TOOLS_EDGE
+        self.hint.place(in_=self.cv, x=x, y=0, relwidth=1, width=-x)
         self.hint.lift(); self.tools.lift()
 
     def hide_hint(self):
-        self.hint.place_forget()
+        self.hint_on = False; self.hint.place_forget()
 
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
@@ -4955,7 +4988,6 @@ class App(tk.Tk):
                 "Clean Background": self.clean_background, "Auto Contrast": self.auto_contrast,
                 "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
                 "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
-        PANEL_BG = "#FAF8F8"
         px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
         self.tool_icons = {}
         def icon(name, rgb):
@@ -4969,7 +5001,7 @@ class App(tk.Tk):
         edge.bind("<Button-1>", lambda e: self.show_tools())
         self.add_tip(edge, "Tools: move the mouse here")
         # the panel (placed over the page view, so the view never changes size or position)
-        self.tools = tk.Frame(self, bg=PANEL_BG, highlightthickness=1, highlightbackground="#E4DFE0")
+        self.tools = tk.Frame(self, bg=PANEL_BG, highlightthickness=1, highlightbackground=LINE)
         p = self.tools_inner = tk.Frame(self.tools, bg=PANEL_BG)          # (moves up and down with the wheel when
         p.place(x=0, y=0, relwidth=1); self.tools_scroll = 0              #  the window is too low for all tools)
         head = tk.Frame(p, bg=PANEL_BG); head.pack(fill="x", padx=8, pady=(8, 4))
@@ -4982,12 +5014,13 @@ class App(tk.Tk):
         self.tool_sections = {}
         for name, tools in TOOL_SECTIONS:
             sec = tk.Frame(p, bg=PANEL_BG); sec.pack(fill="x", padx=8, pady=(6, 0))
-            hdr = tk.Label(sec, text=name.upper() + "   \u25be", bg=PANEL_BG, fg="#6E6A6B", anchor="w", cursor="hand2",
-                           font=(self.ui_font.actual()["family"], max(7, self.ui_font.actual()["size"] - 2), "bold"))
-            hdr.pack(fill="x", padx=(8, 0), pady=(0, 2))
+            hf = tk.Frame(sec, bg=PANEL_BG, cursor="hand2"); hf.pack(fill="x", padx=(10, 8), pady=(0, 2))
+            small = (self.ui_font.actual()["family"], max(7, self.ui_font.actual()["size"] - 2), "bold")
+            tk.Label(hf, text=" ".join(name.upper()), bg=PANEL_BG, fg="#6E6A6B", font=small).pack(side="left")
+            hdr = tk.Label(hf, text="\u25be", bg=PANEL_BG, fg="#6E6A6B", font=small); hdr.pack(side="right")
+            for w in (hf, *hf.winfo_children()): w.bind("<Button-1>", lambda e, n=name: self.toggle_section(n))
             rows = tk.Frame(sec, bg=PANEL_BG); rows.pack(fill="x")
-            hdr.bind("<Button-1>", lambda e, n=name: self.toggle_section(n))
-            self.add_tip(hdr, TIPS.get("tab " + name, ""))
+            self.add_tip(hf, TIPS.get("tab " + name, ""))
             self.tool_sections[name] = (hdr, rows, True)
             for t in tools:
                 b = tk.Button(rows, text="  " + t, anchor="w", compound="left", relief="flat", bd=0, padx=10, pady=4,
@@ -5079,7 +5112,7 @@ class App(tk.Tk):
         self.tools_pinned = not self.tools_pinned
         try: save_setting("tools_pinned", self.tools_pinned)
         except Exception: pass
-        self.paint_pin()
+        self.paint_pin(); self.place_hint()
         if self.tools_pinned: self.show_tools()
         else: self.watch_tools()
 
@@ -5093,14 +5126,14 @@ class App(tk.Tk):
         hdr, rows, open_ = self.tool_sections[name]
         if open_: rows.pack_forget()
         else: rows.pack(fill="x")
-        hdr.config(text=name.upper() + ("   \u25b8" if open_ else "   \u25be"))
+        hdr.config(text="\u25b8" if open_ else "\u25be")
         self.tool_sections[name] = (hdr, rows, not open_)
 
     def set_active(self, b, on):
         """A tool button that stays 'on' while its mode is active (Erase, Add Text...): solid maroon."""
         if not b: return
-        if on: b.config(bg=DIALOG_COLOR, fg="white", **({"image": b.icons[2]} if hasattr(b, "icons") else {}))
-        else: b.config(bg=b.normal[0], fg=b.normal[1], **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
+        if on: b.config(bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_bold, **({"image": b.icons[1]} if hasattr(b, "icons") else {}))
+        else: b.config(bg=b.normal[0], fg=b.normal[1], font=self.ui_font, **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
 
     def add_tip(self, widget, text):
         """Show text under the mouse once it has rested on widget for TIP_DELAY without moving."""
