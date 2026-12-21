@@ -2410,45 +2410,15 @@ def page_tables(page):
             pass
     return tables
 
-def delete_table(doc, pno, table, keep_text=True):
-    """Remove a table's lines, borders and cell shading. keep_text: its text (and pictures) stay where
-    they are; otherwise they go too. Anything that only partly overlaps (a page background) stays."""
+def delete_table(doc, pno, table):
+    """Remove a table's frame: its lines, borders and cell shading. All its text (and any pictures in it)
+    stays exactly where it is. Anything that only partly overlaps (a page background) stays too."""
     page = doc[pno]
     r = pymupdf.Rect(table["bbox"]) + (-2, -2, 2, 2)        # take in the outer border lines
-    if not keep_text:
-        for pic in reversed(page_pictures(page)):           # pictures inside the table
-            if r.contains(pic["bbox"]): delete_picture(doc, pno, pic)
     page.add_redact_annot(r, fill=False, cross_out=False)  # (redaction takes page coordinates as stored)
     page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
                           graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-                          text=getattr(pymupdf, "PDF_REDACT_TEXT_NONE" if keep_text else "PDF_REDACT_TEXT_REMOVE", 0))
-
-def delete_items(doc, pno, items):
-    """Delete several things at once (a selection): text runs, pictures and tables (tables with their
-    text). Text that only touches a deleted area but wasn't chosen is put back as it was."""
-    page = doc[pno]
-    pics = sorted((it for it in items if "xref" in it), key=lambda q: (q["xref"], -q["nth"]))
-    for q in pics: delete_picture(doc, pno, q)          # (later drawings first: the earlier ones keep their number)
-    for t in (it for it in items if "table" in it): delete_table(doc, pno, t, keep_text=False)
-    texts = [it for it in items if "chars" in it]
-    if not texts: return
-    areas = []
-    for sp in texts:
-        r = pymupdf.Rect(sp["bbox"]); h = r.height * 0.2
-        areas.append(pymupdf.Rect(r.x0, r.y0 + h, r.x1, r.y1 - h))
-    others = []                                         # text that wasn't chosen but may be touched
-    for o in spans(page):
-        if any(same_run(o, sp) for sp in texts): continue
-        if any(pymupdf.Rect(o["bbox"]).intersects(a) for a in areas):
-            of = pick_font(doc, page, o, o["text"])[0]; others.append((o, of, text_style(o, of)))
-    for a in areas: page.add_redact_annot(a, fill=False, cross_out=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
-    if others:
-        left = page_letters(page)
-        for o, of, (osize, ohs, _, orgb) in others:
-            lost = [(c["origin"][0], c["origin"][1], c["c"]) for c in o["chars"] if c["c"].strip()
-                    and not any(abs(x - c["origin"][0]) < 0.3 and abs(y - c["origin"][1]) < 0.3 for x, y in left.get(c["c"], []))]
-            put_chars(doc, page, of, lost, osize, ohs, orgb)
+                          text=getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
 
 def page_pictures(page):
     """Pictures drawn directly by the page, in drawing order: [{bbox, xref, nth}] (nth = which drawing of
@@ -3056,7 +3026,6 @@ class App(tk.Tk):
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
         self.moving = None                                 # moving a text run (press on its box border)
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
-        self.sel, self.selecting = None, None              # several things chosen by dragging a rectangle
         self.erase_kind = "Erase"
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
@@ -3125,12 +3094,9 @@ class App(tk.Tk):
         # Ctrl + wheel over the page: zoom only (without this the wheel's scroll ran too and the page jumped)
         self.cv.bind("<Control-MouseWheel>", lambda e: (self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
-        self.cv.bind("<Button-2>", lambda e: self.cv.scan_mark(e.x, e.y))          # middle button: move the view
-        self.cv.bind("<B2-Motion>", lambda e: self.cv.scan_dragto(e.x, e.y, gain=1))
-        self.bind("<Delete>", self.delete_key)
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()) or (getattr(self, "sel", None) and self.clear_selection("Selection cancelled")),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -3394,7 +3360,6 @@ class App(tk.Tk):
         if not self.doc: return
         W, y, self.tops, self.lefts, maxw = self.cv.winfo_width(), M, [], [], 0
         self.cv.delete("page"); self.cv.delete("hl")
-        if getattr(self, "sel", None): self.clear_selection()   # (positions change: the selection is let go)
         for i, p in enumerate(self.doc):
             w, h = p.rect.width * self.zoom, p.rect.height * self.zoom
             x = max(M, (W - w) // 2)                     # centred
@@ -3588,19 +3553,19 @@ class App(tk.Tk):
         x0, y0, x1, y1 = h[2]; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
         return x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2
 
-    def draw_trash(self, box, hot=False, tag="hl", part="trash"):
+    def draw_trash(self, box, hot=False):
         """A small trash bin on the frame's top-right corner (red while the mouse is on it)."""
         t = self.TRASH; x1, y0 = box[2], box[1]
         r = (x1 - t / 2, y0 - t / 2, x1 + t / 2, y0 + t / 2)
         bg, fg = ("#c62828", "white") if hot else ("white", DIALOG_COLOR)
-        self.cv.create_rectangle(*r, fill=bg, outline=DIALOG_COLOR if not hot else bg, width=1, tags=(tag, part))
+        self.cv.create_rectangle(*r, fill=bg, outline=DIALOG_COLOR if not hot else bg, width=1, tags=("hl", "trash"))
         cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2; u = t / 20
-        self.cv.create_line(cx - 6 * u, cy - 4 * u, cx + 6 * u, cy - 4 * u, fill=fg, width=max(1, round(1.5 * u)), tags=(tag, part))
-        self.cv.create_rectangle(cx - 2 * u, cy - 6.5 * u, cx + 2 * u, cy - 4 * u, outline=fg, width=1, tags=(tag, part))
+        self.cv.create_line(cx - 6 * u, cy - 4 * u, cx + 6 * u, cy - 4 * u, fill=fg, width=max(1, round(1.5 * u)), tags=("hl", "trash"))
+        self.cv.create_rectangle(cx - 2 * u, cy - 6.5 * u, cx + 2 * u, cy - 4 * u, outline=fg, width=1, tags=("hl", "trash"))
         self.cv.create_polygon(cx - 4.5 * u, cy - 2.5 * u, cx + 4.5 * u, cy - 2.5 * u, cx + 3.5 * u, cy + 6.5 * u,
-                               cx - 3.5 * u, cy + 6.5 * u, fill="", outline=fg, width=max(1, round(1.3 * u)), tags=(tag, part))
+                               cx - 3.5 * u, cy + 6.5 * u, fill="", outline=fg, width=max(1, round(1.3 * u)), tags=("hl", "trash"))
         for k in (-1.5, 0, 1.5):
-            self.cv.create_line(cx + k * u, cy - 0.5 * u, cx + k * u, cy + 4.5 * u, fill=fg, tags=(tag, part))
+            self.cv.create_line(cx + k * u, cy - 0.5 * u, cx + k * u, cy + 4.5 * u, fill=fg, tags=("hl", "trash"))
         return r
 
     def table_at(self, e):
@@ -3617,11 +3582,6 @@ class App(tk.Tk):
     def hover(self, e):
         if self.erasing: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
-        if self.on_sel_trash(e):                           # on the selection's bin: light it up
-            self.cv.delete("selbin"); self.draw_trash(self.sel["box"], hot=True, tag="sel", part="selbin")
-            return self.cv.config(cursor="hand2")
-        if self.sel and self.cv.find_withtag("selbin"):
-            self.cv.delete("selbin"); self.draw_trash(self.sel["box"], tag="sel", part="selbin")
         if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
             i, s, r = self.hl_item
             self.cv.delete("trash"); self.draw_trash(self.span_box(i, s), hot=True)
@@ -3643,96 +3603,26 @@ class App(tk.Tk):
         self.cv.config(cursor="fleur" if bs else "" if table else "xterm" if s else "")
 
     def press(self, e):
-        """Mouse down: on a trash bin, delete; on a text box's border, start moving it; on text, edit it;
-        on an empty part of a page, start selecting (drag a rectangle); outside the pages, move the view."""
+        """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
+        start moving the view (drag to pan)."""
         if self.erasing: return self.erase_press(e)
-        if self.doc and self.on_sel_trash(e): return self.delete_selection()
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
-        if self.sel: self.clear_selection()
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
         if self.doc and self.span_at(e)[1]: return self.click(e)
-        if self.doc and self.tops:
-            cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
-            p = self.doc[i].rect
-            if self.lefts[i] <= cx <= self.lefts[i] + p.width * self.zoom and self.tops[i] <= cy <= self.tops[i] + p.height * self.zoom:
-                self.selecting = dict(page=i, start=(cx, cy))
-                self.cv.delete("hl"); self.hl_item = None
-                self.cv.create_rectangle(cx, cy, cx, cy, outline="#2a7de1", dash=(4, 3), tags="selrect")
-                return
         self.panning = True; self.cv.scan_mark(e.x, e.y); self.cv.config(cursor="fleur")
 
     def drag(self, e):
         if self.erase_start: return self.erase_drag(e)
-        if self.selecting:
-            i = self.selecting["page"]; x, y = self._clamp(i, e); x0, y0 = self.selecting["start"]
-            return self.cv.coords("selrect", x0, y0, x, y)
         if getattr(self, "moving", None): return self.move_drag(e)
         if self.panning: self.cv.scan_dragto(e.x, e.y, gain=1)     # the page follows the mouse
 
     def release(self, e):
         if self.erase_start: return self.erase_release(e)
-        if self.selecting: return self.select_release(e)
         if getattr(self, "moving", None): return self.move_release(e)
         if self.panning:
             self.panning = False; self.cv.config(cursor=""); self.hover(e)
-
-    # --- Select several things: drag a rectangle over an empty part of the page ---
-
-    def select_release(self, e):
-        i = self.selecting["page"]; x0, y0 = self.selecting["start"]; x1, y1 = self._clamp(i, e)
-        self.selecting = None; self.cv.delete("selrect")
-        if abs(x1 - x0) < 5 or abs(y1 - y0) < 5: return self.hover(e)      # a click, not a drag
-        box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        def inside(b): return box[0] <= b[0] and box[1] <= b[1] and b[2] <= box[2] and b[3] <= box[3]
-        if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
-        if i not in self.pics:
-            area = abs(self.doc[i].rect)
-            self.pics[i] = [q for q in page_pictures(self.doc[i]) if abs(q["bbox"] & self.doc[i].rect) < 0.85 * area]
-        if i not in self.tables: self.tables[i] = page_tables(self.doc[i])
-        items = [x for x in self.spans[i] + self.pics[i] + self.tables[i] if inside(self.span_box(i, x))]
-        if not items: return self.say("Nothing completely inside that rectangle")
-        for x in items:
-            self.cv.create_rectangle(*self.span_box(i, x), outline="#2a7de1", width=1, tags="sel")
-        self.cv.create_rectangle(*box, outline="#2a7de1", width=2, dash=(6, 3), tags="sel")
-        self.sel = dict(page=i, items=items, box=box, bin=self.draw_trash(box, tag="sel", part="selbin"))
-        n_t = sum(1 for x in items if "chars" in x); n_p = sum(1 for x in items if "xref" in x)
-        n_b = sum(1 for x in items if "table" in x)
-        parts = [f"{n} {w}{'s' if n != 1 else ''}" for n, w in ((n_t, "text"), (n_p, "picture"), (n_b, "table")) if n]
-        self.say(f"Selected {', '.join(parts)}. Click the bin (or press Delete) to delete them   (Esc to cancel)")
-        self._note_until = time.time() + 3600
-
-    def on_sel_trash(self, e):
-        if not self.sel or not self.cv.find_withtag("selbin"): return False
-        x0, y0, x1, y1 = self.sel["bin"]; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
-        return x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2
-
-    def clear_selection(self, note=None):
-        self.sel = None; self.cv.delete("sel"); self.cv.delete("selbin"); self._note_until = 0
-        if note: self.say(note)
-
-    def delete_selection(self):
-        sel = self.sel; i = sel["page"]
-        self.clear_selection(); self.cv.delete("hl"); self.hl_item = None
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
-        self.config(cursor="watch"); self.update_idletasks()
-        try:
-            delete_items(self.doc, i, sel["items"])
-        except Exception as ex:
-            if self.undo: self.undo.pop()
-            self.config(cursor="")
-            return self.error("Delete", f"Could not delete the selection:\n{ex}")
-        self.config(cursor=""); reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
-        self.cv.delete(f"img{i}"); self.show()
-        self.say(f"Deleted {len(sel['items'])} selected item{'s' if len(sel['items']) != 1 else ''}.   (Undo to bring them back)")
-
-    def delete_key(self, e=None):
-        """Delete key: the selection, or the framed text / picture / table under the mouse."""
-        if not self.doc or self.erasing or self.moving: return
-        if self.sel: return self.delete_selection()
-        if self.hl_item and self.cv.find_withtag("trash"): return self.delete_item(*self.hl_item[:2])
 
     def delete_item(self, i, s):
         """The trash bin on a blue frame: delete that text run, picture or table (Undo brings it back)."""
@@ -3749,7 +3639,7 @@ class App(tk.Tk):
             self.config(cursor=""); reset_cache()
             self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
             self.cv.delete(f"img{i}"); self.show()
-            return self.say("Deleted the table: its lines and shading are gone, the text stays.   (Undo to bring it back)")
+            return self.say("Deleted the table frame: its lines and shading are gone, the text stays.   (Undo to bring it back)")
         picture = "xref" in s
         self.cv.delete("hl"); self.hl_item = None
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []

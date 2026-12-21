@@ -24,9 +24,10 @@ USING IT
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pictures keep
     their full quality. Esc cancels; Undo moves it back. (Scans and page backgrounds can't be grabbed.)
-  - Delete text, pictures or tables: the blue box has a small trash bin on its top-right corner;
-    click it to delete that text or picture. Point at a table (on its lines or an empty part of a
-    cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
+  - Delete text, pictures or table frames: the blue box has a small trash bin on its top-right
+    corner; click it to delete that text or picture. Point at a table (on its lines or an empty part
+    of a cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
+    (To remove a whole area with its text, use Erase.) Undo brings it back.
   - Select several things: press on an empty part of the page and drag a rectangle. Everything
     completely inside it is selected (texts, pictures, tables); the bin on the selection, or the
     Delete key, deletes them all (tables with their text). Esc cancels. Undo brings everything back.
