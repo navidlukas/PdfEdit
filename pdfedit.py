@@ -2551,7 +2551,16 @@ def _clean_scan(im, dpi=300):
     # neighbours close by, a speck doesn't (and a stamp or logo is never alone like that)
     dark = lum.point(lambda v: 255 if v < cut else 0)
     r = max(2, round(12 * dpi / 300))
-    lone = dark.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
+    # table and form lines don't count as 'marks around': a dot next to a line is still a lone speck
+    L = max(8, round(59 * dpi / 300))                       # (a line: marked along 1 cm in a row - longer than
+                                                             #  any letter, so letters always keep their strokes)
+    def along(box):                                         # marked along at least 90% of 1 cm in this direction
+        core = dark.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > 230 else 0)
+        return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)   # (and its ends)
+    lines = ImageChops.lighter(along((L, 0)), along((0, L))).filter(ImageFilter.MaxFilter(5))
+    others = ImageChops.subtract(dark, lines)
+    lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
+    lone = ImageChops.subtract(lone, lines)                 # (the lines themselves stay)
     specks = ImageChops.darker(dark, lone).filter(ImageFilter.MaxFilter(3))
     out.paste(white, mask=near); out.paste(white, mask=specks)
     return out
