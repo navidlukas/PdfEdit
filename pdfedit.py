@@ -3428,7 +3428,7 @@ def _file_version_of(data):
 
 def install_update_when_closed():
     """Called as PdfEdit closes: put the downloaded pdfedit.py in place (the old one is kept in update\\ as
-    pdfedit-previous.py). The next start runs the new version."""
+    pdfedit-previous.py). The next start runs the new version. Nothing is shown."""
     v = _update_ready()
     if not v: return
     try:
@@ -3437,12 +3437,11 @@ def install_update_when_closed():
         import shutil
         shutil.copy2(target, prev)
         os.replace(UPDATE_FILE, target)
-        with open(os.path.join(UPDATE_DIR, "installed.txt"), "w", encoding="ascii") as f: f.write(v)
     except Exception:
         pass
 
 def update_installed_note():
-    """'PdfEdit was updated to 1.0.1' once, on the first start after an update was put in place."""
+    """Removes the note that older versions left after installing an update (updates are silent now)."""
     p = os.path.join(UPDATE_DIR, "installed.txt")
     try:
         with open(p, encoding="ascii") as f: v = f.read().strip()
@@ -6122,8 +6121,7 @@ if __name__ == "__main__":
     except Exception: pass
     threading.Thread(target=font_index, daemon=True).start()   # index fonts while the user opens a file
     threading.Thread(target=check_for_update, daemon=True).start()   # once a day: a newer version on GitHub?
-    note = update_installed_note()
-    if note: app.after(400, lambda: (app.say(note), setattr(app, "_note_until", time.time() + 10)))
+    update_installed_note()                                # (updates are silent: only tidies up)
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode in HANDOFF_PORTS:                              # right-click Convert to PDF / Combine PDF files
         queue = HandoffQueue(HANDOFF, [p for p in sys.argv[2:] if os.path.isfile(p)])

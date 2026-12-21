@@ -122,10 +122,9 @@ PORTABLE
 UPDATES
   Once a day, the first time PdfEdit starts, it checks GitHub for a newer version.
   If there is one, it quietly downloads only the new pdfedit.py (checked against its
-  checksum) and puts it in place after you close PdfEdit. Nothing else changes:
-  passwords.txt, settings.json, your fonts and the runtime are kept. The next start
-  shows "PdfEdit was updated to version ...". The version before is kept as
-  update\pdfedit-previous.py.
+  checksum) and puts it in place after you close PdfEdit. Nothing is shown and
+  nothing else changes: passwords.txt, settings.json, your fonts and the runtime are
+  kept. The version before is kept as update\pdfedit-previous.py.
 
 REQUIREMENTS
   Windows 10 or 11 (64-bit).
