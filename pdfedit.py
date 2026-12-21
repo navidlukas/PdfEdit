@@ -2375,6 +2375,16 @@ def move_picture(doc, pno, pic, dx, dy):
     if abs(det) < 1e-9: return False
     ux = (vp[0] * d - vp[1] * c) / det                                # vp = (ux, uy) x [[a b] [c d]]
     uy = (vp[1] * a - vp[0] * b) / det
+    shift = b"q 1 0 0 1 %.4f %.4f cm " % (ux, uy)
+    return _edit_picture_drawing(doc, page, pic, lambda data, start, end: data[:start] + shift + data[start:end] + b" Q" + data[end:])
+
+def delete_picture(doc, pno, pic):
+    """Delete one drawing of a picture from the page (the same picture elsewhere stays). False if not found."""
+    return _edit_picture_drawing(doc, doc[pno], pic, lambda data, start, end: data[:start] + b" " + data[end:])
+
+def _edit_picture_drawing(doc, page, pic, change):
+    """Find where the page draws picture pic (its nth drawing) and replace that piece of the drawing
+    instructions with change(data, start, end). Pages that share the instructions keep the old ones."""
     names = {im[7] for im in page.get_images(full=True) if im[0] == pic["xref"] and im[9] == 0}
     if not names: return False
     seen = 0
@@ -2387,8 +2397,7 @@ def move_picture(doc, pno, pic, dx, dy):
         for op, args, start, end in _content_ops(data):
             if op == b"Do" and args and args[0][1][1:].decode("latin-1") in names:
                 if seen == pic["nth"]:
-                    shift = b"q 1 0 0 1 %.4f %.4f cm " % (ux, uy)
-                    new = data[:start] + shift + data[start:end] + b" Q" + data[end:]
+                    new = change(data, start, end)
                     if use.get(cx, 0) > 1:                  # also drawn on other pages: a copy for this page
                         nx = doc.get_new_xref(); doc.update_object(nx, "<<>>"); doc.update_stream(nx, new)
                         new_contents[ci] = nx
@@ -2947,6 +2956,7 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
         self.moving = None                                 # moving a text run (press on its box border)
+        self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
         self.erase_kind = "Erase"
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
@@ -3465,20 +3475,54 @@ class App(tk.Tk):
             if inside_outer and not inside_inner: return i, s
         return None, None
 
+    TRASH = 20                                            # size of the trash-bin button on a blue frame (pixels)
+
+    def on_trash(self, e):
+        """True if the mouse is on the trash-bin button of the frame that is showing."""
+        h = getattr(self, "hl_item", None)
+        if not h or not self.cv.find_withtag("trash"): return False      # (the frame was cleared: zoom, new page)
+        x0, y0, x1, y1 = h[2]; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        return x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2
+
+    def draw_trash(self, box, hot=False):
+        """A small trash bin on the frame's top-right corner (red while the mouse is on it)."""
+        t = self.TRASH; x1, y0 = box[2], box[1]
+        r = (x1 - t / 2, y0 - t / 2, x1 + t / 2, y0 + t / 2)
+        bg, fg = ("#c62828", "white") if hot else ("white", DIALOG_COLOR)
+        self.cv.create_rectangle(*r, fill=bg, outline=DIALOG_COLOR if not hot else bg, width=1, tags=("hl", "trash"))
+        cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2; u = t / 20
+        self.cv.create_line(cx - 6 * u, cy - 4 * u, cx + 6 * u, cy - 4 * u, fill=fg, width=max(1, round(1.5 * u)), tags=("hl", "trash"))
+        self.cv.create_rectangle(cx - 2 * u, cy - 6.5 * u, cx + 2 * u, cy - 4 * u, outline=fg, width=1, tags=("hl", "trash"))
+        self.cv.create_polygon(cx - 4.5 * u, cy - 2.5 * u, cx + 4.5 * u, cy - 2.5 * u, cx + 3.5 * u, cy + 6.5 * u,
+                               cx - 3.5 * u, cy + 6.5 * u, fill="", outline=fg, width=max(1, round(1.3 * u)), tags=("hl", "trash"))
+        for k in (-1.5, 0, 1.5):
+            self.cv.create_line(cx + k * u, cy - 0.5 * u, cx + k * u, cy + 4.5 * u, fill=fg, tags=("hl", "trash"))
+        return r
+
     def hover(self, e):
         if self.erasing: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
+        if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
+            i, s, r = self.hl_item
+            self.cv.delete("trash"); self.draw_trash(self.span_box(i, s), hot=True)
+            return self.cv.config(cursor="hand2")
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
-        self.cv.delete("hl")
+        if not s and getattr(self, "hl_item", None):       # just outside the frame, near its bin: keep the frame
+            hi, hs, hr = self.hl_item; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+            if hr[0] - 8 <= cx <= hr[2] + 8 and hr[1] - 8 <= cy <= hr[3] + 8: i, s = hi, hs
+        self.cv.delete("hl"); self.hl_item = None
         if s:
-            self.cv.create_rectangle(*self.span_box(i, s), outline="#2a7de1", width=2 if bs else 1, tags="hl")
+            box = self.span_box(i, s)
+            self.cv.create_rectangle(*box, outline="#2a7de1", width=2 if bs else 1, tags="hl")
+            self.hl_item = (i, s, self.draw_trash(box))
         self.cv.config(cursor="fleur" if bs else "xterm" if s else "")
 
     def press(self, e):
         """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
         start moving the view (drag to pan)."""
         if self.erasing: return self.erase_press(e)
+        if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
@@ -3495,6 +3539,29 @@ class App(tk.Tk):
         if getattr(self, "moving", None): return self.move_release(e)
         if self.panning:
             self.panning = False; self.cv.config(cursor=""); self.hover(e)
+
+    def delete_item(self, i, s):
+        """The trash bin on a blue frame: delete that text run or picture (Undo brings it back)."""
+        picture = "xref" in s
+        self.cv.delete("hl"); self.hl_item = None
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            if picture:
+                if not delete_picture(self.doc, i, s):
+                    raise ValueError("this picture is part of a drawing and can't be deleted on its own")
+            else:
+                edit_span(self.doc, i, s, "")
+        except Exception as ex:
+            if self.undo: self.undo.pop()
+            self.config(cursor="")
+            return self.error("Delete", f"Could not delete the {'picture' if picture else 'text'}:\n{ex}")
+        self.config(cursor="")
+        reset_cache()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        if picture: return self.say("Deleted the picture.   (Undo to bring it back)")
+        t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "\u2026"
+        self.say(f"Deleted \u201c{t}\u201d.   (Undo to bring it back)")
 
     # --- Move text: press on the blue box's border, drag, release ---
 
