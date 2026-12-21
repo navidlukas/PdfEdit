@@ -2555,10 +2555,15 @@ def _clean_scan(im, dpi=300):
     # table and form lines don't count as 'marks around': a dot next to a line is still a lone speck
     L = max(8, round(59 * dpi / 300))                       # (a line: marked along 1 cm in a row - longer than
                                                              #  any letter, so letters always keep their strokes)
-    def along(box):                                         # marked along at least 90% of 1 cm in this direction
-        core = dark.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > 230 else 0)
-        return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)   # (and its ends)
-    lines = ImageChops.lighter(along((L, 0)), along((0, L))).filter(ImageFilter.MaxFilter(5))
+    t = max(2, round(6 * dpi / 300))                        # (a line is thin: about 1 mm across at most)
+    def along(mask, box, fill):
+        """Thin lines in mask running this way: marked along at least fill of 1 cm, and thin across (a solid
+        area, like the grey inside a logo, is not a line), with their ends."""
+        across = (0, t) if box[0] else (t, 0)
+        core = ImageChops.darker(mask.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > fill else 0),
+                                 mask.filter(ImageFilter.BoxBlur(across)).point(lambda v: 255 if v < 160 else 0))
+        return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)
+    lines = ImageChops.lighter(along(dark, (L, 0), 230), along(dark, (0, L), 230)).filter(ImageFilter.MaxFilter(5))
     others = ImageChops.subtract(dark, lines)
     lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
     lone = ImageChops.subtract(lone, lines)                 # (the lines themselves stay)
@@ -2567,10 +2572,7 @@ def _clean_scan(im, dpi=300):
     # scanner glass marks. Printed lines are dark (and their soft edges touch them), so they stay.
     ink = lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(5))
     faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if 150 <= v < cut else 0), grey), ink)
-    def faint_along(box):
-        core = faint.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > 150 else 0)
-        return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)
-    streaks = ImageChops.darker(ImageChops.lighter(faint_along((L, 0)), faint_along((0, L))), faint)
+    streaks = ImageChops.darker(ImageChops.lighter(along(faint, (L, 0), 150), along(faint, (0, L), 150)), faint)
     # and short faint marks on their own (pieces of such streaks, smudges): faint, grey, with little around
     sparse = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
     streaks = ImageChops.lighter(streaks, ImageChops.darker(faint, sparse))
