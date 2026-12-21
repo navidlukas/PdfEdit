@@ -24,8 +24,9 @@ USING IT
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pictures keep
     their full quality. Esc cancels; Undo moves it back. (Scans and page backgrounds can't be grabbed.)
-  - Delete text or pictures: the blue box has a small trash bin on its top-right corner; click it
-    to delete that text or picture. Undo brings it back.
+  - Delete text, pictures or tables: the blue box has a small trash bin on its top-right corner;
+    click it to delete that text or picture. Point at a table (on its lines or an empty part of a
+    cell) to frame the whole table: its bin deletes the table with everything in it. Undo brings it back.
   - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
     if the font inside the PDF is missing letters you typed, it uses the same font from
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).

@@ -1115,11 +1115,12 @@ def erase_area(doc, pno, rect):
         if inside(w.rect): page.delete_widget(w); removed["form field"] += 1
     for l in page.get_links():
         if inside(l["from"]): page.delete_link(l); removed["link"] += 1
-    letters = sum(1 for b in page.get_text("rawdict", clip=r)["blocks"] for l in b.get("lines", [])
-                  for sp in l["spans"] for c in sp["chars"] if c["c"].strip() and r.intersects(c["bbox"]))
-    images = sum(1 for im in page.get_images(full=True) for ir in page.get_image_rects(im[0]) if r.intersects(ir))
+    rs = (r * page.derotation_matrix).normalize()          # the same area in stored coordinates (rotated pages)
+    letters = sum(1 for b in page.get_text("rawdict", clip=rs)["blocks"] for l in b.get("lines", [])
+                  for sp in l["spans"] for c in sp["chars"] if c["c"].strip() and rs.intersects(c["bbox"]))
+    images = sum(1 for im in page.get_images(full=True) for ir in page.get_image_rects(im[0]) if rs.intersects(ir))
     fill = surrounding_color(page, r)
-    page.add_redact_annot(r, fill=fill, cross_out=False)  # PyMuPDF maps displayed (rotated) coordinates itself
+    page.add_redact_annot((r * page.derotation_matrix).normalize(), fill=fill, cross_out=False)   # (stored coordinates)
     kw = dict(images=getattr(pymupdf, "PDF_REDACT_IMAGE_PIXELS", 2),
               graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
               text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
@@ -1416,7 +1417,7 @@ def erase_content(doc, pno, rect):
             if not used_elsewhere and len(page.get_image_rects(xref)) == 1:
                 page.delete_image(xref); pictures += 1
         if letters or lines or hidden:
-            page.add_redact_annot(rd, fill=False, cross_out=False)
+            page.add_redact_annot(r, fill=False, cross_out=False)   # (redaction takes stored coordinates)
             page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
                                   graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
                                   text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
@@ -1434,7 +1435,7 @@ def erase_content(doc, pno, rect):
         except Exception:
             pass
     if hidden:                                              # the scan's hidden OCR text for those words too
-        page.add_redact_annot(rd, fill=False, cross_out=False)
+        page.add_redact_annot(r, fill=False, cross_out=False)
         page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0), graphics=0,
                               text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
     parts = [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
@@ -2350,6 +2351,76 @@ def remove_watermarks(doc, pages, progress=lambda text: None):
         if n: hit += 1; total += n
         if k % 5 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
     return hit, total
+
+TABLE_EDGE = 6          # pt: rows of one table start and end within this of each other
+TABLE_GAP = 90          # pt: at most this between two row lines of one table
+
+def page_tables(page):
+    """Tables on the page: [{"bbox": Rect, "table": True, rows, cols}] (page coordinates as stored).
+    A table is found from its row lines and shaded rows: at least 3 horizontal edges with the same left
+    and right ends, stacked with small gaps, with text between them. (A page frame, with 2 edges far
+    apart, isn't one.) PyMuPDF's own table finder is used when that finds nothing."""
+    H, V = [], []                                       # horizontal (y, x0, x1) / vertical (x, y0, y1) edges
+    for dr in page.get_drawings():
+        for it in dr.get("items", []):
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                if abs(a.y - b.y) < 1.5 and abs(a.x - b.x) >= 40: H.append(((a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
+                elif abs(a.x - b.x) < 1.5 and abs(a.y - b.y) >= 8: V.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
+            elif it[0] == "re":
+                r = pymupdf.Rect(it[1]).normalize()
+                if r.width >= 40:
+                    if r.height <= 3: H.append(((r.y0 + r.y1) / 2, r.x0, r.x1))       # a thin bar: one line
+                    else: H += [(r.y0, r.x0, r.x1), (r.y1, r.x0, r.x1)]                 # a row or box: two edges
+                if r.height >= 8 and r.width <= 3: V.append(((r.x0 + r.x1) / 2, r.y0, r.y1))
+    groups = {}
+    for y, x0, x1 in H:                                 # same left and right ends (allowing small differences)
+        key = next((k for k in groups if abs(k[0] - x0) <= TABLE_EDGE and abs(k[1] - x1) <= TABLE_EDGE), (x0, x1))
+        groups.setdefault(key, []).append((y, x0, x1))
+    words = page.get_text("words")
+    found = []
+    for key, edges in groups.items():
+        ys = sorted(set(round(y, 1) for y, _, _ in edges))
+        run = [ys[0]] if ys else []
+        runs = []
+        for y in ys[1:]:
+            if y - run[-1] <= TABLE_GAP: run.append(y)
+            else: runs.append(run); run = [y]
+        if run: runs.append(run)
+        for run in runs:
+            run = [y for k, y in enumerate(run) if k == 0 or y - run[k - 1] > 1.5]
+            if len(run) < 3: continue
+            r = pymupdf.Rect(min(e[1] for e in edges), run[0], max(e[2] for e in edges), run[-1])
+            mids = [(w[1] + w[3]) / 2 for w in words if r.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))]
+            rows = sum(1 for a, b in zip(run, run[1:]) if any(a < m < b for m in mids))   # rows that hold text
+            if rows < 2: continue
+            cols = 1 + len({round(x) for x, y0, y1 in V if r.x0 + 3 < x < r.x1 - 3 and y0 < r.y1 and y1 > r.y0})
+            found.append(dict(bbox=r, table=True, rows=rows, cols=cols))
+    found.sort(key=lambda t: -abs(t["bbox"]))           # a table inside another found one is the same table
+    tables = []
+    for t in found:
+        if not any(abs(t["bbox"] & u["bbox"]) > 0.8 * abs(t["bbox"]) for u in tables): tables.append(t)
+    if not tables:
+        try:
+            for t in page.find_tables().tables:
+                r = pymupdf.Rect(t.bbox)
+                if page.rotation: r = (r * page.derotation_matrix).normalize()
+                if r.width > 20 and r.height > 10: tables.append(dict(bbox=r, table=True, rows=t.row_count, cols=t.col_count))
+        except Exception:
+            pass
+    return tables
+
+def delete_table(doc, pno, table):
+    """Remove a table: its text, lines and cell shading, and pictures that lie inside it.
+    Anything that only partly overlaps (a page background, a picture beside it) stays."""
+    page = doc[pno]
+    r = pymupdf.Rect(table["bbox"]) + (-2, -2, 2, 2)        # take in the outer border lines
+    for pic in reversed(page_pictures(page)):               # pictures inside the table
+        if r.contains(pic["bbox"]): delete_picture(doc, pno, pic)
+    page.add_redact_annot(r, fill=False, cross_out=False)  # (redaction takes page coordinates as stored)
+    page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
+                          graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
+                          text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
 
 def page_pictures(page):
     """Pictures drawn directly by the page, in drawing order: [{bbox, xref, nth}] (nth = which drawing of
@@ -3283,7 +3354,7 @@ class App(tk.Tk):
         if getattr(self, "_anim", None):                   # a new document mid-zoom: stop the zoom
             if self._anim_job: self.after_cancel(self._anim_job)
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
-        self.imgs, self.spans, self.pics = {}, {}, {}; self.cv.delete("img"); self.draw()
+        self.imgs, self.spans, self.pics, self.tables = {}, {}, {}, {}; self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
@@ -3499,6 +3570,17 @@ class App(tk.Tk):
             self.cv.create_line(cx + k * u, cy - 0.5 * u, cx + k * u, cy + 4.5 * u, fill=fg, tags=("hl", "trash"))
         return r
 
+    def table_at(self, e):
+        """(page, table) whose area is under the mouse, or (None, None). Found once per page, when first needed."""
+        if not self.tops: return None, None
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        if not hasattr(self, "tables"): self.tables = {}
+        if i not in self.tables: self.tables[i] = page_tables(self.doc[i])
+        for t in self.tables[i]:
+            x0, y0, x1, y1 = self.span_box(i, t)
+            if x0 - 3 <= cx <= x1 + 3 and y0 - 3 <= cy <= y1 + 3: return i, t
+        return None, None
+
     def hover(self, e):
         if self.erasing: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
@@ -3508,6 +3590,9 @@ class App(tk.Tk):
             return self.cv.config(cursor="hand2")
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
+        if not s:                                          # on a table, but not on one of its texts: the table
+            ti, t = self.table_at(e)
+            if t: i, s = ti, t
         if not s and getattr(self, "hl_item", None):       # just outside the frame, near its bin: keep the frame
             hi, hs, hr = self.hl_item; cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
             if hr[0] - 8 <= cx <= hr[2] + 8 and hr[1] - 8 <= cy <= hr[3] + 8: i, s = hi, hs
@@ -3516,7 +3601,8 @@ class App(tk.Tk):
             box = self.span_box(i, s)
             self.cv.create_rectangle(*box, outline="#2a7de1", width=2 if bs else 1, tags="hl")
             self.hl_item = (i, s, self.draw_trash(box))
-        self.cv.config(cursor="fleur" if bs else "xterm" if s else "")
+        table = bool(s) and "table" in s
+        self.cv.config(cursor="fleur" if bs else "" if table else "xterm" if s else "")
 
     def press(self, e):
         """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
@@ -3541,7 +3627,21 @@ class App(tk.Tk):
             self.panning = False; self.cv.config(cursor=""); self.hover(e)
 
     def delete_item(self, i, s):
-        """The trash bin on a blue frame: delete that text run or picture (Undo brings it back)."""
+        """The trash bin on a blue frame: delete that text run, picture or table (Undo brings it back)."""
+        if "table" in s:
+            self.cv.delete("hl"); self.hl_item = None
+            self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+            self.config(cursor="watch"); self.update_idletasks()
+            try:
+                delete_table(self.doc, i, s)
+            except Exception as ex:
+                if self.undo: self.undo.pop()
+                self.config(cursor="")
+                return self.error("Delete", f"Could not delete the table:\n{ex}")
+            self.config(cursor=""); reset_cache()
+            self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
+            self.cv.delete(f"img{i}"); self.show()
+            return self.say(f"Deleted the table ({s['rows']} rows \u00d7 {s['cols']} columns).   (Undo to bring it back)")
         picture = "xref" in s
         self.cv.delete("hl"); self.hl_item = None
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
@@ -3558,7 +3658,7 @@ class App(tk.Tk):
             return self.error("Delete", f"Could not delete the {'picture' if picture else 'text'}:\n{ex}")
         self.config(cursor="")
         reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         if picture: return self.say("Deleted the picture.   (Undo to bring it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "\u2026"
         self.say(f"Deleted \u201c{t}\u201d.   (Undo to bring it back)")
@@ -3622,7 +3722,7 @@ class App(tk.Tk):
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self._note_until = 0
         reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         if picture:
             return self.say("Moved the picture.   (Undo to move it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "…"
@@ -3746,7 +3846,7 @@ class App(tk.Tk):
             self.config(cursor="")
         self.erase_off()
         reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         self.say(f"{'Erased' if kind == 'Erase' else 'Erased content'} on page {i + 1}: {what}   (Undo to bring it back)")
 
     def click(self, e):
@@ -3756,7 +3856,7 @@ class App(tk.Tk):
         if new is None or new == s["text"]: return
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         note = edit_span(self.doc, i, s, new)
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         self.say("Edited using " + note)
 
     def ask_text(self, s, i):
