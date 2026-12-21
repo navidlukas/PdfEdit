@@ -1387,6 +1387,34 @@ def copy_area(doc, pno, rect):
     data = jpg if len(png) > 2.5 * len(jpg) else png       # photos as JPEG, text and drawings stay sharp as PNG
     return dict(data=data, w=rect.width, h=rect.height, px=(pix.width, pix.height), pix=pix)
 
+def copy_text_run(doc, pno, span):
+    """Copy one text run as real text: its font, size, stretch, spacing, colour and letters, the letters'
+    places measured from the top-left of its box as shown on the screen. None if it can't be (a Type 3 font)."""
+    page = doc[pno]
+    font = pick_font(doc, page, span, span["text"])[0]
+    if isinstance(font, Type3Font) or not hasattr(font, "text_length"): return None
+    size, hs, tc, rgb = text_style(span, font)
+    m = page.rotation_matrix
+    box = (pymupdf.Rect(span["bbox"]) * m).normalize()
+    letters = []
+    for c in span["chars"]:
+        q = pymupdf.Point(c["origin"]) * m
+        letters.append((q.x - box.x0, q.y - box.y0, c["c"]))
+    o = pymupdf.Point(span["origin"]); d = span.get("dir", (1, 0))
+    way = pymupdf.Point(o.x + d[0], o.y + d[1]) * m - o * m        # the way it runs, as shown
+    return dict(font=font, size=size, hs=hs, rgb=rgb, letters=letters, way=(way.x, way.y), text=span["text"])
+
+def paste_text_run(doc, pno, t, at):
+    """Write a copied text run on page pno with the top-left of its box at at (page coordinates as shown)."""
+    page = doc[pno]
+    m = page.derotation_matrix
+    pos = []
+    for x, y, c in t["letters"]:
+        q = pymupdf.Point(at[0] + x, at[1] + y) * m
+        pos.append((q.x, q.y, c))
+    w = pymupdf.Point(t["way"]) * m - pymupdf.Point(0, 0) * m   # the way it runs, as stored in this page
+    put_chars(doc, page, t["font"], pos, t["size"], t["hs"], t["rgb"], (w.x, w.y))
+
 def paste_area(doc, pno, copied, at):
     """Put a Copy Area copy on page pno, its top-left corner at at (page coordinates as shown), upright on
     the screen also on rotated pages. It becomes an ordinary picture (move it, or delete it with the bin)."""
@@ -3680,6 +3708,7 @@ class App(tk.Tk):
         self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
+        self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
         self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units"))
         # Ctrl + wheel over the page: zoom only (without this the wheel's scroll ran too and the page jumped)
@@ -4522,15 +4551,63 @@ class App(tk.Tk):
         self.paste_off()
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         try:
-            paste_area(self.doc, i, self.copied, at)
+            if self.copied.get("text"): paste_text_run(self.doc, i, self.copied["text"], at)   # real text
+            else: paste_area(self.doc, i, self.copied, at)
         except Exception as ex:
             if self.undo: self.undo.pop()
             return self.error("Copy Area", f"Could not put the copy here:\n{ex}")
         reset_cache()
         self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
         self.cv.delete(f"img{i}"); self.show()
-        self.say("Copy placed. Drag its frame border to move it; Ctrl+V puts it again.   (Undo to remove it)")
+        self.say(("Text pasted. Click it to edit, drag its frame border to move it" if self.copied.get("text") else
+                  "Copy placed. Drag its frame border to move it") + "; Ctrl+V pastes it again.   (Undo to remove it)")
         self._note_until = time.time() + 10
+
+    def item_at(self, e):
+        """(page, item) under the mouse, as the blue frame shows it: a text run, a table or a picture."""
+        if not self.doc or not self.tops: return None, None
+        i, s = self.border_at(e)
+        if not s: i, s = self.span_at(e)
+        if not s: i, s = self.table_at(e)
+        if not s: i, s = self.picture_at(e)
+        return (i, s) if s else (None, None)
+
+    def context_menu(self, e):
+        """Right-click: Copy what is in the blue frame under the mouse; Paste once something is copied."""
+        if not self.doc or self.erasing or self.adding or getattr(self, "moving", None): return
+        if getattr(self, "pasting", None): return self.paste_off("Paste cancelled")
+        i, s = self.item_at(e)
+        menu = tk.Menu(self, tearoff=0, font=self.ui_font, activebackground=HOVER_BG, activeforeground=DIALOG_COLOR,
+                       bg="white", relief="solid", bd=1)
+        if s:
+            kind = "table" if "table" in s else "picture" if "xref" in s else "text"
+            menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
+        if getattr(self, "copied", None):
+            menu.add_command(label="Paste      Ctrl+V", command=lambda: self.paste_start())
+        if s:
+            menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
+        if not menu.index("end") is None:
+            try: menu.tk_popup(e.x_root, e.y_root)
+            finally: menu.grab_release()
+
+    def copy_item(self, i, s):
+        """Copy a text run (as real text, and its words to the Windows clipboard), a picture or a table (as a
+        picture of its frame). Paste with Ctrl+V or right-click > Paste."""
+        x0, y0, x1, y1 = self.span_box(i, s)
+        z, L, T = self.zoom, self.lefts[i], self.tops[i]
+        rect = pymupdf.Rect((x0 - L) / z, (y0 - T) / z, (x1 - L) / z, (y1 - T) / z)
+        try:
+            c = copy_area(self.doc, i, rect)
+            text = None if ("xref" in s or "table" in s) else copy_text_run(self.doc, i, s)
+        except Exception as ex:
+            return self.error("Copy", f"Could not copy it:\n{ex}")
+        c["text"] = text; self.copied = c
+        if text:
+            try: self.clipboard_clear(); self.clipboard_append(s["text"])   # the words, for other programs too
+            except tk.TclError: pass
+        what = "Text" if text else "Picture" if "xref" in s else "Table" if "table" in s else "Text (as a picture)"
+        self.say(f"{what} copied. Paste with Ctrl+V or right-click > Paste, then click where it should go.")
+        self._note_until = time.time() + 8
 
     def paste_off(self, note=None):
         self.pasting = None; self.cv.delete("paste"); self.cv.delete("guide"); self.cv.config(cursor="")
