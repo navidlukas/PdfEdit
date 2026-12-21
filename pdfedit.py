@@ -1122,6 +1122,204 @@ def erase_area(doc, pno, rect):
     if images: parts.append("part of an image" if images == 1 else f"part of {images} images")
     return ", ".join(parts) or "lines and shapes only"
 
+# ---------- Erase Content: remove what sits on top, keep (or rebuild) the background ----------
+def _ink_mask(crop, inner):
+    """Mask ('L', 255 = remove) of the marks inside box inner of crop (RGB): pixels that clearly differ from
+    the background texture around them (text, stamps, signatures, lines). None if nothing stands out."""
+    from PIL import Image, ImageFilter, ImageChops, ImageStat
+    w, h = crop.size
+    small = crop.resize((max(1, w // 2), max(1, h // 2)), Image.BOX)
+    k = max(7, min(31, (min(inner[2] - inner[0], inner[3] - inner[1]) // 4) | 1))     # wider than a stroke
+    bg = small.filter(ImageFilter.MedianFilter(k)).resize((w, h), Image.BILINEAR)
+    diff = ImageChops.difference(crop, bg)
+    r, g, b = diff.split()
+    diff = ImageChops.lighter(ImageChops.lighter(r, g), b)                       # biggest change of any colour
+    outside = Image.new("L", (w, h), 255); outside.paste(0, inner)
+    hist = diff.histogram(mask=outside)                                          # how busy the texture is
+    total, run, p95 = sum(hist), 0, 0
+    for v, n in enumerate(hist):
+        run += n
+        if total and run >= 0.95 * total: p95 = v; break
+    t = max(28, p95 + 12)
+    core = diff.point(lambda v: 255 if v > t else 0)
+    inside = Image.new("L", (w, h), 0); inside.paste(255, inner)
+    core = ImageChops.multiply(core, inside)
+    if not core.getbbox(): return None
+    soft = diff.point(lambda v: 255 if v > t // 2 else 0)                        # the soft edges of the marks
+    grown = core.filter(ImageFilter.MaxFilter(5))
+    mask = ImageChops.lighter(core, ImageChops.multiply(soft, grown)).filter(ImageFilter.MaxFilter(5))
+    return ImageChops.multiply(mask, inside)
+
+def _rebuild(crop, mask):
+    """crop with the masked pixels replaced by background: the colours and shading continue smoothly
+    from around the hole, and the fine texture (paper grain, patterns) is copied from the nearby spot
+    that matches the hole's edge best."""
+    from PIL import Image, ImageFilter, ImageChops, ImageStat, ImageMath
+    w, h = crop.size
+    known = ImageChops.invert(mask)
+    smooth = crop
+    for rad in (1, 2, 4, 8, 16, 32, 64):                                        # fill the hole from its edges
+        smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(rad)), known)
+    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), known)
+    box = mask.getbbox(); bw, bh = box[2] - box[0], box[3] - box[1]
+    ring = ImageChops.subtract(mask.filter(ImageFilter.MaxFilter(9)), mask)
+    pad = (max(0, box[0] - 4), max(0, box[1] - 4), min(w, box[2] + 4), min(h, box[3] + 4))
+    tgt, ring_c = crop.crop(pad), ring.crop(pad)
+    pw, ph = pad[2] - pad[0], pad[3] - pad[1]
+    best, best_cost = None, None
+    step = max(2, max(bw, bh) // 12)
+    for dy in range(-h, h + 1, step):
+        for dx in range(-w, w + 1, step):
+            if abs(dx) < bw // 2 + 3 and abs(dy) < bh // 2 + 3: continue        # must come from beside the marks
+            src = (pad[0] + dx, pad[1] + dy, pad[2] + dx, pad[3] + dy)
+            if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h: continue
+            if mask.crop(src).getbbox(): continue                                # source must be free of marks
+            cost = ImageStat.Stat(ImageChops.difference(crop.crop(src), tgt).convert("L"), ring_c).mean[0]
+            if best_cost is None or cost < best_cost: best, best_cost = src, cost
+    if best is None: return smooth                                               # nothing to copy from: smooth fill
+    tex = crop.copy(); tex.paste(crop.crop(best), pad[:2])
+    blur_t, blur_s = tex.filter(ImageFilter.GaussianBlur(4)), smooth.filter(ImageFilter.GaussianBlur(4))
+    bands = []
+    for t_, bt, bs in zip(tex.split(), blur_t.split(), blur_s.split()):          # texture's grain on the smooth fill
+        bands.append(ImageMath.lambda_eval(lambda a: a["convert"](a["min"](a["max"](a["t"] - a["bt"] + a["bs"], 0), 255), "L"),
+                                           t=t_, bt=bt, bs=bs))
+    fill = Image.merge("RGB", bands)
+    soft = mask.filter(ImageFilter.GaussianBlur(1))
+    return Image.composite(fill, crop, soft)
+
+def _set_image_pixels(doc, xref, im, was_jpeg, one_bit):
+    """Store PIL image im (same size) as the pixels of image xref. Its place on the page, transparency
+    mask and other uses stay as they were."""
+    import io
+    gray = im.mode == "L"
+    if was_jpeg:
+        b = io.BytesIO(); im.save(b, "JPEG", quality=92, subsampling=0); data, filt = b.getvalue(), "/DCTDecode"
+        doc.update_stream(xref, data, compress=False)
+        doc.xref_set_key(xref, "Filter", filt)
+        bpc = 8
+    else:
+        if one_bit: im = im.convert("L").point(lambda v: 255 if v >= 128 else 0).convert("1"); bpc = 1
+        else: bpc = 8
+        doc.update_stream(xref, im.tobytes(), compress=True)
+    for key in ("DecodeParms", "Decode", "JBIG2Globals", "ImageMask"):
+        drop_key(doc, xref, key)
+    doc.xref_set_key(xref, "ColorSpace", "/DeviceGray" if gray or one_bit else "/DeviceRGB")
+    doc.xref_set_key(xref, "BitsPerComponent", str(bpc))
+
+def _private_image(doc, page, xref):
+    """If image xref is also used on another page, give this page its own copy (so cleaning it here
+    leaves the other pages alone). Returns the xref to change."""
+    others = any(xref in (im[0] for im in doc[n].get_images(full=True)) for n in range(len(doc)) if n != page.number)
+    if not others: return xref
+    for im in page.get_images(full=True):
+        if im[0] == xref and im[9] == 0:                  # used directly by the page (not inside a form)
+            new = doc.get_new_xref(); doc.update_object(new, "<<>>"); doc.xref_copy(xref, new)
+            kind, res = doc.xref_get_key(page.xref, "Resources")
+            if kind == "xref":                             # shared resources: give the page its own
+                res = doc.xref_object(int(res.split()[0]), compressed=True)
+            if kind in ("xref", "dict"):
+                doc.xref_set_key(page.xref, "Resources", res)
+                k2, xo = doc.xref_get_key(page.xref, "Resources/XObject")
+                if k2 == "xref":
+                    doc.xref_set_key(page.xref, "Resources/XObject", doc.xref_object(int(xo.split()[0]), compressed=True))
+                doc.xref_set_key(page.xref, f"Resources/XObject/{im[7]}", f"{new} 0 R")
+                return new
+    return xref                                           # inside a shared form: change it everywhere
+
+def _clean_image(doc, page, xref, matrix, r):
+    """Remove the marks inside r (page coordinates) from image xref and rebuild its background there.
+    Returns True if something was removed."""
+    from PIL import Image
+    info = doc.extract_image(xref) or {}
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true": return False
+    pix = pymupdf.Pixmap(doc, xref)
+    if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+    if pix.n not in (1, 3): pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+    W, H = pix.width, pix.height
+    inv = ~pymupdf.Matrix(matrix)
+    pts = [p * inv for p in (r.tl, r.tr, r.bl, r.br)]
+    x0, x1 = max(0, int(min(p.x for p in pts) * W)), min(W, int(max(p.x for p in pts) * W + 0.999))
+    y0, y1 = max(0, int(min(p.y for p in pts) * H)), min(H, int(max(p.y for p in pts) * H + 0.999))
+    if x1 - x0 < 3 or y1 - y0 < 3: return False
+    m = max(x1 - x0, y1 - y0, 24)                         # room around the area to learn the background from
+    c0, c1 = (max(0, x0 - m), max(0, y0 - m)), (min(W, x1 + m), min(H, y1 + m))
+    im = Image.frombytes("L" if pix.n == 1 else "RGB", (W, H), pix.samples)
+    crop = im.crop((*c0, *c1)).convert("RGB")
+    inner = (x0 - c0[0], y0 - c0[1], x1 - c0[0], y1 - c0[1])
+    mask = _ink_mask(crop, inner)
+    if mask is None: return False
+    fixed = _rebuild(crop, mask)
+    im.paste(fixed.convert(im.mode), c0)
+    one_bit = info.get("bpc") == 1 and pix.n == 1
+    _set_image_pixels(doc, _private_image(doc, page, xref), im, info.get("ext") in ("jpeg", "jpg"), one_bit)
+    return True
+
+def erase_content(doc, pno, rect):
+    """Remove what sits on top inside rect (page coordinates as displayed): text, pictures, lines, comments,
+    form fields and links. The background stays: an underlying picture is kept exactly, and when the marks
+    are part of a scanned picture they are taken out of it and the background is rebuilt from around them.
+    Returns a short description of what was removed."""
+    page = doc[pno]
+    rd = pymupdf.Rect(rect) & page.rect
+    if rd.is_empty: return "nothing"
+    r = (rd * page.derotation_matrix).normalize()          # PDF coordinates (as stored, before page rotation)
+    def centre_in(box):
+        b = pymupdf.Rect(box); return rd.contains(pymupdf.Point((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2))
+    removed = {"comment": 0, "form field": 0, "link": 0}
+    for a in list(page.annots() or []):
+        if a.type[0] != pymupdf.PDF_ANNOT_REDACT and centre_in(a.rect):
+            page.delete_annot(a); removed["comment"] += 1
+    for w in list(page.widgets() or []):
+        if centre_in(w.rect): page.delete_widget(w); removed["form field"] += 1
+    for l in page.get_links():
+        if centre_in(l["from"]): page.delete_link(l); removed["link"] += 1
+    letters = hidden = 0                                    # visible letters / invisible ones (a scan's OCR layer)
+    for sp in page.get_texttrace():
+        see = sp.get("type", 0) != 3 and sp.get("opacity", 1) > 0
+        for ch in sp["chars"]:
+            if chr(ch[0]).strip() and r.intersects(ch[3]):
+                if see: letters += 1
+                else: hidden += 1
+    lines = sum(1 for dr in page.get_drawings() if not dr["rect"].is_infinite
+                and r.contains(dr["rect"].tl) and r.contains(dr["rect"].br))   # (a straight line has no area)
+    on_top, under = [], []                                  # pictures inside the area / pictures behind it
+    for im in page.get_images(full=True):
+        for box, mat in page.get_image_rects(im[0], transform=True):
+            part = box & r
+            if part.is_empty: continue
+            (on_top if abs(part) >= 0.8 * abs(box) else under).append((im[0], box, mat))
+    pictures = 0
+    if letters or lines or on_top:                          # real objects on top: remove them, keep the rest
+        for xref, box, mat in on_top:
+            used_elsewhere = any(xref in (i[0] for i in doc[n].get_images(full=True)) for n in range(len(doc)) if n != pno)
+            if not used_elsewhere and len(page.get_image_rects(xref)) == 1:
+                page.delete_image(xref); pictures += 1
+        if letters or lines or hidden:
+            page.add_redact_annot(rd, fill=False, cross_out=False)
+            page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
+                                  graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
+                                  text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
+        parts = [f"{letters} letter{'s' if letters != 1 else ''}"] if letters else []
+        if pictures: parts.append(f"{pictures} picture{'s' if pictures != 1 else ''}")
+        if lines: parts.append(f"{lines} line{'s' if lines != 1 else ''} or shape{'s' if lines != 1 else ''}")
+        parts += [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
+        kept = len(on_top) - pictures
+        note = "; background kept" + (f" ({kept} picture{'s' if kept != 1 else ''} also used elsewhere left in place)" if kept else "")
+        return (", ".join(parts) or "nothing") + note
+    cleaned = 0                                             # nothing on top: the marks are part of a picture
+    for xref, box, mat in sorted(under, key=lambda t: -abs(t[1])):
+        try:
+            if _clean_image(doc, page, xref, mat, r): cleaned += 1
+        except Exception:
+            pass
+    if hidden:                                              # the scan's hidden OCR text for those words too
+        page.add_redact_annot(rd, fill=False, cross_out=False)
+        page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0), graphics=0,
+                              text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
+    parts = [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
+    if cleaned: parts.insert(0, "marks removed from the picture, background rebuilt")
+    return ", ".join(parts) or "nothing that stands out from the background"
+
 # ---------- Convert to PDF / Combine PDF files (Explorer right-click menu) ----------
 WORD_TYPES = (".doc", ".docx", ".docm", ".dot", ".dotx", ".rtf", ".odt")
 TEXT_TYPES = (".txt", ".log", ".csv", ".md", ".ini")
@@ -2064,7 +2262,7 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "Home": "Editing tools: Erase and Shrink.",
+    "Home": "Editing tools: Erase, Erase Content and Shrink.",
     "Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
     "Page": "Page tools: Deskew and Delete.",
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
@@ -2072,6 +2270,7 @@ TIPS = {
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
+    "Erase Content": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
     "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
     "Remove Security": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
@@ -2153,6 +2352,7 @@ class App(tk.Tk):
         self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
+        self.erase_kind = "Erase"                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         for txt, cmd in [("Undo", self.do_undo), ("Redo", self.do_redo),
                          ("−", lambda: self.set_zoom(1 / 1.2)), ("+", lambda: self.set_zoom(1.2)), ("1:1", lambda: self.set_zoom(None))]:
@@ -2163,8 +2363,8 @@ class App(tk.Tk):
         tabs = tk.Frame(tab_row); tabs.pack(pady=(3, 0))
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
-        self.tabs, self.tool_frames, self.tool_buttons = {}, {}, []
-        for i, (name, tools) in enumerate((("Home", [("Erase", self.erase), ("Shrink", self.shrink)]),
+        self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
+        for i, (name, tools) in enumerate((("Home", [("Erase", self.erase), ("Erase Content", self.erase_content), ("Shrink", self.shrink)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]),
                                            ("Page", [("Deskew", self.deskew), ("Delete", self.delete_pages)]))):
@@ -2178,7 +2378,7 @@ class App(tk.Tk):
             for txt, cmd in tools:
                 b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
                 b.pack(side="left"); self.tool_buttons.append(b)
-                if txt == "Erase": self.erase_btn = b
+                if txt in ("Erase", "Erase Content"): self.erase_btns[txt] = b
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
         for b in self.bar_items + self.tool_buttons:
             b.normal = (b.cget("bg"), b.cget("fg"))
@@ -2211,7 +2411,7 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: self.erasing and self.erase_off("Erase cancelled"),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: self.erasing and self.erase_off(f"{self.erase_kind} cancelled"),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -2551,12 +2751,26 @@ class App(tk.Tk):
 
     # --- Erase: click the button, drag one rectangle, release: everything inside is deleted ---
 
-    def erase(self):
+    @property
+    def erase_btn(self):
+        """The button of the erase mode that is on (or last used)."""
+        return self.erase_btns[self.erase_kind]
+
+    def erase(self, kind="Erase"):
         if not self.doc: return
-        if self.erasing: return self.erase_off("Erase cancelled")
+        if self.erasing:
+            same = kind == self.erase_kind
+            self.erase_off(f"{self.erase_kind} cancelled")
+            if same: return
+        self.erase_kind = kind
         self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
-        self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # Erase is on
-        self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)"); self._note_until = time.time() + 3600
+        self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # the chosen erase button is on
+        self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)" if kind == "Erase" else
+                 "Erase Content: drag a rectangle over text or marks to remove; the background stays   (Esc to cancel)")
+        self._note_until = time.time() + 3600
+
+    def erase_content(self):
+        self.erase("Erase Content")
 
     def select_tab(self, name):
         """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
@@ -2603,12 +2817,12 @@ class App(tk.Tk):
             self.tip = None
 
     def hover_button(self, b):
-        if b is getattr(self, "erase_btn", None) and self.erasing: return     # Erase on: keeps its maroon look
+        if self.erasing and b is self.erase_btn: return     # erase mode on: its button keeps its maroon look
         b.config(bg=HOVER_BG, fg=DIALOG_COLOR)
 
     def unhover(self, b):
         """Mouse left a button: back to its normal look (Erase stays solid maroon while erasing)."""
-        if b is getattr(self, "erase_btn", None) and self.erasing: b.config(bg=DIALOG_COLOR, fg="white")
+        if self.erasing and b is self.erase_btn: b.config(bg=DIALOG_COLOR, fg="white")
         else: b.config(bg=b.normal[0], fg=b.normal[1])
 
     def erase_off(self, note=None):
@@ -2647,12 +2861,14 @@ class App(tk.Tk):
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         self.config(cursor="watch"); self.update_idletasks()
         try:
-            what = erase_area(self.doc, i, rect)
+            kind = self.erase_kind
+            what = (erase_content if kind == "Erase Content" else erase_area)(self.doc, i, rect)
         finally:
             self.config(cursor="")
         self.erase_off()
+        reset_cache()
         self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
-        self.say(f"Erased on page {i + 1}: {what}   (Undo to bring it back)")
+        self.say(f"{'Erased' if kind == 'Erase' else 'Erased content'} on page {i + 1}: {what}   (Undo to bring it back)")
 
     def click(self, e):
         i, s = self.span_at(e)
