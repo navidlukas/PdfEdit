@@ -1921,6 +1921,114 @@ def deskew_pages(doc, pages, progress=lambda text: None, password=None):
             straighten_page(doc, doc[i], sk); done += 1
     return done, sum(1 for sk in skews if sk is not None)
 
+# ---------- Page tab: Rotate Left / Right, Auto Rotate ----------
+def text_turn(page):
+    """Quarter turns (clockwise, 0/90/180/270) that make the page's real text read left to right, from the
+    direction of its text lines (OCR text of a scan counts too). None if the page has too little text."""
+    import math
+    votes = {}
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            n = sum(len(sp["text"].strip()) for sp in l["spans"])
+            if not n: continue
+            v = pymupdf.Point(l["dir"]) * pymupdf.Matrix(page.rotation)   # direction as shown on screen
+            a = round(math.degrees(math.atan2(v.y, v.x)) / 90) % 4 * 90      # 0 = left to right
+            votes[a] = votes.get(a, 0) + n
+    if sum(votes.values()) < 20: return None
+    shown = max(votes, key=votes.get)
+    return (360 - shown) % 360
+
+UPRIGHT_SURE = 1.85     # ink above / below the letters' middle band needed to call a scan upright (or upside down):
+                        # English pages score 2-10, Russian-only ones stay within 0.55-1.8 (so they are left alone)
+
+def _profile_sharpness(vals):
+    return sum((b - a) ** 2 for a, b in zip(vals, vals[1:]))
+
+def _upright_score(ink):
+    """> 1 if the text lines in ink ('L', 255 = ink, lines running across) are upright: in Latin text the
+    parts sticking up (b d h k l t, capitals) carry much more ink than the parts hanging down (g j p q y)."""
+    from PIL import Image
+    rows = [v * ink.width / 255 for v in ink.resize((1, ink.height), Image.BOX).getdata()]
+    above = below = 0.0
+    y, H = 0, len(rows)
+    floor = max(rows) * 0.02 if rows else 0
+    while y < H:
+        if rows[y] <= floor: y += 1; continue
+        s = y
+        while y < H and rows[y] > floor: y += 1
+        line = rows[s:y]
+        if len(line) < 6: continue
+        top = max(line)
+        core = [i for i, v in enumerate(line) if v >= 0.5 * top]
+        a, b = core[0], core[-1]
+        above += sum(line[:a]); below += sum(line[b + 1:])
+    return (above + 1) / (below + 1)
+
+def picture_turn(page):
+    """Quarter turns (clockwise) that make a scanned page upright, from its picture. None if no clear
+    text lines are found (blank page, photo, drawing)."""
+    from PIL import Image, ImageOps
+    r = page.rect
+    pix = page.get_pixmap(dpi=max(40, min(150, round(1400 / (max(r.width, r.height) / 72)))), alpha=False,
+                          colorspace=pymupdf.csGRAY)
+    g = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    hist = g.histogram(); total = sum(hist)
+    if not total: return None
+    # Otsu: the grey level that best splits ink from paper
+    sum_all = sum(i * h for i, h in enumerate(hist)); wb = sb = 0; best, thr = -1, 128
+    for t in range(256):
+        wb += hist[t]
+        if not wb or wb == total: continue
+        sb += t * hist[t]; mb = sb / wb; mf = (sum_all - sb) / (total - wb)
+        var = wb * (total - wb) * (mb - mf) ** 2
+        if var > best: best, thr = var, t
+    ink = g.point(lambda v: 255 if v <= thr else 0)
+    share = sum(ink.histogram()[255:]) / total
+    if share < 0.002 or share > 0.4: return None           # blank, or a photo / dark page
+    # which way do the text lines run? Small tilts (a slightly crooked scan) are tried, as Deskew does
+    small = ink.resize((max(1, ink.width // 2), max(1, ink.height // 2)), Image.BOX)
+    def sharp(img, rows):
+        prof = img.resize((1, img.height) if rows else (img.width, 1), Image.BOX).getdata()
+        return _profile_sharpness(list(prof)) / max(1, len(prof))
+    hs, ha = max((sharp(small.rotate(a / 2, resample=Image.BILINEAR), True), a / 2) for a in range(-12, 13))
+    vs, va = max((sharp(small.rotate(a / 2, resample=Image.BILINEAR), False), a / 2) for a in range(-12, 13))
+    if max(hs, vs) >= 2 * max(1e-9, min(hs, vs)):          # the text lines clearly run one way
+        if hs > vs:
+            s = _upright_score(ink.rotate(ha, resample=Image.BILINEAR)); turns = (0, 180)
+        else:
+            s = _upright_score(ink.rotate(va, resample=Image.BILINEAR).rotate(-90, expand=True)); turns = (90, 270)
+        if s >= UPRIGHT_SURE: return turns[0]
+        if s <= 1 / UPRIGHT_SURE: return turns[1]
+        return None
+    # still unclear (aligned columns, tables): try all four ways and accept only a clear winner
+    scores = {t: _upright_score(ink.rotate(-t, expand=True) if t else ink) for t in (0, 90, 180, 270)}
+    best = sorted(scores, key=scores.get, reverse=True)
+    if 2 <= scores[best[0]] < 20 and scores[best[0]] >= 2 * scores[best[1]]:
+        return best[0]
+    return None
+
+def needed_turn(page):
+    """Clockwise quarter turns that make the page upright: from its text, or for scans from the picture.
+    None if it can't tell."""
+    t = text_turn(page)
+    return t if t is not None else picture_turn(page)
+
+def _w_turn(i):
+    return needed_turn(_WDOC[i])
+
+def auto_rotate_pages(doc, pages, progress=lambda text: None, password=None):
+    """Turn the pages (0-based) that are sideways or upside down. Returns (turned, checked, unsure)."""
+    with Workers(doc, password, jobs=len(pages)) as w:
+        turns = []
+        for k, t in enumerate(w.map(_w_turn, lambda i: needed_turn(doc[i]), pages), 1):
+            turns.append(t)
+            if k % 3 == 1 or k == len(pages): progress(f"Checking page {k} / {len(pages)}\u2026")
+    turned = 0
+    for i, t in zip(pages, turns):
+        if t:
+            doc[i].set_rotation((doc[i].rotation + t) % 360); turned += 1
+    return turned, len(pages), sum(1 for t in turns if t is None)
+
 # ---------- Shrink (reduce file size) ----------
 # Lossless first (fonts reduced to the letters used, duplicates removed, compact file structure); then, only if
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
@@ -2374,7 +2482,10 @@ TIPS = {
     "tab Home": "Editing tools: Shrink.",
     "tab Erase": "Erase tools: Erase (everything) and Erase Content (keeps the background).",
     "tab Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
-    "tab Page": "Page tools: Deskew and Delete.",
+    "tab Page": "Page tools: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
+    "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
+    "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
+    "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
@@ -2479,7 +2590,9 @@ class App(tk.Tk):
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]),
-                                           ("Page", [("Deskew", self.deskew), ("Delete", self.delete_pages)]))):
+                                           ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
+                                                     ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
+                                                     ("Delete", self.delete_pages)]))):
             if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
             cell = tk.Frame(tabs); cell.pack(side="left")
             lb = tk.Label(cell, text=name, font=self.ui_font, padx=10, pady=2, cursor="hand2")
@@ -3438,6 +3551,52 @@ class App(tk.Tk):
         reset_cache(); self.reset()
         self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
+
+    def rotate(self, angle):
+        """Page > Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        i = self.current()
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        page = self.doc[i]; page.set_rotation((page.rotation + angle) % 360)
+        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(i))
+        self.say(f"Page {i + 1} turned {'left' if angle < 0 else 'right'}.   (Undo to turn it back)")
+        self._note_until = time.time() + 6
+
+    def auto_rotate(self):
+        """Page > Auto Rotate: turn this page or all pages the right way up."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        cur = self.current()
+        which = "this" if len(self.doc) == 1 else self.message(
+            "Auto Rotate", f"Auto rotate only this page (page {cur + 1}), or all {len(self.doc)} pages?\n\n"
+            "Pages that are sideways or upside down are turned the right way up. Pages that are already "
+            "upright, or that can't be judged (no text, pictures), stay as they are. No quality is lost.",
+            "question", (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
+        if not which: return
+        pages = [cur] if which == "this" else list(range(len(self.doc)))
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text="Auto Rotate: " + text); self.update()
+        try:
+            turned, checked, unsure = auto_rotate_pages(self.doc, pages, progress, self.password)
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            return self.error("Auto Rotate", f"Could not rotate:\n{e}")
+        self.config(cursor="")
+        if not turned:
+            self.dirty = was_dirty
+            if which == "this":
+                return self.say("Couldn't tell which way up this page goes: left as it is" if unsure else
+                                "This page is already the right way up")
+            return self.say("All pages are already the right way up" + (f" ({unsure} couldn't be judged)" if unsure else ""))
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
+        self.say(("Page turned the right way up" if which == "this" else
+                  f"Turned {turned} page{'s' if turned != 1 else ''} the right way up"
+                  + (f"; {unsure} couldn't be judged and stay as they are" if unsure else ""))
+                 + ".   (Undo to revert)")
+        self._note_until = time.time() + 10
 
     def deskew(self):
         """Page > Deskew: straighten this page or all pages (scanned pages only; nothing is re-compressed)."""

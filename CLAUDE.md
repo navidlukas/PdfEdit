@@ -26,5 +26,5 @@
 - Normal saves must never add, remove or change metadata; only Sanitize does.
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
 - Tabs: Home (Shrink), Erase (Erase, Erase Content), Security (Flatten, Remove Security,
-  Sanitize), Page (Deskew, Delete). Tooltips live in `TIPS` (tab tips under "tab <name>").
+  Sanitize), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete). Tooltips live in `TIPS` (tab tips under "tab <name>").
 - The owner often asks for a mock-up first: show it before changing the app.

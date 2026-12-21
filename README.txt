@@ -46,6 +46,10 @@ USING IT
     program names, XMP data and the file ID.
 
   PAGE
+  - Rotate Left / Rotate Right: turn the current page a quarter turn.
+  - Auto Rotate: turns sideways or upside-down pages the right way up (this page or all pages),
+    from the direction of the text, or for scans from the picture. Pages it can't judge (no text,
+    pictures, or scripts like Russian-only text) are left as they are.
   - Deskew: straightens scanned pages that are slightly tilted (this page or all pages).
     The scan itself is not re-compressed, so no quality is lost.
   - Delete: delete one page (3), a range (3-7) or several (1, 4, 7-9).
