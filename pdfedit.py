@@ -3832,42 +3832,42 @@ class App(tk.Tk):
                                 "Save to keep it, or Undo to go back.", parent=self)
         self.say(msg); self._note_until = time.time() + 12
 
-    def ask_pages(self, title, label, button, summary_text, allow_all=False, verb="delete", note=None):
-        """One box for the pages (current page filled in and selected), a hint, a live summary and a button:
-        used by Delete and the colour conversions. summary_text(pages) -> the maroon line.
+    def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
+        """The pages window (style B), used by Delete, Convert to Greyscale / B/W and Remove Watermark:
+        a plain question, one box (current page filled in and selected), an "All pages" button where every page
+        may be chosen, one line on what to type, one line on what happens, and a button that says exactly
+        what it will do ("Convert 5 pages"). action(count, every, pages) -> the button text.
         Returns the chosen page numbers (1-based) or None."""
         n, cur = len(self.doc), self.current() + 1
         d = Dialog(self); d.title(title); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
-        tk.Label(d, text=f"This PDF has {n} pages. You are on page {cur}.", font=self.ui_font, fg="#555",
-                 anchor="w").pack(fill="x", padx=20, pady=(0, 10))
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=2)
-        tk.Label(row, text=label, font=self.ui_font).pack(side="left")
+        tk.Label(d, text=question, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 10))
+        row = tk.Frame(d); row.pack(fill="x", padx=20)
         v = tk.StringVar(d, value=str(cur))
-        en = tk.Entry(row, textvariable=v, width=22, font=self.ui_font); en.pack(side="left", padx=8, ipady=3)
-        tk.Label(d, text="One page (3), a range (3-7), or several (1, 4, 7-9)", font=self.ui_font, fg="#777",
-                 anchor="w").pack(fill="x", padx=20, pady=(4, 0))
-        wrap = self.ui_font.measure("0") * 52
-        summary = tk.Label(d, font=self.ui_bold, anchor="w", justify="left", wraplength=wrap)
-        summary.pack(fill="x", padx=20, pady=(12, 2))
-        if note:
-            tk.Label(d, text=note, font=self.ui_font, fg="#555", anchor="w", justify="left",
-                     wraplength=wrap).pack(fill="x", padx=20, pady=(0, 2))
-        tk.Label(d, text="You can Undo until you save.", font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=20)
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(12, 16))
+        en = tk.Entry(row, textvariable=v, width=20, font=self.ui_title); en.pack(side="left", ipady=4)
+        if allow_all:
+            tk.Button(row, text="All pages", font=self.ui_font, relief="groove", padx=8,
+                      command=lambda: (v.set(f"1-{n}"), en.focus_set(), en.icursor("end"))).pack(side="left", padx=8)
+        wrap = self.ui_font.measure("0") * 56
+        HINT = "Type a page (3), a range (3-7) or a list (1, 4, 7-9)."
+        hint = tk.Label(d, text=HINT, font=self.ui_font, fg="#777", anchor="w", justify="left", wraplength=wrap)
+        hint.pack(fill="x", padx=20, pady=(6, 0))                       # (a wrong entry is explained here, in red)
+        tk.Label(d, text=note, font=self.ui_font, fg="#555", anchor="w", justify="left",
+                 wraplength=wrap).pack(fill="x", padx=20, pady=(8, 0))
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(14, 16))
         res = [None]
         def check(*_):
             try:
                 pages = parse_pages(v.get(), n, allow_all, verb)
             except ValueError as e:
-                summary.config(text=str(e)[0].upper() + str(e)[1:], fg="#c62828"); ok_btn.config(state="disabled"); return None
-            summary.config(text=summary_text(pages), fg=DIALOG_COLOR)
-            ok_btn.config(state="normal"); return pages
+                hint.config(text=str(e)[0].upper() + str(e)[1:] + ".", fg="#c62828")
+                ok_btn.config(state="disabled", text=plain); return None
+            hint.config(text=HINT, fg="#777")
+            ok_btn.config(state="normal", text=action(len(pages), len(pages) == n, pages)); return pages
         def ok(e=None):
             pages = check()
             if pages: res[0] = pages; d.destroy()
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        ok_btn = tk.Button(bf, text=button, width=10, font=self.ui_bold, command=ok); ok_btn.pack(side="right", padx=4)
+        ok_btn = tk.Button(bf, font=self.ui_bold, padx=12, command=ok); ok_btn.pack(side="right", padx=4)
         v.trace_add("write", check); check()
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
@@ -3879,11 +3879,10 @@ class App(tk.Tk):
         if self.erasing: self.erase_off()
         n = len(self.doc)
         if n == 1: return self.info("Delete pages", "This PDF has only one page: a PDF needs at least one page.")
-        def summary(pages):
-            left = n - len(pages)
-            return (f"Will delete: {describe_pages(pages)}   ({len(pages)} page{'s' if len(pages) != 1 else ''}, "
-                    f"{left} page{'s' if left != 1 else ''} left)")
-        pages = self.ask_pages("Delete pages", "Pages to delete:", "Delete", summary)
+        def action(k, every, pages):
+            return f"Delete page {pages[0]}" if k == 1 else f"Delete {k} pages"
+        pages = self.ask_pages("Delete pages", "Which pages do you want to delete?", action,
+                               "The pages are removed from the PDF. You can Undo until you save.", plain="Delete")
         if not pages: return
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         self.doc.delete_pages([p - 1 for p in pages])
@@ -3900,18 +3899,18 @@ class App(tk.Tk):
         title = "Convert to Greyscale" if mode == "gray" else "Convert to B/W"
         what = "greyscale" if mode == "gray" else "black and white"
         if mode == "gray":
-            note = "Text, drawings and pictures lose their colours and become shades of grey."
+            question = "Which pages should become greyscale?"
+            note = "Colours turn into shades of grey. You can Undo until you save."
         else:
-            note = "Text and lines become pure black on white, pictures black and white, like a crisp photocopy."
+            question = "Which pages should become black and white?"
+            note = ("Text and lines turn pure black, pictures black and white, like a crisp photocopy. "
+                    "You can Undo until you save.")
         if n == 1:
             chosen = [1]
         else:
-            def summary(pages):
-                every = len(pages) == n
-                return (f"Will convert: {'all ' + str(n) + ' pages' if every else describe_pages(pages)}"
-                        + ("" if every else f"   ({len(pages)} page{'s' if len(pages) != 1 else ''})"))
-            chosen = self.ask_pages(title, "Pages to convert:", "Convert", summary, allow_all=True,
-                                    verb="convert", note=note)
+            def action(k, every, pages):
+                return f"Convert all {k} pages" if every else f"Convert page {pages[0]}" if k == 1 else f"Convert {k} pages"
+            chosen = self.ask_pages(title, question, action, note, allow_all=True, verb="convert", plain="Convert")
             if not chosen: return
         pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
@@ -3940,14 +3939,13 @@ class App(tk.Tk):
         if n == 1:
             chosen = [1]
         else:
-            def summary(pages):
-                every = len(pages) == n
-                return (f"Will remove watermarks from: {'all ' + str(n) + ' pages' if every else describe_pages(pages)}"
-                        + ("" if every else f"   ({len(pages)} page{'s' if len(pages) != 1 else ''})"))
-            chosen = self.ask_pages("Remove Watermark", "Pages:", "Remove", summary, allow_all=True,
-                                    verb="remove watermarks from",
-                                    note="Removes watermarks that PDF programs add over or under the page. "
-                                         "A watermark that is part of a scanned picture can't be removed here: use Erase Content.")
+            def action(k, every, pages):
+                return (f"Remove from all {k} pages" if every else f"Remove from page {pages[0]}" if k == 1
+                        else f"Remove from {k} pages")
+            chosen = self.ask_pages("Remove Watermark", "Which pages should lose their watermark?", action,
+                                    "Removes watermarks that PDF programs add. For a watermark inside a scan, "
+                                    "use Erase Content. You can Undo until you save.",
+                                    allow_all=True, verb="remove watermarks from", plain="Remove")
             if not chosen: return
         pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
