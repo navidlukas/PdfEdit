@@ -1371,6 +1371,31 @@ def surrounding_color(page, r):
     rgb = max((c for c in count if (c[0] >> 3, c[1] >> 3, c[2] >> 3) == best), key=count.get)
     return tuple(v / 255 for v in rgb)
 
+COPY_DPI = 300                  # Copy Area: resolution of the copy (capped at COPY_MAX pixels on its long side)
+COPY_MAX = 4000
+
+def copy_area(doc, pno, rect):
+    """Copy Area: everything inside rect (page coordinates as shown) as one flat picture, upright as seen.
+    Returns dict(data=PNG or JPEG bytes, w, h = its size on the page in points, pixel size)."""
+    page = doc[pno]
+    rect = pymupdf.Rect(rect) & page.rect
+    if rect.is_empty: raise ValueError("the area is outside the page")
+    dpi = min(COPY_DPI, COPY_MAX * 72 / max(rect.width, rect.height))
+    pix = page.get_pixmap(clip=rect, dpi=dpi, alpha=False)
+    png = pix.tobytes("png")
+    jpg = pix.tobytes("jpeg", jpg_quality=92)
+    data = jpg if len(png) > 2.5 * len(jpg) else png       # photos as JPEG, text and drawings stay sharp as PNG
+    return dict(data=data, w=rect.width, h=rect.height, px=(pix.width, pix.height), pix=pix)
+
+def paste_area(doc, pno, copied, at):
+    """Put a Copy Area copy on page pno, its top-left corner at at (page coordinates as shown), upright on
+    the screen also on rotated pages. It becomes an ordinary picture (move it, or delete it with the bin)."""
+    page = doc[pno]
+    shown = pymupdf.Rect(at[0], at[1], at[0] + copied["w"], at[1] + copied["h"])
+    stored = (shown * page.derotation_matrix).normalize()
+    page.insert_image(stored, stream=copied["data"], rotate=page.rotation)
+    return shown
+
 def erase_area(doc, pno, rect):
     """Delete everything inside rect (page coordinates as displayed) for good: text, the covered part of
     images, line art, and comments, form fields and links that sit inside it. The area is then filled with
@@ -3490,6 +3515,8 @@ TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
     "tab Home": "Editing tools: Add Text, Shrink, Convert to Greyscale, Convert to B/W and Remove Watermark.",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
+    "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
+                 "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Convert to Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Convert to B/W": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
@@ -3602,7 +3629,7 @@ class App(tk.Tk):
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Home", [("Add Text", self.add_text_mode), ("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
+        for i, (name, tools) in enumerate((("Home", [("Add Text", self.add_text_mode), ("Copy Area", self.copy_area_mode), ("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
                                                      ("Convert to B/W", lambda: self.convert_colour("bw")),
                                                      ("Remove Watermark", self.remove_watermark)]),
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
@@ -3621,7 +3648,7 @@ class App(tk.Tk):
             for txt, cmd in tools:
                 b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
                 b.pack(side="left"); self.tool_buttons.append(b)
-                if txt in ("Erase", "Erase Content"): self.erase_btns[txt] = b
+                if txt in ("Erase", "Erase Content", "Copy Area"): self.erase_btns[txt] = b
                 if txt == "Add Text": self.add_btn = b
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
         for b in self.bar_items + self.tool_buttons:
@@ -3660,7 +3687,8 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()) or (self.adding and self.add_text_off("Add Text cancelled")),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()) or (self.adding and self.add_text_off("Add Text cancelled")),
+                     "<Control-v>": lambda: self.paste_start(), "<Control-V>": lambda: self.paste_start(),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -4240,6 +4268,7 @@ class App(tk.Tk):
         return None, None
 
     def hover(self, e):
+        if getattr(self, "pasting", None) and self.tops: return self.paste_move(e)
         if self.adding and self.tops:                      # Add Text: show where the text will start
             i, x, y, gx, gy = self.add_point(e)
             self.draw_guides(i, gx, gy, cross=(x, y))
@@ -4273,6 +4302,7 @@ class App(tk.Tk):
     def press(self, e):
         """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
         start moving the view (drag to pan)."""
+        if getattr(self, "pasting", None): return self.paste_place(e)
         if self.erasing: return self.erase_press(e)
         if self.adding: return self.add_text_at(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
@@ -4423,17 +4453,95 @@ class App(tk.Tk):
         self.erase_kind = kind
         self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
         self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # the chosen erase button is on
+        if getattr(self, "pasting", None): self.paste_off()
         self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)" if kind == "Erase" else
+                 "Copy Area: drag a box around what to copy   (Esc to cancel)" if kind == "Copy Area" else
                  "Erase Content: drag a rectangle over text or marks to remove; the background stays   (Esc to cancel)")
         self._note_until = time.time() + 3600
 
     def erase_content(self):
         self.erase("Erase Content")
 
+    # --- Copy Area: drag a box around anything, then click where the copy goes (Ctrl+V: again) ---
+
+    def copy_area_mode(self):
+        self.erase("Copy Area")
+
+    def copy_area_done(self, i, rect):
+        """The box is drawn: copy what is inside it, then let the copy follow the mouse."""
+        self.erase_off()
+        try:
+            self.copied = copy_area(self.doc, i, rect)
+        except Exception as ex:
+            return self.error("Copy Area", f"Could not copy this area:\n{ex}")
+        self.paste_start(hint="Copied. ")
+
+    def paste_start(self, hint=""):
+        """The copy follows the mouse; a click puts it there."""
+        from PIL import Image
+        c = getattr(self, "copied", None)
+        if not c or not self.doc: return
+        if self.erasing: self.erase_off()
+        if self.adding: self.add_text_off()
+        self.cv.delete("hl"); self.hl_item = None; self.cv.delete("paste")
+        w, h = max(1, round(c["w"] * self.zoom)), max(1, round(c["h"] * self.zoom))
+        im = Image.frombytes("RGB", (c["pix"].width, c["pix"].height), c["pix"].samples).resize((w, h), Image.LANCZOS)
+        self.pasting = dict(img=tk.PhotoImage(data=b"P6 %d %d 255\n" % (w, h) + im.tobytes()), w=w, h=h, zoom=self.zoom)
+        px, py = self.winfo_pointerx() - self.cv.winfo_rootx(), self.winfo_pointery() - self.cv.winfo_rooty()
+        cx, cy = self.cv.canvasx(px), self.cv.canvasy(py)
+        self.cv.create_image(cx - w / 2, cy - h / 2, image=self.pasting["img"], anchor="nw", tags=("paste", "pasteimg"))
+        self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#2a7de1", width=2, dash=(6, 3), tags="paste")
+        self.cv.config(cursor="fleur")
+        self.say(hint + "Click where the copy should go   (Esc to cancel; Ctrl+V puts it again later)"); self._note_until = time.time() + 3600
+
+    def paste_spot(self, e):
+        """(page, top-left x, y on screen) for the copy under the mouse: centred on it, kept on the page and
+        lined up with nearby items' edges and text baselines when close; and the lines it lines up with."""
+        P = self.pasting
+        if P["zoom"] != self.zoom: self.paste_start(); P = self.pasting       # zoom changed: new size
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        r = self.doc[i].rect; L, T = self.lefts[i], self.tops[i]
+        x = min(max(cx - P["w"] / 2, L), L + r.width * self.zoom - P["w"])
+        y = min(max(cy - P["h"] / 2, T), T + r.height * self.zoom - P["h"])
+        xs, ys, bases = self.snap_lines(i)
+        sx, gx = self.snap([x, x + P["w"]], xs); sy, gy = self.snap([y, y + P["h"]], ys + bases)
+        return i, x + sx, y + sy, (gx[0], gx) if gx else None, (gy[0], gy) if gy else None
+
+    def paste_move(self, e):
+        if not self.cv.find_withtag("pasteimg"): self.paste_start()   # (the view was redrawn: another PDF...)
+        i, x, y, gx, gy = self.paste_spot(e); P = self.pasting
+        self.cv.coords("pasteimg", x, y)
+        for it in self.cv.find_withtag("paste"):
+            if self.cv.type(it) == "rectangle": self.cv.coords(it, x, y, x + P["w"], y + P["h"])
+        self.draw_guides(i, gx, gy, box=(x, y, x + P["w"], y + P["h"]))
+        self.cv.tag_raise("paste"); self.cv.tag_raise("guide")
+
+    def paste_place(self, e):
+        i, x, y, _, _ = self.paste_spot(e)
+        at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
+        self.paste_off()
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        try:
+            paste_area(self.doc, i, self.copied, at)
+        except Exception as ex:
+            if self.undo: self.undo.pop()
+            return self.error("Copy Area", f"Could not put the copy here:\n{ex}")
+        reset_cache()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
+        self.cv.delete(f"img{i}"); self.show()
+        self.say("Copy placed. Drag its frame border to move it; Ctrl+V puts it again.   (Undo to remove it)")
+        self._note_until = time.time() + 10
+
+    def paste_off(self, note=None):
+        self.pasting = None; self.cv.delete("paste"); self.cv.delete("guide"); self.cv.config(cursor="")
+        self._note_until = 0
+        if note: self.say(note)
+
     def select_tab(self, name):
         """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
-        if self.erasing and name != "Erase": self.erase_off()
+        if self.erasing and name != ("Home" if self.erase_kind == "Copy Area" else "Erase"): self.erase_off()
         if getattr(self, "adding", False) and name != "Home": self.add_text_off()
+        if getattr(self, "pasting", None) and name != "Home": self.paste_off()
         for n, (lb, line) in self.tabs.items():
             on = n == name
             lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
@@ -4504,7 +4612,8 @@ class App(tk.Tk):
         i = self.page_at(self.cv.canvasy(e.y))
         x, y = self._clamp(i, e)
         self.erase_start = (i, x, y)
-        self.cv.create_rectangle(x, y, x, y, outline="#d32f2f", width=2, dash=(6, 3), fill="#d32f2f",
+        col = "#2a7de1" if self.erase_kind == "Copy Area" else "#d32f2f"      # copying: blue, erasing: red
+        self.cv.create_rectangle(x, y, x, y, outline=col, width=2, dash=(6, 3), fill=col,
                                  stipple="gray25", tags="erase")
 
     def erase_drag(self, e):
@@ -4519,6 +4628,7 @@ class App(tk.Tk):
             self.erase_start = None; self.cv.delete("erase"); return
         z, ox, oy = self.zoom, self.lefts[i], self.tops[i]
         rect = pymupdf.Rect((min(x0, x1) - ox) / z, (min(y0, y1) - oy) / z, (max(x0, x1) - ox) / z, (max(y0, y1) - oy) / z)
+        if self.erase_kind == "Copy Area": return self.copy_area_done(i, rect)
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         self.config(cursor="watch"); self.update_idletasks()
         try:
