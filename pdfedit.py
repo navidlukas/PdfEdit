@@ -1313,6 +1313,7 @@ def _set_image_pixels(doc, xref, im, was_jpeg, one_bit, quality=92):
         drop_key(doc, xref, key)
     doc.xref_set_key(xref, "ColorSpace", "/DeviceGray" if gray or one_bit else "/DeviceRGB")
     doc.xref_set_key(xref, "BitsPerComponent", str(bpc))
+    doc.xref_set_key(xref, "Width", str(im.width)); doc.xref_set_key(xref, "Height", str(im.height))
 
 def _private_image(doc, page, xref):
     """If image xref is also used on another page, give this page its own copy (so cleaning it here
@@ -2105,9 +2106,13 @@ def _otsu(hist):
         if var > best: best, thr = var, t
     return thr, (best / total / total) / var_all if var_all else 1.0
 
-def _bw_image(doc, xref):
+BW_DPI = 300           # pictures of text are made black and white at (at least) this resolution: smooth letters
+
+def _bw_image(doc, xref, dpi=0):
     """Turn a greyscale picture black and white: scans and other pictures made of ink and paper get a
-    crisp threshold (like a photocopy); photos get fine dots so they stay recognisable."""
+    crisp threshold (like a photocopy); photos get fine dots so they stay recognisable. dpi: the picture's
+    resolution on the page. A low-resolution picture of text is first enlarged smoothly to BW_DPI, so the
+    letters keep their smooth shapes and weight instead of turning into jagged steps."""
     from PIL import Image
     if doc.xref_get_key(xref, "ImageMask")[1] == "true": return
     pix = pymupdf.Pixmap(doc, xref)
@@ -2116,7 +2121,12 @@ def _bw_image(doc, xref):
     im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     thr, sep = _otsu(im.histogram())
     if sep >= 0.75:                                         # two clear groups: ink and paper
-        bw = im.point(lambda v: 255 if v > thr else 0)
+        f = min(4.0, BW_DPI / dpi) if dpi else 1.0
+        if f > 1.15 and im.width * im.height * f * f <= 60e6:
+            im = im.resize((round(im.width * f), round(im.height * f)), Image.LANCZOS)
+        # the cut a little towards the paper, so soft letter edges stay with the letters (same weight)
+        cut = thr + (255 - thr) * 0.12
+        bw = im.point(lambda v: 255 if v > cut else 0)
     else:                                                   # a photo: dots
         bw = im.convert("1").convert("L")
     _set_image_pixels(doc, xref, bw, False, True)
@@ -2150,8 +2160,12 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
                 if doc.xref_get_key(xref, "Subtype")[1] == "/Form":
                     doc.update_stream(xref, _bw_stream(doc.xref_stream(xref), form=True))
             for im in page.get_images(full=True):
-                try: _bw_image(doc, im[0])
-                except Exception: pass
+                try:
+                    rects = page.get_image_rects(im[0])
+                    inch = max((max(r.width, r.height) for r in rects), default=0) / 72
+                    _bw_image(doc, im[0], max(im[2], im[3]) / inch if inch else 0)
+                except Exception:
+                    pass
         if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
 
 # ---------- Remove Watermark ----------
@@ -3184,6 +3198,16 @@ class App(tk.Tk):
 
     # --- continuous view: all pages stacked, only the visible ones are rendered ---
 
+    def reset_keep_view(self):
+        """Re-render after a change that keeps every page's size (colours, watermarks): the view stays
+        exactly where it was, to the pixel."""
+        x, y = self.cv.canvasx(0), self.cv.canvasy(0)
+        reset_cache(); self.reset()
+        x0, y0, x1, y1 = (float(v) for v in str(self.cv.cget("scrollregion")).split())
+        if x1 > x0: self.cv.xview_moveto(x / (x1 - x0))
+        if y1 > y0: self.cv.yview_moveto(y / (y1 - y0))
+        self.show()
+
     def reset(self):
         """Forget rendered pages and text positions (after an edit, undo or new file) and redraw."""
         if getattr(self, "_anim", None):                   # a new document mid-zoom: stop the zoom
@@ -3903,7 +3927,7 @@ class App(tk.Tk):
             return self.error(title, f"Could not convert:\n{e}")
         self.config(cursor="")
         self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
-        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
+        self.reset_keep_view()                              # same page sizes: the view stays put
         self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
                  + f" converted to {what}.   (Undo to revert)")
         self._note_until = time.time() + 8
@@ -3944,7 +3968,7 @@ class App(tk.Tk):
             self.say(f"No watermark found on {where}. (A watermark that is part of a scanned picture: try Erase Content)")
             self._note_until = time.time() + 10; return
         self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
-        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
+        self.reset_keep_view()                              # same page sizes: the view stays put
         self.say(f"Watermark removed from {hit} page{'s' if hit != 1 else ''}"
                  + (f" (no watermark on the other {len(pages) - hit})" if len(pages) > hit else "")
                  + ".   (Undo to bring it back)")
