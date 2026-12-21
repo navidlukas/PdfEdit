@@ -26,7 +26,11 @@ USING IT
     their full quality. Esc cancels; Undo moves it back. (Scans and page backgrounds can't be grabbed.)
   - Delete text, pictures or tables: the blue box has a small trash bin on its top-right corner;
     click it to delete that text or picture. Point at a table (on its lines or an empty part of a
-    cell) to frame the whole table: its bin deletes the table with everything in it. Undo brings it back.
+    cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
+  - Select several things: press on an empty part of the page and drag a rectangle. Everything
+    completely inside it is selected (texts, pictures, tables); the bin on the selection, or the
+    Delete key, deletes them all (tables with their text). Esc cancels. Undo brings everything back.
+    To move the view by dragging, drag on the dark area around the pages, or use the middle mouse button.
   - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
     if the font inside the PDF is missing letters you typed, it uses the same font from
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).
