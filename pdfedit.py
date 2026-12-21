@@ -2510,36 +2510,49 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
 CLEAN_WHITE = 0.88      # after evening out the paper: lighter than this (of white) becomes pure white
 CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels around it (2 mm) is a lone speck
 CLEAN_SCAN = 0.5        # a picture covering at least this share of the page counts as the scan
+CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
 
 def _clean_scan(im, dpi=300):
     """Yellowish or grey scanned paper to pure white, uneven lighting evened out, small specks removed.
-    Ink, lines, stamps and colours stay (colours are only freed of the paper's tint). dpi: the scan's
-    resolution (sets how small a speck is: a full stop in small print stays)."""
-    from PIL import Image, ImageFilter, ImageMath
+    Ink, lines, stamps, logos and colours stay (colours are only freed of the paper's tint). dpi: the scan's
+    resolution (sets how big 'around a speck' is)."""
+    from PIL import Image, ImageChops, ImageFilter, ImageMath
     w, h = im.size
-    s = min(1.0, 400 / max(w, h))                          # the paper colour, worked out on a small copy:
+    # the paper colour, worked out on a small copy (about 2 cm per step): ink and logos taken away (the
+    # lightest colour around wins), smoothed; never darker than the page's usual paper, so a coloured logo
+    # or stamp is not mistaken for paper and faded
+    s = min(1.0, 120 / max(w, h))
     small = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.BOX)
-    bg = small.filter(ImageFilter.MaxFilter(7))              # ink taken away (lighter neighbours win),
-    bg = bg.filter(ImageFilter.MedianFilter(7)).filter(ImageFilter.GaussianBlur(3))   # smoothed
-    bg = bg.resize((w, h), Image.BILINEAR)
-    ev = getattr(ImageMath, "lambda_eval", None)
+    bg = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MedianFilter(5))
+    paper = []
+    for band in bg.split():
+        hist, total, acc = band.histogram(), band.width * band.height, 0
+        for v in range(255, -1, -1):                        # the usual paper: half of the page is at least this light
+            acc += hist[v]
+            if acc >= total / 2: paper.append(v); break
+    floor = Image.new(bg.mode, bg.size, tuple(round(v * 0.9) for v in paper) if len(paper) > 1 else round(paper[0] * 0.9))
+    bg = ImageChops.lighter(bg, floor).filter(ImageFilter.GaussianBlur(2)).resize((w, h), Image.BILINEAR)
     def even(a, b):                                         # a / paper * 255: the paper becomes white
-        if ev: return ev(lambda x: x["convert"](x["a"] * 255 / (x["b"] + 1), "L"), a=a, b=b)
-        return ImageMath.eval("convert(a * 255 / (b + 1), 'L')", a=a, b=b)
+        return ImageMath.lambda_eval(lambda x: x["convert"](x["a"] * 255 / (x["b"] + 1), "L"), a=a, b=b)
     bands = [even(a, b) for a, b in zip(im.split(), bg.split())]
     out = Image.merge(im.mode, bands) if len(bands) > 1 else bands[0]
     lum = out.convert("L")
+    if len(bands) > 1:                                      # how coloured each pixel is (0 = grey)
+        hi = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+        lo = ImageChops.darker(ImageChops.darker(bands[0], bands[1]), bands[2])
+        grey = ImageChops.subtract(hi, lo).point(lambda v: 255 if v < CLEAN_COLOUR else 0)
+    else:
+        grey = Image.new("L", out.size, 255)
     cut = round(255 * CLEAN_WHITE)
-    stretch = [min(255, round(v * 255 / cut)) for v in range(256)]   # the rest a little darker: crisp ink
-    out = out.point(stretch * len(bands))
     white = Image.new(out.mode, out.size, (255,) * len(bands) if len(bands) > 1 else 255)
-    near = lum.point(lambda v: 255 if v >= cut else 0)               # near-white paper and faint dots: white
-    dark = lum.point(lambda v: 255 if v < cut else 0)                # specks: marks with few marks around
-    r = max(2, round(12 * dpi / 300))                                 # (about 2 mm around: the dot of an i has its
-                                                                      #  letter and neighbours close by, a speck doesn't)
+    # near-white and grey (paper and its faint noise): white. Coloured ink, however light, stays.
+    near = ImageChops.darker(lum.point(lambda v: 255 if v >= cut else 0), grey)
+    # lone specks: marks with almost no marks around them (about 2 mm): the dot of an i has its letter and
+    # neighbours close by, a speck doesn't (and a stamp or logo is never alone like that)
+    dark = lum.point(lambda v: 255 if v < cut else 0)
+    r = max(2, round(12 * dpi / 300))
     lone = dark.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
-    from PIL import ImageChops
-    specks = ImageChops.darker(dark, lone).filter(ImageFilter.MaxFilter(3))   # both: a speck (with its soft edge)
+    specks = ImageChops.darker(dark, lone).filter(ImageFilter.MaxFilter(3))
     out.paste(white, mask=near); out.paste(white, mask=specks)
     return out
 
