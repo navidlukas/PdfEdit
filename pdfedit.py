@@ -4592,7 +4592,7 @@ class App(tk.Tk):
 
     def copy_item(self, i, s):
         """Copy a text run (as real text, and its words to the Windows clipboard), a picture or a table (as a
-        picture of its frame). Paste with Ctrl+V or right-click > Paste."""
+        picture of its frame). The copy then follows the mouse: a click puts it there (Ctrl+V: again)."""
         x0, y0, x1, y1 = self.span_box(i, s)
         z, L, T = self.zoom, self.lefts[i], self.tops[i]
         rect = pymupdf.Rect((x0 - L) / z, (y0 - T) / z, (x1 - L) / z, (y1 - T) / z)
@@ -4606,8 +4606,7 @@ class App(tk.Tk):
             try: self.clipboard_clear(); self.clipboard_append(s["text"])   # the words, for other programs too
             except tk.TclError: pass
         what = "Text" if text else "Picture" if "xref" in s else "Table" if "table" in s else "Text (as a picture)"
-        self.say(f"{what} copied. Paste with Ctrl+V or right-click > Paste, then click where it should go.")
-        self._note_until = time.time() + 8
+        self.paste_start(hint=f"{what} copied. ")          # like Copy Area: the copy follows the mouse at once
 
     def paste_off(self, note=None):
         self.pasting = None; self.cv.delete("paste"); self.cv.delete("guide"); self.cv.config(cursor="")
