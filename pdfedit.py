@@ -2351,6 +2351,54 @@ def remove_watermarks(doc, pages, progress=lambda text: None):
         if k % 5 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
     return hit, total
 
+def page_pictures(page):
+    """Pictures drawn directly by the page, in drawing order: [{bbox, xref, nth}] (nth = which drawing of
+    that picture on this page). Pictures inside drawings (forms) and inline pictures can't be moved."""
+    out, count = [], {}
+    for im in page.get_image_info(xrefs=True):
+        x = im.get("xref", 0)
+        if not x: continue
+        k = count.get(x, 0); count[x] = k + 1
+        out.append(dict(bbox=pymupdf.Rect(im["bbox"]), xref=x, nth=k, transform=pymupdf.Matrix(im["transform"])))
+    return out
+
+def move_picture(doc, pno, pic, dx, dy):
+    """Move one drawing of a picture by (dx, dy) on the page as shown. The picture itself isn't touched:
+    a shift is added right where the page draws it. Returns False if it couldn't be found."""
+    page = doc[pno]
+    m = page.derotation_matrix
+    v = pymupdf.Point(dx, dy) * m - pymupdf.Point(0, 0) * m          # shown -> stored page coordinates
+    vp = (v.x, -v.y)                                                  # PDF space: y points up
+    T = pic["transform"]                                              # unit square -> page (y down)
+    a, b, c, d = T.a, -T.b, -T.c, T.d                                 # the picture's drawing matrix (y up)
+    det = a * d - b * c
+    if abs(det) < 1e-9: return False
+    ux = (vp[0] * d - vp[1] * c) / det                                # vp = (ux, uy) x [[a b] [c d]]
+    uy = (vp[1] * a - vp[0] * b) / det
+    names = {im[7] for im in page.get_images(full=True) if im[0] == pic["xref"] and im[9] == 0}
+    if not names: return False
+    seen = 0
+    use = {}
+    for p in doc:
+        for x in p.get_contents(): use[x] = use.get(x, 0) + 1
+    contents = page.get_contents(); new_contents = list(contents)
+    for ci, cx in enumerate(contents):
+        data = doc.xref_stream(cx)
+        for op, args, start, end in _content_ops(data):
+            if op == b"Do" and args and args[0][1][1:].decode("latin-1") in names:
+                if seen == pic["nth"]:
+                    shift = b"q 1 0 0 1 %.4f %.4f cm " % (ux, uy)
+                    new = data[:start] + shift + data[start:end] + b" Q" + data[end:]
+                    if use.get(cx, 0) > 1:                  # also drawn on other pages: a copy for this page
+                        nx = doc.get_new_xref(); doc.update_object(nx, "<<>>"); doc.update_stream(nx, new)
+                        new_contents[ci] = nx
+                        doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in new_contents) + "]")
+                    else:
+                        doc.update_stream(cx, new)
+                    return True
+                seen += 1
+    return False
+
 # ---------- Shrink (reduce file size) ----------
 # Lossless first (fonts reduced to the letters used, duplicates removed, compact file structure); then, only if
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
@@ -3225,7 +3273,7 @@ class App(tk.Tk):
         if getattr(self, "_anim", None):                   # a new document mid-zoom: stop the zoom
             if self._anim_job: self.after_cancel(self._anim_job)
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
-        self.imgs, self.spans = {}, {}; self.cv.delete("img"); self.draw()
+        self.imgs, self.spans, self.pics = {}, {}, {}; self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
@@ -3397,12 +3445,20 @@ class App(tk.Tk):
     BORDER_GRIP = 4                                       # pixels either side of a text box's border that grab it
 
     def border_at(self, e):
-        """(page, text run) whose blue box border is under the mouse (within BORDER_GRIP pixels), or (None, None)."""
+        """(page, text run or picture) whose blue box border is under the mouse (within BORDER_GRIP pixels),
+        or (None, None). Text comes first; a picture is a dict with "xref"."""
         if not self.tops: return None, None
         cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
         if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
+        if not hasattr(self, "pics"): self.pics = {}
+        if i not in self.pics:
+            try:
+                area = abs(self.doc[i].rect)              # scans and page backgrounds can't be grabbed
+                self.pics[i] = [q for q in page_pictures(self.doc[i]) if abs(q["bbox"] & self.doc[i].rect) < 0.85 * area]
+            except Exception:
+                self.pics[i] = []
         g = self.BORDER_GRIP
-        for s in self.spans[i]:
+        for s in self.spans[i] + list(reversed(self.pics[i])):  # (the picture drawn last is on top)
             x0, y0, x1, y1 = self.span_box(i, s)
             inside_outer = x0 - g <= cx <= x1 + g and y0 - g <= cy <= y1 + g
             inside_inner = x0 + g < cx < x1 - g and y0 + g < cy < y1 - g
@@ -3459,7 +3515,8 @@ class App(tk.Tk):
                                      tags="moveghost")
         self.cv.create_rectangle(*box, outline="#2a7de1", width=2, dash=(6, 3), tags="moveghost")
         self.cv.config(cursor="fleur")
-        self.say("Move text: drag to the new place and let go   (Esc to cancel)"); self._note_until = time.time() + 3600
+        self.say(f"Move {'picture' if 'xref' in s else 'text'}: drag to the new place and let go   (Esc to cancel)")
+        self._note_until = time.time() + 3600
 
     def move_drag(self, e):
         m = self.moving; i = m["page"]
@@ -3484,15 +3541,23 @@ class App(tk.Tk):
         i, s = m["page"], m["span"]
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         self.config(cursor="watch"); self.update_idletasks()
+        picture = "xref" in s
         try:
-            move_span(self.doc, i, s, dx / self.zoom, dy / self.zoom)
+            if picture:
+                if not move_picture(self.doc, i, s, dx / self.zoom, dy / self.zoom):
+                    raise ValueError("this picture is part of a drawing and can't be moved on its own")
+            else:
+                move_span(self.doc, i, s, dx / self.zoom, dy / self.zoom)
         except Exception as ex:
-            self.config(cursor=""); self.move_cancel("Could not move the text")
-            return self.error("Move text", f"Could not move the text:\n{ex}")
+            if self.undo: self.undo.pop()
+            self.config(cursor=""); self.move_cancel("Could not move it")
+            return self.error("Move", f"Could not move the {'picture' if picture else 'text'}:\n{ex}")
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self._note_until = 0
         reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        if picture:
+            return self.say("Moved the picture.   (Undo to move it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "…"
         self.say(f"Moved “{t}”.   (Undo to move it back)")
 
@@ -3614,7 +3679,7 @@ class App(tk.Tk):
             self.config(cursor="")
         self.erase_off()
         reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         self.say(f"{'Erased' if kind == 'Erase' else 'Erased content'} on page {i + 1}: {what}   (Undo to bring it back)")
 
     def click(self, e):
@@ -3624,7 +3689,7 @@ class App(tk.Tk):
         if new is None or new == s["text"]: return
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         note = edit_span(self.doc, i, s, new)
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         self.say("Edited using " + note)
 
     def ask_text(self, s, i):

@@ -21,8 +21,9 @@ USING IT
   Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
   Below it four tabs, each with its own tools:
 
-  - Move text: point at the border of the blue box around a text (the pointer becomes a four-way
-    arrow), press and drag it to the new place, let go. Esc cancels; Undo moves it back.
+  - Move text or pictures: point at the border of the blue box around a text or picture (the
+    pointer becomes a four-way arrow), press and drag it to the new place, let go. Pictures keep
+    their full quality. Esc cancels; Undo moves it back. (Scans and page backgrounds can't be grabbed.)
   - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
     if the font inside the PDF is missing letters you typed, it uses the same font from
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).
