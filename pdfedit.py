@@ -139,7 +139,8 @@ def build_index():
                             found.append(dict(
                                 path=path, index=i, rank=rank, display=readable_name(get, f, os2, tt), famname=fam,
                                 keys={norm(k) for k in (get(6), get(4), fam + (get(17) or get(2))) if k},
-                                family=family_of(fam), weight=os2.usWeightClass if os2 else 400,
+                                family=family_of(fam), weight=os2.usWeightClass if os2 else 400, gdi=get(1),
+                                symbol=bool(os2 and getattr(os2, "ulCodePageRange1", 0) & (1 << 31)),
                                 italic=bool(os2 and os2.fsSelection & 1) or bool(tt["head"].macStyle & 2),
                                 variable="fvar" in tt))
                         except Exception:
@@ -3027,6 +3028,151 @@ def style_window(win, remove_icon=True):
     except Exception:
         pass
 
+def family_previews():
+    """For each font family: (name Tk can draw it with, symbol font?) - from the first font file of the family."""
+    out = {}
+    for e in font_index():
+        f = e.get("famname")
+        if f and f not in out: out[f] = (e.get("gdi") or f, e.get("symbol", False))
+    return out
+
+_private_fonts = False
+def load_private_fonts():
+    """Windows: make the fonts in PdfEdit's fonts folder usable by the window (only inside PdfEdit, nothing is
+    installed), so the font list can show them. Once."""
+    global _private_fonts
+    if _private_fonts or sys.platform != "win32": return
+    _private_fonts = True
+    try:
+        import ctypes
+        add = ctypes.windll.gdi32.AddFontResourceExW
+        for root, _, files in os.walk(FONT_DIRS[0]):
+            for f in files:
+                if f.lower().endswith(FONT_EXTS): add(os.path.join(root, f), 0x10, 0)   # FR_PRIVATE
+    except Exception:
+        pass
+
+
+class FontPicker(tk.Frame):
+    """Looks like a drop-down list of fonts; the open list shows each font name written in that font.
+    var: StringVar with the chosen name. first: names (like 'Arial  (current)') that stand for another
+    family: {shown name: family to draw it in}."""
+    ROWS = 14
+
+    def __init__(self, parent, var, values, ui_font, first=None, width=26):
+        super().__init__(parent, bd=1, relief="solid", bg="white", cursor="hand2")
+        self.var, self.values, self.ui_font, self.first = var, list(values), ui_font, first or {}
+        self.lab = tk.Label(self, textvariable=var, font=ui_font, bg="white", anchor="w", width=width, padx=4)
+        self.lab.pack(side="left", fill="x", expand=True)
+        self.arrow = tk.Label(self, text="\u25be", font=ui_font, bg="white", padx=4)
+        self.arrow.pack(side="right")
+        for w in (self, self.lab, self.arrow): w.bind("<Button-1>", lambda e: self.open())
+        self.fonts, self.pop = {}, None
+        self.size = abs(ui_font.actual()["size"]) + 2
+
+    def font_of(self, name):
+        """(Tk font to write this name in, written in its own font?)"""
+        if name not in self.fonts:
+            fam = self.first.get(name, name)
+            if not hasattr(FontPicker, "_tk"):
+                FontPicker._tk = {f.lower() for f in tkfont.families()}; FontPicker._prev = family_previews()
+            gdi, symbol = FontPicker._prev.get(fam, (fam, False))
+            pick = next((n for n in (gdi, fam) if n.lower() in FontPicker._tk), None)
+            self.fonts[name] = ((tkfont.Font(family=pick, size=self.size), True) if pick and not symbol
+                                else (self.ui_font, False))
+        return self.fonts[name]
+
+    def open(self):
+        if self.pop: return self.close()
+        load_private_fonts()
+        top = self.winfo_toplevel()
+        p = self.pop = tk.Toplevel(self); p.overrideredirect(True); p.transient(top)
+        fr = tk.Frame(p, bd=1, relief="solid", bg="white"); fr.pack(fill="both", expand=True)
+        self.rowh = rh = int(tkfont.Font(family=self.ui_font.actual()["family"], size=self.size).metrics("linespace") * 1.55)
+        w = max(self.winfo_width(), self.ui_font.measure("0") * 34)
+        below = self.winfo_screenheight() - (self.winfo_rooty() + self.winfo_height()) - 50   # (taskbar)
+        above = self.winfo_rooty() - 10
+        rows = min(self.ROWS, len(self.values))
+        up = rh * rows > below and above > below          # no room below: the list opens upwards
+        rows = max(3, min(rows, int((above if up else below) // rh)))
+        cv = self.cv = tk.Canvas(fr, width=w, height=rh * rows, bg="white",
+                                 highlightthickness=0, yscrollincrement=1)
+        sb = tk.Scrollbar(fr, orient="vertical", command=self.scroll)
+        cv.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self.draw()),
+                     scrollregion=(0, 0, w, rh * len(self.values)))
+        sb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
+        p.geometry(f"+{self.winfo_rootx()}+{self.winfo_rooty() - rh * rows - 2 if up else self.winfo_rooty() + self.winfo_height()}")
+        self.rows = rows
+        self.hot = self.values.index(self.var.get()) if self.var.get() in self.values else 0
+        self.drawn = set(); p.update_idletasks()
+        cv.yview_moveto(max(0, self.hot - rows // 2) / max(1, len(self.values)))
+        self.draw()
+        cv.bind("<Motion>", lambda e: self.set_hot(int(cv.canvasy(e.y) // rh), see=False))
+        cv.bind("<Button-1>", lambda e: self.choose(int(cv.canvasy(e.y) // rh)))
+        for wdg in (cv, p):
+            wdg.bind("<MouseWheel>", lambda e: self.scroll("scroll", -1 if e.delta > 0 else 1, "units"))
+            wdg.bind("<Button-4>", lambda e: self.scroll("scroll", -1, "units"))
+            wdg.bind("<Button-5>", lambda e: self.scroll("scroll", 1, "units"))
+        p.bind("<Up>", lambda e: self.set_hot(self.hot - 1)); p.bind("<Down>", lambda e: self.set_hot(self.hot + 1))
+        p.bind("<Prior>", lambda e: self.set_hot(self.hot - self.rows)); p.bind("<Next>", lambda e: self.set_hot(self.hot + self.rows))
+        p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: self.close())
+        p.bind("<Key>", self.jump)
+        p.bind("<Button-1>", lambda e: self.close() if e.widget is p else None)    # a click outside the list
+        self.old_grab = top.grab_current()
+        p.focus_force(); p.grab_set()
+
+    def scroll(self, *a):
+        if a[0] == "scroll" and a[2] == "units": self.cv.yview_scroll(int(a[1]) * self.rowh * 3, "units")
+        else: self.cv.yview(*a)
+
+    def draw(self):
+        """Draw the rows that can be seen (only those: there can be hundreds of fonts)."""
+        if not self.pop: return
+        cv, rh = self.cv, self.rowh
+        a = int(cv.canvasy(0) // rh); b = int((cv.canvasy(0) + cv.winfo_height()) // rh) + 1
+        for k in range(max(0, a), min(len(self.values), b + 1)):
+            if k in self.drawn: continue
+            self.drawn.add(k); name = self.values[k]
+            f, own = self.font_of(name)
+            cv.create_rectangle(0, k * rh, 4000, (k + 1) * rh, outline="", fill="white", tags=(f"bg{k}", "bg"))
+            cv.create_text(8, k * rh + rh / 2, text=name, font=f, anchor="w", fill="black" if own else "#555", tags=f"t{k}")
+        self.paint_hot()
+
+    def paint_hot(self):
+        self.cv.itemconfigure("bg", fill="white"); self.cv.itemconfigure(f"bg{self.hot}", fill=HOVER_BG)
+
+    def set_hot(self, k, see=True):
+        k = max(0, min(len(self.values) - 1, k)); self.hot = k
+        if see:
+            rh, top_, h = self.rowh, self.cv.canvasy(0), self.cv.winfo_height()
+            if k * rh < top_: self.cv.yview_moveto(k * rh / (rh * len(self.values)))
+            elif (k + 1) * rh > top_ + h: self.cv.yview_moveto(((k + 1) * rh - h) / (rh * len(self.values)))
+        self.draw(); self.paint_hot()
+
+    def jump(self, e):
+        """Typing a letter goes to the next font starting with it."""
+        c = (e.char or "").lower()
+        if not c.isalnum(): return
+        n = len(self.values)
+        for d in range(1, n + 1):
+            k = (self.hot + d) % n
+            if self.values[k].lower().startswith(c): return self.set_hot(k)
+
+    def choose(self, k):
+        if 0 <= k < len(self.values): self.var.set(self.values[k])
+        self.close()
+
+    def close(self):
+        if not self.pop: return
+        try: self.pop.grab_release()
+        except tk.TclError: pass
+        self.pop.destroy(); self.pop = None
+        if self.old_grab:
+            try: self.old_grab.grab_set()
+            except tk.TclError: pass
+        self.lab.focus_set()
+
+
 class Dialog(tk.Toplevel):
     """Every PdfEdit window that opens on top: deep maroon frame (and on Windows 11 title bar and edge)."""
     def __init__(self, master=None, **kw):
@@ -4109,7 +4255,7 @@ class App(tk.Tk):
         cur_name = (found.get("famname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
         current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
         families = [current] + [f for f in (font_families() or []) if f != cur_name]
-        fam, size, style_widgets, _ = self.text_controls(d, box, families, current, f"{size0:g}")
+        fam, size, style_widgets, _ = self.text_controls(d, box, families, current, f"{size0:g}", {current: cur_name})
         info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=20, pady=(12, 0))
         detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70)
         detail.pack(fill="x", padx=20, pady=(2, 0))
@@ -4749,14 +4895,13 @@ class App(tk.Tk):
         box.typing_colour = lambda: typing["colour"]
         return box
 
-    def text_controls(self, d, box, families, family, size_value):
+    def text_controls(self, d, box, families, family, size_value, first=None):
         """The part both text windows share, under the text box: Font, Size, B / I / U, then the colour row.
         Returns (font variable, size variable, the widgets whose clicks change the style)."""
         row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
         tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
         fam = tk.StringVar(d, value=family)
-        cb = ttk.Combobox(row, textvariable=fam, values=families, state="readonly", font=self.ui_font,
-                          width=min(34, max(22, len(family) + 2)))
+        cb = FontPicker(row, fam, families, self.ui_font, first or {}, width=min(32, max(22, len(family) + 1)))
         cb.pack(side="left", padx=(6, 14))
         tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
         size = tk.StringVar(d, value=size_value)
