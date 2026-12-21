@@ -33,7 +33,8 @@ USING IT
   - Convert to B/W: text and lines become pure black on white, pictures black and white - scans
     like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
   - Remove Watermark: removes watermarks that PDF programs add over or under the page - marked
-    watermarks (Acrobat and most tools), watermark layers, see-through text or pictures, and big
+    watermarks (Acrobat and most tools), watermark layers, see-through text, pictures or lettering
+    turned into shapes, and big
     pale slanted text like DRAFT. Pages chosen like in Delete. A watermark that is part of a
     scanned picture can't be removed this way: use Erase Content.
 

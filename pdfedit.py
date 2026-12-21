@@ -2156,6 +2156,7 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
 
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
+WM_SHAPES = 5           # see-through shapes in at most 2 colours, at least this many: lettering turned into outlines
 
 def _content_ops(data):
     """Content stream -> [(op, operand tokens, start, end)], where start..end covers the operands and the
@@ -2220,7 +2221,9 @@ def strip_watermarks(doc, page, shared=()):
         if not data: continue
         ops = _content_ops(data)
         cut = []                                           # (start, end) ranges to remove
-        state = dict(alpha=1.0, rot=False, light=0.0)
+        shapes = []                                        # see-through shapes: (start, end, colour)
+        path_start, clip = None, False
+        state = dict(alpha=1.0, salpha=1.0, rot=False, light=0.0, colour=(0,))
         stack = []
         k = 0
         bt = None                                          # current text object: start, info
@@ -2248,13 +2251,24 @@ def strip_watermarks(doc, page, shared=()):
             elif op == b"gs" and args:
                 ca, CA = gs_alpha(args[0][1][1:].decode("latin-1"))
                 if ca is not None: state["alpha"] = ca
+                if CA is not None: state["salpha"] = CA
             elif op in (b"g", b"rg", b"k", b"sc", b"scn") and args:
                 vals = [v for v in (_num(t) for t in args) if v is not None]
+                if vals: state["colour"] = tuple(round(v, 2) for v in vals)
                 if vals:
                     if op == b"k" and len(vals) == 4:
                         state["light"] = (1 - vals[3]) * (1 - sum(vals[:3]) / 3)
                     else:
                         state["light"] = sum(vals) / len(vals)
+            elif op in (b"m", b"re") and path_start is None:
+                path_start, clip = start, False                # a shape begins
+            elif op in (b"W", b"W*"):
+                clip = True                                    # a clipping outline: never removed
+            elif op in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"n"):
+                if path_start is not None and op != b"n" and not clip:
+                    a = state["salpha"] if op in (b"S", b"s") else state["alpha"]
+                    if a < 0.95: shapes.append((path_start, end, state["colour"]))
+                path_start = None
             elif op == b"BT":
                 bt = dict(start=start, rot=state["rot"], size=0.0, shows=0)
             elif op == b"Tm" and bt is not None and len(args) == 6:
@@ -2282,6 +2296,8 @@ def strip_watermarks(doc, page, shared=()):
                 if (state["alpha"] < 0.95) or (not is_img and re.search(r"/Watermark\b", text)):
                     cut.append((start, end)); removed += 1
             k += 1
+        if len(shapes) >= WM_SHAPES and len({c for _, _, c in shapes}) <= 2:   # outlined see-through lettering
+            cut += [(s_, e_) for s_, e_, _ in shapes]; removed += 1
         if cut:
             out, pos = [], 0
             for s_, e_ in sorted(cut):
