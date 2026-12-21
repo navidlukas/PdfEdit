@@ -2815,10 +2815,19 @@ class App(tk.Tk):
         self.cv.yview_moveto((self.tops[i] - M) / float(self.cv.cget("scrollregion").split()[3]))
 
     def set_zoom(self, f):
+        """Zoom in or out around the middle of the window: the spot of the page in the middle stays there."""
         if not self.doc: return
-        pos = self.cv.yview()[0]
+        cw, ch = self.cv.winfo_width(), self.cv.winfo_height()
+        mx, my = self.cv.canvasx(cw / 2), self.cv.canvasy(ch / 2)
+        i = self.page_at(my) if self.tops else 0
+        old = self.zoom
+        px, py = (mx - self.lefts[i]) / old, (my - self.tops[i]) / old  # that spot, in page units
         self.zoom = self.actual if f is None else min(5, max(0.3, self.zoom * f))
-        self.draw(render=False); self.cv.yview_moveto(pos)            # instant: new layout, old pictures
+        self.draw(render=False)                                        # instant: new layout, old pictures
+        x0, y0, x1, y1 = (float(v) for v in str(self.cv.cget("scrollregion")).split())
+        nx, ny = self.lefts[i] + px * self.zoom, self.tops[i] + py * self.zoom
+        self.cv.xview_moveto(max(0.0, (nx - cw / 2) / max(1, x1 - x0)))
+        self.cv.yview_moveto(max(0.0, (ny - ch / 2) / max(1, y1 - y0)))
         # render once the zoom clicks stop (a fast mouse-wheel spin gives many steps: render only the last)
         if self._render_job: self.after_cancel(self._render_job)
         self._render_job = self.after(60, self._render_now)
