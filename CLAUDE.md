@@ -25,7 +25,9 @@
   `runtime\pythonw -I pdfedit.py`. Windows only; licence AGPL-3.0 (MuPDF).
 - Normal saves must never add, remove or change metadata; only Sanitize does.
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
-- Tabs: Edit (Add Text, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left, Rotate Right,
-  Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Contrast, Greyscale, Black & White, Shrink),
-  Security (Flatten, Unlock, Sanitize). Tooltips live in `TIPS` (tab tips under "tab <name>").
+- Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
+  edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
+  settings). Sections: Edit (Add Text, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
+  Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Contrast, Greyscale, Black & White,
+  Shrink), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "tab <name>").
 - The owner often asks for a mock-up first: show it before changing the app.

@@ -3737,6 +3737,105 @@ class Dialog(tk.Toplevel):
         center_on_screen(self, self.master.winfo_toplevel() if self.master else self, width=w, height=h, move_only=True)
 
 # ---------- tooltips: what a button or menu item does (mouse still on it for 3 seconds) ----------
+# ---------- tool icons (drawn from simple outline paths, sharp at any screen scale) ----------
+TOOL_ICONS = {
+    "Add Text": "M5 6h14M12 6v13M9 19h6", "Copy Area": "M8 8h11v11H8zM5 16V5h11",
+    "Erase": "M15 4l5 5-9 9H7l-3-3zM12 7l5 5",
+    "Smart Erase": "M15 4l5 5-9 9H7l-3-3zM12 7l5 5M20 16l.8 1.7 1.7.8-1.7.8L20 21l-.8-1.7-1.7-.8 1.7-.8z",
+    "Remove Watermark": "M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z",
+    "Rotate Left": "M4 8V3m0 5h5M4.5 8A8 8 0 1 1 6 18", "Rotate Right": "M20 8V3m0 5h-5M19.5 8A8 8 0 1 0 18 18",
+    "Auto Rotate": "M4 12a8 8 0 0 1 14-5l2 2M20 12a8 8 0 0 1-14 5l-2-2M20 4v5h-5M4 20v-5h5",
+    "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
+    "Auto Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
+    "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
+    "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
+    "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
+}
+
+def _icon_polylines(d):
+    """Outline path (M L H V C A Z, absolute and relative) -> list of point lists, in a 24 x 24 box."""
+    toks = re.findall(r"[MmLlHhVvCcAaZz]|-?\d*\.?\d+(?:e-?\d+)?", d)
+    out, cur, x, y, sx, sy, cmd, i = [], None, 0.0, 0.0, 0.0, 0.0, None, 0
+    def num():
+        nonlocal i
+        v = float(toks[i]); i += 1; return v
+    while i < len(toks):
+        if re.match(r"[A-Za-z]", toks[i]): cmd = toks[i]; i += 1
+        elif cmd is None: i += 1; continue
+        rel, c = cmd.islower(), cmd.upper()
+        if c == "Z":
+            if cur: cur.append((sx, sy))
+            x, y = sx, sy; cur = None; continue
+        if c == "M":
+            nx, ny = num(), num()
+            if rel: nx, ny = x + nx, y + ny
+            x, y, sx, sy = nx, ny, nx, ny; cur = [(x, y)]; out.append(cur)
+            cmd = "l" if rel else "L"; continue
+        if cur is None: cur = [(x, y)]; out.append(cur)
+        if c == "L":
+            nx, ny = num(), num()
+            if rel: nx, ny = x + nx, y + ny
+            x, y = nx, ny; cur.append((x, y))
+        elif c == "H":
+            nx = num(); x = x + nx if rel else nx; cur.append((x, y))
+        elif c == "V":
+            ny = num(); y = y + ny if rel else ny; cur.append((x, y))
+        elif c == "C":
+            p = [num() for _ in range(6)]
+            if rel: p = [p[k] + (x if k % 2 == 0 else y) for k in range(6)]
+            x0, y0 = x, y
+            for k in range(1, 13):
+                t = k / 12; u = 1 - t
+                cur.append((u**3*x0 + 3*u*u*t*p[0] + 3*u*t*t*p[2] + t**3*p[4], u**3*y0 + 3*u*u*t*p[1] + 3*u*t*t*p[3] + t**3*p[5]))
+            x, y = p[4], p[5]
+        elif c == "A":
+            rx, ry, _rot, large, sweep, nx, ny = num(), num(), num(), num(), num(), num(), num()
+            if rel: nx, ny = x + nx, y + ny
+            r = max(rx, 1e-6); dx, dy = (nx - x) / 2, (ny - y) / 2
+            h = math.hypot(dx, dy); r = max(r, h)
+            mx, my = (x + nx) / 2, (y + ny) / 2
+            off = math.sqrt(max(0.0, r*r - h*h)) * (1 if bool(large) != bool(sweep) else -1)
+            cx, cy = (mx - off * dy / h, my + off * dx / h) if h else (x, y)
+            a0, a1 = math.atan2(y - cy, x - cx), math.atan2(ny - cy, nx - cx)
+            da = a1 - a0
+            if sweep and da < 0: da += 2 * math.pi
+            if not sweep and da > 0: da -= 2 * math.pi
+            if h < 1e-9: da = 2 * math.pi if sweep else -2 * math.pi
+            steps = max(6, int(abs(da) * 10))
+            for k in range(1, steps + 1):
+                a = a0 + da * k / steps; cur.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+            x, y = nx, ny
+        else:
+            i += 1
+    return out
+
+def tool_icon(name, px, rgb, stroke=1.7):
+    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb')."""
+    from PIL import Image, ImageDraw
+    import io
+    s = 4 * px; f = s / 24
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+    col = tuple(int(rgb[k:k + 2], 16) for k in (1, 3, 5)) + (255,)
+    w = max(1, round(stroke * f))
+    for line in _icon_polylines(TOOL_ICONS[name]):
+        pts = [(px_ * f, py_ * f) for px_, py_ in line]
+        if len(pts) > 1: dr.line(pts, fill=col, width=w, joint="curve")
+        for qx, qy in (pts[0], pts[-1]):                   # round ends
+            dr.ellipse((qx - w / 2, qy - w / 2, qx + w / 2, qy + w / 2), fill=col)
+    b = io.BytesIO(); im.resize((px, px), Image.LANCZOS).save(b, "PNG")
+    return b.getvalue()
+
+TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
+    ("Edit", ("Add Text", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
+    ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
+    ("Quality", ("Clean Background", "Auto Contrast", "Greyscale", "Black & White", "Shrink")),
+    ("Security", ("Flatten", "Unlock", "Sanitize")),
+)
+TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
+TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
+
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
@@ -3854,47 +3953,17 @@ class App(tk.Tk):
                          ("−", lambda: self.set_zoom(1 / 1.2)), ("+", lambda: self.set_zoom(1.2)), ("1:1", lambda: self.set_zoom(None))]:
             b = tk.Button(bar, text=txt, command=cmd, relief="flat", padx=8, font=self.ui_font); self.bar_items.append(b)
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
-        # line 2: the tabs, centred; line 3: the chosen tab's functions, centred under them
-        tab_row = tk.Frame(self); tab_row.pack(fill="x")
-        tabs = tk.Frame(tab_row); tabs.pack(pady=(3, 0))
-        tool_row = tk.Frame(self); tool_row.pack(fill="x")
-        tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
-        self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Edit", [("Add Text", self.add_text_mode), ("Copy Area", self.copy_area_mode),
-                                                     ("Erase", self.erase), ("Smart Erase", self.erase_content),
-                                                     ("Remove Watermark", self.remove_watermark)]),
-                                           ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
-                                                     ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
-                                                     ("Delete", self.delete_pages)]),
-                                           ("Quality", [("Clean Background", self.clean_background), ("Auto Contrast", self.auto_contrast),
-                                                        ("Greyscale", lambda: self.convert_colour("gray")),
-                                                        ("Black & White", lambda: self.convert_colour("bw")), ("Shrink", self.shrink)]),
-                                           ("Security", [("Flatten", self.flatten), ("Unlock", self.remove_security),
-                                                         ("Sanitize", self.sanitize)]))):
-            if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
-            cell = tk.Frame(tabs); cell.pack(side="left")
-            lb = tk.Label(cell, text=name, font=self.ui_font, padx=10, pady=2, cursor="hand2")
-            lb.pack(); line = tk.Frame(cell, height=3); line.pack(fill="x", padx=8)
-            lb.bind("<Button-1>", lambda e, n=name: self.select_tab(n))
-            self.tabs[name] = (lb, line)
-            fr = self.tool_frames[name] = tk.Frame(tool_row)
-            for txt, cmd in tools:
-                b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
-                b.pack(side="left"); self.tool_buttons.append(b)
-                if txt in ("Erase", "Smart Erase", "Copy Area"): self.erase_btns[txt] = b
-                if txt == "Add Text": self.add_btn = b
+        # the tools: a floating panel on the left (build_tools, once the page view exists)
+        self.tool_buttons, self.erase_btns = [], {}
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
-        for b in self.bar_items + self.tool_buttons:
+        for b in self.bar_items:
             b.normal = (b.cget("bg"), b.cget("fg"))
             b.config(activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
             b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
             b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
         self.tip, self.tip_job = None, None
-        for b in self.bar_items + self.tool_buttons:
+        for b in self.bar_items:
             self.add_tip(b, TIPS.get(b.cget("text"), ""))
-        for name, (lb, _) in self.tabs.items():
-            self.add_tip(lb, TIPS.get("tab " + name, ""))
-        self.current_tab = None; self.select_tab("Edit")
         self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
@@ -3912,6 +3981,7 @@ class App(tk.Tk):
         self.hsb = tk.Scrollbar(self, orient="horizontal", command=self.cv.xview, width=22)
         self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
+        self.build_tools()
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
@@ -4686,7 +4756,7 @@ class App(tk.Tk):
         if self.adding: self.add_text_off()
         self.erase_kind = kind
         self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
-        self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # the chosen erase button is on
+        self.set_active(self.erase_btn, True)               # the chosen erase button is on
         if getattr(self, "pasting", None): self.paste_off()
         self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)" if kind == "Erase" else
                  "Copy Area: drag a box around what to copy   (Esc to cancel)" if kind == "Copy Area" else
@@ -4818,18 +4888,162 @@ class App(tk.Tk):
         self._note_until = 0
         if note: self.say(note)
 
-    def select_tab(self, name):
-        """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
-        if self.erasing and name != "Edit": self.erase_off()
-        if getattr(self, "adding", False) and name != "Edit": self.add_text_off()
-        if getattr(self, "pasting", None) and name != "Edit": self.paste_off()
-        for n, (lb, line) in self.tabs.items():
-            on = n == name
-            lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
-            line.config(bg=DIALOG_COLOR if on else lb.master.cget("bg"))
-            self.tool_frames[n].pack_forget()
-        self.tool_frames[name].pack(pady=(0, 3))
-        self.current_tab = name
+    # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
+
+    def build_tools(self):
+        cmds = {"Add Text": self.add_text_mode, "Copy Area": self.copy_area_mode, "Erase": self.erase,
+                "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
+                "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
+                "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
+                "Clean Background": self.clean_background, "Auto Contrast": self.auto_contrast,
+                "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
+                "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
+        PANEL_BG = "#FAF8F8"
+        px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
+        self.tool_icons = {}
+        def icon(name, rgb):
+            k = (name, rgb)
+            if k not in self.tool_icons: self.tool_icons[k] = tk.PhotoImage(data=tool_icon(name, px, rgb))
+            return self.tool_icons[k]
+        # the edge strip: always there, the mouse on it opens the panel
+        edge = self.tools_edge = tk.Frame(self, bg=DIALOG_COLOR, width=TOOLS_EDGE, cursor="hand2")
+        edge.place(in_=self.cv, x=0, y=0, width=TOOLS_EDGE, relheight=1)
+        edge.bind("<Enter>", lambda e: self.show_tools())
+        edge.bind("<Button-1>", lambda e: self.show_tools())
+        self.add_tip(edge, "Tools: move the mouse here")
+        # the panel (placed over the page view, so the view never changes size or position)
+        self.tools = tk.Frame(self, bg=PANEL_BG, highlightthickness=1, highlightbackground="#E4DFE0")
+        p = self.tools_inner = tk.Frame(self.tools, bg=PANEL_BG)          # (moves up and down with the wheel when
+        p.place(x=0, y=0, relwidth=1); self.tools_scroll = 0              #  the window is too low for all tools)
+        head = tk.Frame(p, bg=PANEL_BG); head.pack(fill="x", padx=8, pady=(8, 4))
+        tk.Label(head, text="Tools", bg=PANEL_BG, fg="#6E6A6B", font=self.ui_font).pack(side="left", padx=(6, 0))
+        self.pin_btn = tk.Button(head, compound="left", relief="flat", bd=0, padx=8, pady=2, font=self.ui_font, highlightthickness=0,
+                                 cursor="hand2", command=self.toggle_pin)
+        self.pin_btn.pack(side="right")
+        self.add_tip(self.pin_btn, "Pin: keep the tools open. Click again to let them hide.")
+        self.pin_icons = (icon("pin", "#6E6A6B"), icon("pin", DIALOG_COLOR))
+        self.tool_sections = {}
+        for name, tools in TOOL_SECTIONS:
+            sec = tk.Frame(p, bg=PANEL_BG); sec.pack(fill="x", padx=8, pady=(6, 0))
+            hdr = tk.Label(sec, text=name.upper() + "   \u25be", bg=PANEL_BG, fg="#6E6A6B", anchor="w", cursor="hand2",
+                           font=(self.ui_font.actual()["family"], max(7, self.ui_font.actual()["size"] - 2), "bold"))
+            hdr.pack(fill="x", padx=(8, 0), pady=(0, 2))
+            rows = tk.Frame(sec, bg=PANEL_BG); rows.pack(fill="x")
+            hdr.bind("<Button-1>", lambda e, n=name: self.toggle_section(n))
+            self.add_tip(hdr, TIPS.get("tab " + name, ""))
+            self.tool_sections[name] = (hdr, rows, True)
+            for t in tools:
+                b = tk.Button(rows, text="  " + t, anchor="w", compound="left", relief="flat", bd=0, padx=10, pady=4,
+                              highlightthickness=0,
+                              font=self.ui_font, bg=PANEL_BG, fg="#2A2627", cursor="hand2",
+                              activebackground=PRESS_BG, activeforeground=DIALOG_COLOR,
+                              command=lambda c=cmds[t]: self.tool_pick(c))
+                b.icons = (icon(t, "#5A4A4D"), icon(t, DIALOG_COLOR), icon(t, "#FFFFFF"))
+                b.config(image=b.icons[0]); b.tool = t
+                b.pack(fill="x")
+                b.normal = (PANEL_BG, "#2A2627")
+                b.bind("<Enter>", lambda e, b=b: self.hover_button(b), add="+")
+                b.bind("<Leave>", lambda e, b=b: self.unhover(b), add="+")
+                self.add_tip(b, TIPS.get(t, ""))
+                self.tool_buttons.append(b)
+                if t in ("Erase", "Smart Erase", "Copy Area"): self.erase_btns[t] = b
+                if t == "Add Text": self.add_btn = b
+        def wheel(e):
+            h, full = self.tools.winfo_height(), p.winfo_reqheight()
+            self.tools_scroll = min(0, max(h - full - 8, self.tools_scroll + (40 if e.delta > 0 else -40)))
+            p.place_configure(y=self.tools_scroll); return "break"
+        def bind_wheel(w):
+            w.bind("<MouseWheel>", wheel); w.bind("<Button-4>", lambda e: wheel(type("E", (), {"delta": 120})()))
+            w.bind("<Button-5>", lambda e: wheel(type("E", (), {"delta": -120})()))
+            for c in w.winfo_children(): bind_wheel(c)
+        bind_wheel(self.tools)
+        self.tools_shown, self.tools_x, self._tools_job = False, None, None
+        self.tools_pinned = bool(load_settings().get("tools_pinned"))
+        self.paint_pin()
+        if self.tools_pinned: self.after(50, lambda: self.show_tools(slide=False))
+
+    def tools_width(self):
+        self.tools_inner.update_idletasks()
+        return self.tools_inner.winfo_reqwidth() + 24
+
+    def show_tools(self, slide=True):
+        """Slide the panel in over the page (the page stays exactly where it is)."""
+        w = self.tools_width()
+        if not self.tools_shown:
+            self.tools_shown = True
+            self.tools.lift()
+            self.slide_tools(-w, 0, w, slide)
+        self.watch_tools()
+
+    def hide_tools(self, slide=True):
+        if not self.tools_shown or self.tools_pinned: return
+        self.tools_shown = False
+        w = self.tools_width()
+        self.slide_tools(self.tools_x if self.tools_x is not None else 0, -w, w, slide)
+
+    def slide_tools(self, x0, x1, w, slide):
+        if self._tools_job: self.after_cancel(self._tools_job); self._tools_job = None
+        start = time.time()
+        def step():
+            t = 1 if not slide else min(1, (time.time() - start) / TOOLS_SLIDE)
+            t = 1 - (1 - t) ** 3                                       # eases out
+            x = round(x0 + (x1 - x0) * t); self.tools_x = x
+            if x1 < 0 and t >= 1: self.tools.place_forget()
+            else: self.tools.place(in_=self.cv, x=x, y=0, width=w, relheight=1)
+            if t < 1: self._tools_job = self.after(12, step)
+            else: self._tools_job = None
+        step()
+
+    def watch_tools(self):
+        """While the panel is open: hide it once the mouse has left it (unless pinned, or a window or menu is open)."""
+        if getattr(self, "_tools_watch", None): return
+        def check():
+            self._tools_watch = None
+            if not self.tools_shown or self.tools_pinned: return
+            try:
+                mx, my = self.winfo_pointerxy()
+                x0, y0 = self.tools.winfo_rootx(), self.tools.winfo_rooty()
+                inside = x0 - 6 <= mx <= x0 + self.tools.winfo_width() + 12 and y0 - 6 <= my <= y0 + self.tools.winfo_height() + 6
+                busy = self.grab_current() is not None             # a window of PdfEdit is open
+            except tk.TclError:
+                return
+            if inside or busy:
+                self._tools_watch = self.after(150, check)
+            else:
+                self.hide_tools()
+        self._tools_watch = self.after(150, check)
+
+    def tool_pick(self, command):
+        """A tool was clicked: the panel slides away (unless pinned), then the tool starts."""
+        if not self.tools_pinned: self.hide_tools(slide=False)
+        command()
+
+    def toggle_pin(self):
+        self.tools_pinned = not self.tools_pinned
+        try: save_setting("tools_pinned", self.tools_pinned)
+        except Exception: pass
+        self.paint_pin()
+        if self.tools_pinned: self.show_tools()
+        else: self.watch_tools()
+
+    def paint_pin(self):
+        on = self.tools_pinned
+        self.pin_btn.config(text=" Pinned" if on else " Pin", image=self.pin_icons[1 if on else 0],
+                            bg=HOVER_BG if on else "#FAF8F8", fg=DIALOG_COLOR if on else "#6E6A6B",
+                            activebackground=PRESS_BG)
+
+    def toggle_section(self, name):
+        hdr, rows, open_ = self.tool_sections[name]
+        if open_: rows.pack_forget()
+        else: rows.pack(fill="x")
+        hdr.config(text=name.upper() + ("   \u25b8" if open_ else "   \u25be"))
+        self.tool_sections[name] = (hdr, rows, not open_)
+
+    def set_active(self, b, on):
+        """A tool button that stays 'on' while its mode is active (Erase, Add Text...): solid maroon."""
+        if not b: return
+        if on: b.config(bg=DIALOG_COLOR, fg="white", **({"image": b.icons[2]} if hasattr(b, "icons") else {}))
+        else: b.config(bg=b.normal[0], fg=b.normal[1], **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
 
     def add_tip(self, widget, text):
         """Show text under the mouse once it has rested on widget for TIP_DELAY without moving."""
@@ -4867,18 +5081,18 @@ class App(tk.Tk):
     def hover_button(self, b):
         if self.erasing and b is self.erase_btn: return     # erase mode on: its button keeps its maroon look
         if getattr(self, "adding", False) and b is self.add_btn: return
-        b.config(bg=HOVER_BG, fg=DIALOG_COLOR)
+        b.config(bg=HOVER_BG, fg=DIALOG_COLOR, **({"image": b.icons[1]} if hasattr(b, "icons") else {}))
 
     def unhover(self, b):
         """Mouse left a button: back to its normal look (Erase stays solid maroon while erasing)."""
         if (self.erasing and b is self.erase_btn) or (getattr(self, "adding", False) and b is self.add_btn):
-            b.config(bg=DIALOG_COLOR, fg="white")
-        else: b.config(bg=b.normal[0], fg=b.normal[1])
+            self.set_active(b, True)
+        else: b.config(bg=b.normal[0], fg=b.normal[1], **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
 
     def erase_off(self, note=None):
         self.erasing, self.erase_start = False, None
         self.cv.delete("erase"); self.cv.config(cursor="")
-        self.erase_btn.config(relief="flat", bg=self.erase_btn.normal[0], fg=self.erase_btn.normal[1])
+        self.set_active(self.erase_btn, False)
         self._note_until = 0
         if note: self.say(note)
 
@@ -5526,12 +5740,12 @@ class App(tk.Tk):
         if self.erasing: self.erase_off()
         if self.adding: return self.add_text_off("Add Text cancelled")
         self.adding = True; self.cv.delete("hl"); self.hl_item = None; self.cv.config(cursor="crosshair")
-        self.add_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")
+        self.set_active(self.add_btn, True)
         self.say("Add Text: click on the page where the text should start   (Esc to cancel)"); self._note_until = time.time() + 3600
 
     def add_text_off(self, note=None):
         self.adding = False; self.cv.config(cursor=""); self.cv.delete("guide")
-        self.add_btn.config(relief="flat", bg=self.add_btn.normal[0], fg=self.add_btn.normal[1])
+        self.set_active(self.add_btn, False)
         self._note_until = 0
         if note: self.say(note)
 

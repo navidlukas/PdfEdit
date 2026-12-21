@@ -19,7 +19,10 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
-  Below it four tabs (Edit, Page, Quality, Security), each with its own tools:
+  The tools are in a panel that floats over the left side of the page: move the mouse to the thin
+  maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
+  Pin (at the top of the panel) keeps it open. Its sections (Edit, Page, Quality, Security) can be
+  folded by clicking their names; with a small window the mouse wheel scrolls the panel.
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show
