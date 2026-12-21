@@ -558,9 +558,132 @@ def font_families():
     """Names of the font families in the fonts folder and installed on the computer, sorted."""
     return sorted({e.get("famname") or e["display"] for e in font_index() if e.get("famname")}, key=str.lower)
 
+DOC_FONTS = {}       # font list names of fonts found only inside the open PDF -> dict(doc, styles {(bold, italic): (xref, name)})
+_extra_previews = {} # such a font, made usable by the window (Windows) -> (family name for Tk, False)
+
+def stored_font_name(doc, xref):
+    """(family, bold, italic) read from inside a font stored in the PDF, or None. PDFs made by Word often
+    call their fonts 'CIDFont+F2': the font file itself still knows it is 'Times New Roman Bold'."""
+    try:
+        from io import BytesIO
+        _, ext, _, buf = doc.extract_font(xref)
+        if not buf: return None
+        if ext in ("ttf", "otf"):
+            from fontTools.ttLib import TTFont
+            tt = TTFont(BytesIO(buf), lazy=True); get = lambda k: tt["name"].getDebugName(k) or ""
+            fam = get(16) or get(1)
+            os2 = tt["OS/2"] if "OS/2" in tt else None
+            sub = (get(17) or get(2)).lower()
+            bold = (os2.usWeightClass >= 600) if os2 else "bold" in sub
+            italic = bool(os2 and os2.fsSelection & 1) or "italic" in sub or "oblique" in sub
+            return (fam, bold, italic) if fam else None
+        if ext == "cff":
+            from fontTools.cffLib import CFFFontSet
+            c = CFFFontSet(); c.decompile(BytesIO(buf), None); top = c[c.fontNames[0]]
+            full = getattr(top, "FullName", "") or c.fontNames[0]
+            fam = getattr(top, "FamilyName", "") or re.split(r"[-,]", c.fontNames[0])[0]
+            return (fam, "bold" in full.lower(), "italic" in full.lower()) if fam else None
+    except Exception:
+        return None
+
+def doc_fonts(doc, top=3, max_pages=40):
+    """The fonts most used in the document, by number of letters, most used first: [(name in the font list,
+    'pc' | 'pdf' | 'standard')]. A family on this computer is listed under its installed name; one that is
+    only stored in the PDF gets its own entry (its letters are used for new text). Reads up to max_pages
+    pages spread over the document."""
+    n = len(doc)
+    pages = sorted({round(k * (n - 1) / max(1, max_pages - 1)) for k in range(min(n, max_pages))}) if n else []
+    real = {}                                          # font name used in the text -> (family, bold, italic, xref)
+    for pno in pages:
+        for xref, ext, ftype, basefont, *_ in doc[pno].get_fonts():
+            bf = re.sub(r"^[A-Z]{6}\+", "", basefont)
+            if norm(bf) in real or ext in ("n/a", "") or ftype == "Type3": continue
+            got = stored_font_name(doc, xref)
+            ob, oi = span_style({"font": bf, "flags": 0})
+            real[norm(bf)] = (got[0], got[1], got[2], xref) if got else (re.split(r"[-,]", bf)[0], ob, oi, xref)
+    by_family = {}                                     # the same, found by family ('Liberation Sans Narrow Regular')
+    for bf, v in real.items(): by_family.setdefault(family_of(bf), v)
+    count, sample, styles = {}, {}, {}
+    for pno in pages:
+        try: d = doc[pno].get_text("dict", flags=0)
+        except Exception: continue
+        for b in d.get("blocks", []):
+            for l in b.get("lines", []):
+                for sp in l.get("spans", []):
+                    k = len(sp["text"].replace(" ", ""))
+                    if not k: continue
+                    name = re.sub(r"^[A-Z]{6}\+", "", sp["font"])
+                    got = real.get(norm(name)) or by_family.get(family_of(name))   # (written with or without - and spaces)
+                    if got:
+                        fam, bo, it, xref = got
+                        if xref != real.get(norm(name), (0, 0, 0, None))[3]:    # found by family: style from the name
+                            bo, it = span_style(sp)
+                        styles.setdefault(fam, {}).setdefault((bo, it), (xref, name))
+                    else:
+                        fam = re.split(r"[-,]", name)[0]
+                    if not fam: continue
+                    count[fam] = count.get(fam, 0) + k
+                    sample.setdefault(fam, (name, sp.get("flags", 0)))
+    installed = {}
+    for e in font_index():
+        if e.get("famname"): installed.setdefault(norm(e["famname"]), e["famname"])
+    out, seen = [], set()
+    for fam in sorted(count, key=lambda f: -count[f]):
+        if norm(fam) in installed:                       # on this computer: its installed name
+            label, kind = installed[norm(fam)], "pc"
+        else:
+            f, e = find_font(*sample[fam])
+            if f and e and e.get("famname") and family_of(e["famname"]) == family_of(fam):
+                label, kind = e["famname"], "pc"
+            elif fam in styles:                          # only stored in the PDF
+                label, kind = f"{fam}  (in this PDF)", "pdf"
+                DOC_FONTS[label] = dict(doc=doc, styles=styles[fam])
+                preview_pdf_font(doc, label, styles[fam])
+            else:
+                label, kind = fam, "standard"
+        if label in seen: continue
+        seen.add(label); out.append((label, kind))
+        if len(out) == top: break
+    return out
+
+def preview_pdf_font(doc, label, styles):
+    """Windows: let the window show a font that is only stored in the PDF (in the font list and text box)."""
+    if sys.platform != "win32" or label in _extra_previews: return
+    xref, bf = styles.get((False, False)) or next(iter(styles.values()))
+    try:
+        import ctypes, tempfile
+        name, ext, _, buf = doc.extract_font(xref)
+        if ext not in ("ttf", "otf") or not buf: return
+        path = os.path.join(tempfile.gettempdir(), f"pdfedit-preview-{abs(hash((label, len(buf))))}.{ext}")
+        with open(path, "wb") as fh: fh.write(buf)
+        from fontTools.ttLib import TTFont
+        gdi = TTFont(path, lazy=True)["name"].getDebugName(1)
+        if gdi and ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
+            _extra_previews[label] = (gdi, False)
+            if hasattr(FontPicker, "_tk"): del FontPicker._tk     # look again at the fonts the window can use
+    except Exception:
+        pass
+
+def pdf_font_for(label, bold, italic):
+    """(Font, name) from a font stored in the PDF, closest style; None if it can't be loaded."""
+    got = DOC_FONTS.get(label)
+    if not got: return None
+    st = got["styles"]
+    key = min(st, key=lambda k: (k[0] != bold) * 2 + (k[1] != italic))
+    xref, bf = st[key]
+    try:
+        f = embedded_font(got["doc"], xref, bf)
+        return (f, bf + " (from this PDF)") if f else None
+    except Exception:
+        return None
+
 def font_for(family, bold, italic):
     """pymupdf Font for a family name and style (from the fonts folder / installed fonts), or the built-in
     standard PDF font that looks most like it. Returns (Font, readable name)."""
+    if family in DOC_FONTS:                                 # a font only stored in the open PDF
+        got = pdf_font_for(family, bold, italic)
+        if got: return got
+        family = family.split("  (")[0]
     want_w = 700 if bold else 400
     cands = [e for e in font_index() if (e.get("famname") or "") == family]
     for e in sorted(cands, key=lambda e: (abs(e["weight"] - want_w) + 300 * (e["italic"] != italic), e["variable"], e["rank"])):
@@ -3034,6 +3157,7 @@ def family_previews():
     for e in font_index():
         f = e.get("famname")
         if f and f not in out: out[f] = (e.get("gdi") or f, e.get("symbol", False))
+    out.update(_extra_previews)
     return out
 
 _private_fonts = False
@@ -3067,7 +3191,7 @@ class FontPicker(tk.Frame):
         self.arrow = tk.Label(self, text="\u25be", font=ui_font, bg="white", padx=4)
         self.arrow.pack(side="right")
         for w in (self, self.lab, self.arrow): w.bind("<Button-1>", lambda e: self.open_safely())
-        self.fonts, self.pop = {}, None
+        self.fonts, self.pop = {}, None              # (a None in values is the separator line)
         self.size = abs(ui_font.actual()["size"]) + 2
 
     def tk_family(self, name):
@@ -3083,7 +3207,9 @@ class FontPicker(tk.Frame):
             if not hasattr(FontPicker, "_tk"):
                 FontPicker._tk = {f.lower() for f in tkfont.families()}; FontPicker._prev = family_previews()
             gdi, symbol = FontPicker._prev.get(fam, (fam, False))
-            pick = next((n for n in (gdi, fam) if n.lower() in FontPicker._tk), None)
+            alike = {"times": "Times New Roman", "timesroman": "Times New Roman", "helvetica": "Arial",
+                     "arial": "Arial", "courier": "Courier New", "symbol": "Symbol"}.get(norm(fam), "")   # standard PDF fonts
+            pick = next((n for n in (gdi, fam, alike) if n and n.lower() in FontPicker._tk), None)
             self.fonts[name] = ((tkfont.Font(family=pick, size=self.size), True) if pick and not symbol
                                 else (self.ui_font, False))
         return self.fonts[name]
@@ -3129,13 +3255,14 @@ class FontPicker(tk.Frame):
         self.drawn = set(); p.update_idletasks()
         cv.yview_moveto(max(0, self.hot - rows // 2) / max(1, len(self.values)))
         self.draw()
-        cv.bind("<Motion>", lambda e: self.set_hot(int(cv.canvasy(e.y) // rh), see=False))
+        cv.bind("<Motion>", lambda e: self.values[min(len(self.values) - 1, int(cv.canvasy(e.y) // rh))] is not None
+                and self.set_hot(int(cv.canvasy(e.y) // rh), see=False))
         cv.bind("<Button-1>", lambda e: self.choose(int(cv.canvasy(e.y) // rh)))
         for wdg in (cv, p):
             wdg.bind("<MouseWheel>", lambda e: self.scroll("scroll", -1 if e.delta > 0 else 1, "units"))
             wdg.bind("<Button-4>", lambda e: self.scroll("scroll", -1, "units"))
             wdg.bind("<Button-5>", lambda e: self.scroll("scroll", 1, "units"))
-        p.bind("<Up>", lambda e: self.set_hot(self.hot - 1)); p.bind("<Down>", lambda e: self.set_hot(self.hot + 1))
+        p.bind("<Up>", lambda e: self.set_hot(self.hot - 1, step=-1)); p.bind("<Down>", lambda e: self.set_hot(self.hot + 1, step=1))
         p.bind("<Prior>", lambda e: self.set_hot(self.hot - self.rows)); p.bind("<Next>", lambda e: self.set_hot(self.hot + self.rows))
         p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: self.close())
         p.bind("<Key>", self.jump)
@@ -3168,6 +3295,8 @@ class FontPicker(tk.Frame):
         for k in range(max(0, a), min(len(self.values), b + 1)):
             if k in self.drawn: continue
             self.drawn.add(k); name = self.values[k]
+            if name is None:                                 # the line between the document's fonts and the rest
+                cv.create_line(6, k * rh + rh / 2, 4000, k * rh + rh / 2, fill="#999", tags="sep"); continue
             f, own = self.font_of(name)
             cv.create_rectangle(0, k * rh, 4000, (k + 1) * rh, outline="", fill="white", tags=(f"bg{k}", "bg"))
             cv.create_text(8, k * rh + rh / 2, text=name, font=f, anchor="w", fill="black" if own else "#555", tags=f"t{k}")
@@ -3176,8 +3305,11 @@ class FontPicker(tk.Frame):
     def paint_hot(self):
         self.cv.itemconfigure("bg", fill="white"); self.cv.itemconfigure(f"bg{self.hot}", fill=HOVER_BG)
 
-    def set_hot(self, k, see=True):
-        k = max(0, min(len(self.values) - 1, k)); self.hot = k
+    def set_hot(self, k, see=True, step=1):
+        k = max(0, min(len(self.values) - 1, k))
+        if self.values[k] is None:                           # never on the separator
+            k = k + step if 0 <= k + step < len(self.values) else k - step
+        self.hot = k
         if see:
             rh, top_, h = self.rowh, self.cv.canvasy(0), self.cv.winfo_height()
             if k * rh < top_: self.cv.yview_moveto(k * rh / (rh * len(self.values)))
@@ -3191,10 +3323,12 @@ class FontPicker(tk.Frame):
         n = len(self.values)
         for d in range(1, n + 1):
             k = (self.hot + d) % n
-            if self.values[k].lower().startswith(c): return self.set_hot(k)
+            if self.values[k] and self.values[k].lower().startswith(c): return self.set_hot(k)
 
     def choose(self, k):
-        if 0 <= k < len(self.values): self.var.set(self.values[k])
+        if 0 <= k < len(self.values):
+            if self.values[k] is None: return             # (the separator)
+            self.var.set(self.values[k])
         self.close()
 
     def close(self):
@@ -4289,7 +4423,8 @@ class App(tk.Tk):
         found = find_font(s["font"], s.get("flags", 0))[1]
         cur_name = (found.get("famname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
         current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
-        families = [current] + [f for f in (font_families() or []) if f != cur_name]
+        top = [f for f, _ in self.document_fonts() if f != cur_name]   # then the fonts this document uses most
+        families = [current] + top + [None] + [f for f in (font_families() or []) if f != cur_name and f not in top]
         fam, size, style_widgets, _ = self.text_controls(d, box, families, current, f"{size0:g}", {current: cur_name})
         info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=20, pady=(12, 0))
         detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70)
@@ -4953,6 +5088,15 @@ class App(tk.Tk):
         crow = box.colours(d); crow.pack(fill="x", padx=20, pady=(12, 0))
         return fam, size, list(row.winfo_children()) + list(sty.winfo_children()) + list(crow.winfo_children()), cb
 
+    def document_fonts(self):
+        """The 3 fonts this document uses most (worked out once per version of the document)."""
+        key = (id(self.doc), len(self.undo), len(self.redo), self.dirty)
+        if getattr(self, "_doc_fonts", (None,))[0] != key:
+            try: got = doc_fonts(self.doc)
+            except Exception: got = []
+            self._doc_fonts = (key, got)
+        return self._doc_fonts[1]
+
     def text_window_top(self, d, title):
         tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
         tk.Label(d, text="To style some words: select them, then click B, I, U or a colour.",
@@ -4971,9 +5115,11 @@ class App(tk.Tk):
         d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
         self.text_window_top(d, "What should the text say?")
         box = self.rich_box(d, colour=prev.get("rgb", (0, 0, 0))); box.tb.pack(fill="x", padx=20)
-        families = font_families() or ["Helvetica", "Times", "Courier"]
+        everything = font_families() or ["Helvetica", "Times", "Courier"]
+        top = [f for f, _ in self.document_fonts()]           # the fonts this document uses most, then a line
+        families = top + [None] + [f for f in everything if f not in top] if top else everything
         default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
-                        if f in families), families[0])
+                        if f in families), everything[0])
         fam, size, _, _ = self.text_controls(d, box, families, default, str(prev.get("size", 12)))
         err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
                        font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
