@@ -2506,6 +2506,77 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
                     pass
         if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
 
+# ---------- Clean Background (Page tab): scanned paper to pure white, specks removed ----------
+CLEAN_WHITE = 0.88      # after evening out the paper: lighter than this (of white) becomes pure white
+CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels around it (2 mm) is a lone speck
+CLEAN_SCAN = 0.5        # a picture covering at least this share of the page counts as the scan
+
+def _clean_scan(im, dpi=300):
+    """Yellowish or grey scanned paper to pure white, uneven lighting evened out, small specks removed.
+    Ink, lines, stamps and colours stay (colours are only freed of the paper's tint). dpi: the scan's
+    resolution (sets how small a speck is: a full stop in small print stays)."""
+    from PIL import Image, ImageFilter, ImageMath
+    w, h = im.size
+    s = min(1.0, 400 / max(w, h))                          # the paper colour, worked out on a small copy:
+    small = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.BOX)
+    bg = small.filter(ImageFilter.MaxFilter(7))              # ink taken away (lighter neighbours win),
+    bg = bg.filter(ImageFilter.MedianFilter(7)).filter(ImageFilter.GaussianBlur(3))   # smoothed
+    bg = bg.resize((w, h), Image.BILINEAR)
+    ev = getattr(ImageMath, "lambda_eval", None)
+    def even(a, b):                                         # a / paper * 255: the paper becomes white
+        if ev: return ev(lambda x: x["convert"](x["a"] * 255 / (x["b"] + 1), "L"), a=a, b=b)
+        return ImageMath.eval("convert(a * 255 / (b + 1), 'L')", a=a, b=b)
+    bands = [even(a, b) for a, b in zip(im.split(), bg.split())]
+    out = Image.merge(im.mode, bands) if len(bands) > 1 else bands[0]
+    lum = out.convert("L")
+    cut = round(255 * CLEAN_WHITE)
+    stretch = [min(255, round(v * 255 / cut)) for v in range(256)]   # the rest a little darker: crisp ink
+    out = out.point(stretch * len(bands))
+    white = Image.new(out.mode, out.size, (255,) * len(bands) if len(bands) > 1 else 255)
+    near = lum.point(lambda v: 255 if v >= cut else 0)               # near-white paper and faint dots: white
+    dark = lum.point(lambda v: 255 if v < cut else 0)                # specks: marks with few marks around
+    r = max(2, round(12 * dpi / 300))                                 # (about 2 mm around: the dot of an i has its
+                                                                      #  letter and neighbours close by, a speck doesn't)
+    lone = dark.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
+    from PIL import ImageChops
+    specks = ImageChops.darker(dark, lone).filter(ImageFilter.MaxFilter(3))   # both: a speck (with its soft edge)
+    out.paste(white, mask=near); out.paste(white, mask=specks)
+    return out
+
+def clean_background(doc, pages, progress=lambda text: None):
+    """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
+    paper and no specks. Returns the pages that had no scan (left alone)."""
+    from PIL import Image
+    skipped = []
+    for k, i in enumerate(pages, 1):
+        page, done = doc[i], False
+        area = abs(page.rect)
+        for im in page.get_images(full=True):
+            xref = im[0]
+            try:
+                rects = page.get_image_rects(xref)
+                if not rects or max(abs(r & page.rect) for r in rects) < CLEAN_SCAN * area: continue
+                if doc.xref_get_key(xref, "ImageMask")[1] == "true": continue
+                xref = _private_image(doc, page, xref)
+                pix = pymupdf.Pixmap(doc, xref)
+                if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+                if pix.n == 1: mode = "L"
+                else:
+                    if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    mode = "RGB"
+                if pix.n != (1 if mode == "L" else 3): continue
+                pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                jpeg = im[8] in ("DCTDecode", "JPXDecode") or doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
+                inch = max(max(q.width, q.height) for q in rects) / 72
+                dpi = max(pix.width, pix.height) / inch if inch else 300
+                _set_image_pixels(doc, xref, _clean_scan(pic, dpi), jpeg, False, quality=85)
+                done = True
+            except Exception:
+                continue
+        if not done: skipped.append(i)
+        progress(f"Page {k} / {len(pages)}\u2026")
+    return skipped
+
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
 WM_SHAPES = 5           # see-through shapes in at most 2 colours, at least this many: lettering turned into outlines
@@ -3555,6 +3626,8 @@ TIPS = {
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
     "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
+    "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
+                        "Text, lines, stamps and colours stay.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
@@ -3663,7 +3736,7 @@ class App(tk.Tk):
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
                                                      ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
-                                                     ("Delete", self.delete_pages)]),
+                                                     ("Clean Background", self.clean_background), ("Delete", self.delete_pages)]),
                                            ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
                                                          ("Sanitize", self.sanitize)]))):
             if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
@@ -5184,6 +5257,48 @@ class App(tk.Tk):
         self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
                  + f" converted to {what}.   (Undo to revert)")
         self._note_until = time.time() + 8
+
+    def clean_background(self):
+        """Page > Clean Background: scanned pages get pure white paper without specks. Pages chosen like in
+        Delete (one page, ranges, several, or all)."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        n, title = len(self.doc), "Clean Background"
+        if n == 1:
+            chosen = [1]
+        else:
+            def action(k, every, pages):
+                return f"Clean all {k} pages" if every else f"Clean page {pages[0]}" if k == 1 else f"Clean {k} pages"
+            chosen = self.ask_pages(title, "Which pages should get a clean white background?", action,
+                                    "For scanned pages: yellowish or grey paper becomes pure white and dots and specks "
+                                    "go. Text, lines, stamps and colours stay. You can Undo until you save.",
+                                    allow_all=True, verb="clean", plain="Clean")
+            if not chosen: return
+        pages = [p - 1 for p in chosen]
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        try:
+            skipped = clean_background(self.doc, pages, progress)
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            try: self.doc = pymupdf.open("pdf", snap[0])
+            except Exception: pass
+            reset_cache(); self.reset()
+            return self.error(title, f"Could not clean the background:\n{e}")
+        self.config(cursor="")
+        done = [p for p in pages if p not in skipped]
+        if not done:
+            self.dirty = was_dirty
+            return self.say(("This page has" if len(pages) == 1 else "These pages have") +
+                            " no scanned background: nothing to clean.")
+        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.reset_keep_view()
+        msg = (f"All {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done]).capitalize()) + \
+              " cleaned: white background, specks removed."
+        if skipped: msg += (f"  ({describe_pages([p + 1 for p in skipped]).capitalize()} had no scan: left as "
+                            + ("it was.)" if len(skipped) == 1 else "they were.)"))
+        self.say(msg + "   (Undo to revert)"); self._note_until = time.time() + 10
 
     def remove_watermark(self):
         """Home > Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
