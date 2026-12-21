@@ -2510,6 +2510,7 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
 CLEAN_WHITE = 0.88      # after evening out the paper: lighter than this (of white) becomes pure white
 CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels around it (2 mm) is a lone speck
 CLEAN_SCAN = 0.5        # a picture covering at least this share of the page counts as the scan
+CLEAN_FAINT = 0.15      # a faint grey mark (touching no dark ink) with less than this share of marks around is removed
 CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
 
 def _clean_scan(im, dpi=300):
@@ -2562,7 +2563,19 @@ def _clean_scan(im, dpi=300):
     lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
     lone = ImageChops.subtract(lone, lines)                 # (the lines themselves stay)
     specks = ImageChops.darker(dark, lone).filter(ImageFilter.MaxFilter(3))
-    out.paste(white, mask=near); out.paste(white, mask=specks)
+    # faint grey streaks: long, light lines that touch no dark ink - the shadow of the paper's edge, folds,
+    # scanner glass marks. Printed lines are dark (and their soft edges touch them), so they stay.
+    ink = lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(5))
+    faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if 150 <= v < cut else 0), grey), ink)
+    def faint_along(box):
+        core = faint.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > 150 else 0)
+        return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)
+    streaks = ImageChops.darker(ImageChops.lighter(faint_along((L, 0)), faint_along((0, L))), faint)
+    # and short faint marks on their own (pieces of such streaks, smudges): faint, grey, with little around
+    sparse = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
+    streaks = ImageChops.lighter(streaks, ImageChops.darker(faint, sparse))
+    streaks = ImageChops.subtract(streaks.filter(ImageFilter.MaxFilter(3)), ink)
+    out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks)
     return out
 
 def clean_background(doc, pages, progress=lambda text: None):
