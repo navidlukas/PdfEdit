@@ -3178,6 +3178,63 @@ def shrink_large(doc, target, colour, progress, levels, base, items, password=No
       workers.close()
     return doc, after, level
 
+# ---------- Downsample (pictures to a chosen resolution and JPEG quality) ----------
+DOWNSAMPLE_DPIS = (300, 200, 150, 96, 72)   # the quick choices; any other number can be typed
+DOWNSAMPLE_DPI, DOWNSAMPLE_QUALITY = 150, 75
+DOWNSAMPLE_MIN = 72 / 2.54                  # pt: pictures shown smaller than 1 cm (icons, small logos) are left alone
+DOWNSAMPLE_SAMPLE = 4                       # pictures encoded to estimate the new size
+DOWNSAMPLE_CACHE_DPI = 300                  # sample pictures are kept at most this sharp (memory)
+
+def downsample_items(doc, pages):
+    """Pictures on these pages (0-based) that Downsample may change, without decoding them:
+    [(xref, shown dpi, stored size, black and white)], and how many were left alone because they are also
+    shown on other pages (changing them would change those pages too). Stencil masks, pictures under 64
+    pixels and pictures shown smaller than 1 cm are skipped."""
+    pages = set(pages)
+    shown, used = {}, {}
+    for i, page in enumerate(doc):
+        for im in page.get_image_info(xrefs=True):
+            x = im.get("xref", 0)
+            if not x: continue
+            r = pymupdf.Rect(im["bbox"]); w, h = abs(r.width), abs(r.height)
+            prev = shown.get(x)
+            shown[x] = (max(prev[0], w), max(prev[1], h)) if prev else (w, h)
+            used.setdefault(x, set()).add(i)
+    out, shared = [], 0
+    for x, (w_pt, h_pt) in shown.items():
+        if not used[x] & pages: continue
+        try:
+            if doc.xref_get_key(x, "ImageMask")[1] == "true" or max(w_pt, h_pt) < DOWNSAMPLE_MIN: continue
+            w, h = int(doc.xref_get_key(x, "Width")[1]), int(doc.xref_get_key(x, "Height")[1])
+            if w < 64 or h < 64: continue
+            if used[x] - pages: shared += 1; continue
+            flt = doc.xref_get_key(x, "Filter")[1]
+            bw = doc.xref_get_key(x, "BitsPerComponent")[1] == "1" or "CCITTFax" in flt or "JBIG2" in flt
+            out.append((x, max(w / (w_pt / 72), h / (h_pt / 72)), stored_length(doc, x), bw))
+        except Exception:
+            continue
+    return out, shared
+
+def downsample_doc(doc, items, dpi, quality, progress=lambda text: None, password=None):
+    """Reduce every picture in items sharper than dpi to dpi: JPEG at quality, black-and-white pictures stay
+    lossless black and white. A picture that would come out larger keeps its original. Transparency (soft
+    masks) is kept. Returns [(xref, old size, new size)] of the pictures changed."""
+    todo = [it for it in items if it[1] > dpi * 1.05]
+    workers = Workers(doc, password, jobs=len(todo))
+    def local(a):
+        img = decode_image(doc, a[0])
+        return None if img is None else encode_image(img, a[1], a[2], a[3], a[4])
+    done = []
+    try:
+        encs = workers.map(_w_encode, local, [(x, d, dpi, quality, "bw" if bw else "color") for x, d, _, bw in todo])
+        for i, ((x, d, old, bw), enc) in enumerate(zip(todo, encs), 1):
+            if i % 3 == 1 or i == len(todo): progress(f"Pictures {i} / {len(todo)} at {dpi} dpi\u2026")
+            if enc is None or len(enc[0]) >= old: continue          # no gain: keep the original
+            apply_plan(doc, {x: enc}); done.append((x, old, len(enc[0])))
+    finally:
+        workers.close()
+    return done
+
 def flatten_page_jpeg(page, dpi, quality):
     """One page as a picture at this resolution, in whichever format is smallest (Flatten with a size limit):
     pages with only text and drawings as a picture with few colours (black and white from 200 dpi, 16 greys
@@ -3766,7 +3823,8 @@ TOOL_ICONS = {
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
     "Auto Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
-    "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
+    "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
@@ -3945,7 +4003,7 @@ def badge_icon(kind, px):
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
-    ("Quality", ("Clean Background", "Auto Contrast", "Greyscale", "Black & White", "Shrink")),
+    ("Quality", ("Clean Background", "Auto Contrast", "Greyscale", "Black & White", "Shrink", "Downsample")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
@@ -3978,6 +4036,7 @@ TIPS = {
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
     "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
     "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
+    "Downsample": "Choose the resolution (dpi) and quality of the pictures yourself, and see the new file size before you apply it. Text is not changed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
     "Unlock": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
     "Sanitize": "Remove all hidden document information: title, author, dates, program names, XMP data and the file ID. Takes effect when you save.",
@@ -5257,7 +5316,7 @@ class App(tk.Tk):
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
                 "Clean Background": self.clean_background, "Auto Contrast": self.auto_contrast,
                 "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
-                "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
+                "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
         self.tool_icons = {}
         def icon(name, rgb):
@@ -5865,6 +5924,223 @@ class App(tk.Tk):
                                 f"The smallest PdfEdit can make it is about {nice_mb(after)} ({what}).\n\n"
                                 "Save to keep it, or Undo to go back.", parent=self)
         self.say(msg); self._note_until = time.time() + 12
+
+    def downsample(self):
+        """Downsample: pictures to a chosen resolution (dpi) and JPEG quality, on the current page (or the pages
+        typed, or all pages), with an estimate of the new file size before anything changes."""
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        doc, n, cur = self.doc, len(self.doc), self.current() + 1
+        self.config(cursor="watch"); self.update_idletasks()
+        try: now = pdf_size(doc)
+        finally: self.config(cursor="")
+        disk = os.path.getsize(self.path) if self.path and os.path.exists(self.path) and not self.dirty else now
+        F, B = self.ui_font, self.ui_bold
+        d = Dialog(self); d.title("Downsample - PdfEdit"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="Downsample pictures", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
+        summary = tk.Label(d, text="", font=F, fg="#555", anchor="w"); summary.pack(fill="x", padx=24)
+        small = (F.actual()["family"], max(7, F.actual()["size"] - 2), "bold")
+        def section(text):
+            tk.Label(d, text=" ".join(text.upper()), font=small, fg=MUTED, anchor="w").pack(fill="x", padx=24, pady=(18, 8))
+        # resolution: quick choices, or a number typed in
+        section("Resolution")
+        dpi_v, own = tk.IntVar(d, value=DOWNSAMPLE_DPI), tk.StringVar(d)
+        row = tk.Frame(d); row.pack(fill="x", padx=24)
+        chips = {}
+        def paint_chips():
+            for v, b in chips.items():
+                on = not own.get().strip() and v == dpi_v.get()
+                b.config(font=B if on else F, bg=HOVER_BG if on else "white", fg=DIALOG_COLOR if on else TEXT,
+                         highlightbackground=DIALOG_COLOR if on else BORDER)
+        def pick(v): own.set(""); dpi_v.set(v); paint_chips(); changed()
+        for v in DOWNSAMPLE_DPIS:
+            b = tk.Button(row, text=str(v), width=4, relief="flat", bd=0, overrelief="flat", pady=5, highlightthickness=1,
+                          activebackground=PRESS_BG, activeforeground=DIALOG_COLOR, cursor="hand2", command=lambda v=v: pick(v))
+            b.no_style = True; b.pack(side="left", padx=(0, 6)); chips[v] = b
+        tk.Label(row, text="or", font=F, fg="#555").pack(side="left", padx=6)
+        own_en = tk.Entry(row, textvariable=own, width=5, font=F, justify="center"); own_en.pack(side="left", ipady=1)
+        tk.Label(row, text="dpi", font=F, fg="#555").pack(side="left", padx=(6, 0))
+        dpi_note = tk.Label(d, text="", font=F, fg="#777", anchor="w"); dpi_note.pack(fill="x", padx=24, pady=(6, 0))
+        DPI_NOTE = "Pictures already at or below this stay as they are."
+        # quality: a slider from 1 to 100 with four marks
+        section("Quality")
+        q_v = tk.IntVar(d, value=DOWNSAMPLE_QUALITY)
+        k = max(1.0, F.metrics("linespace") / 17)
+        W, H = round(F.measure("0") * 50), round(F.metrics("linespace") * 2.9)
+        cv = tk.Canvas(d, width=W + F.measure("1000") + 12, height=H, highlightthickness=0, takefocus=1, cursor="hand2")
+        cv.pack(anchor="w", padx=24)
+        x0, x1, y = round(10 * k), W - round(10 * k), round(12 * k)
+        def xq(v): return x0 + (x1 - x0) * v / 100
+        def draw_slider():
+            cv.delete("all"); q = q_v.get()
+            cv.create_line(x0, y, x1, y, width=round(4 * k), fill=BORDER, capstyle="round")
+            cv.create_line(x0, y, xq(q), y, width=round(4 * k), fill=DIALOG_COLOR, capstyle="round")
+            r = round(9 * k)
+            cv.create_oval(xq(q) - r, y - r, xq(q) + r, y + r, fill="white", outline=DIALOG_COLOR, width=max(2, round(2 * k)))
+            cv.create_text(W + round(8 * k), y, text=str(q), font=B, fill=DIALOG_COLOR, anchor="w")
+            near = min((25, 50, 75, 100), key=lambda m: abs(m - q))
+            for m, name in ((25, "Low"), (50, "Medium"), (75, "High"), (100, "Maximum")):
+                cv.create_line(xq(m), y + round(13 * k), xq(m), y + round(17 * k), fill="#B5AEAF")
+                cv.create_text(xq(m), y + round(17 * k) + F.metrics("linespace") * 0.65, text=name, font=F,
+                               fill=DIALOG_COLOR if m == near and abs(m - q) <= 5 else MUTED)
+        def set_q(v):
+            v = max(1, min(100, int(round(v))))
+            if v != q_v.get(): q_v.set(v); draw_slider(); changed()
+        def drag(e):
+            m = min((25, 50, 75, 100), key=lambda m: abs(xq(m) - e.x))
+            v = (e.x - x0) / (x1 - x0) * 100
+            set_q(m if abs(xq(m) - e.x) <= 4 * k else v)          # the marks hold the knob a little
+        cv.bind("<Button-1>", lambda e: (cv.focus_set(), drag(e))); cv.bind("<B1-Motion>", drag)
+        for key, step in (("<Left>", -1), ("<Right>", 1), ("<Down>", -1), ("<Up>", 1), ("<Prior>", 10), ("<Next>", -10)):
+            cv.bind(key, lambda e, s=step: set_q(q_v.get() + s))
+        draw_slider()
+        # pages: the current page, the pages typed, or all pages
+        section("Pages")
+        pv, pages_v = tk.StringVar(d, value="some"), tk.StringVar(d, value=str(cur))
+        tk.Radiobutton(d, text="All pages", variable=pv, value="all", font=F, anchor="w",
+                       command=lambda: changed()).pack(fill="x", padx=24)
+        pr = tk.Frame(d); pr.pack(fill="x", padx=24, pady=(4, 0))
+        tk.Radiobutton(pr, text="Pages", variable=pv, value="some", font=F,
+                       command=lambda: (pages_en.focus_set(), changed())).pack(side="left")
+        pages_en = tk.Entry(pr, textvariable=pages_v, width=14, font=F); pages_en.pack(side="left", padx=(8, 0), ipady=1)
+        pages_hint = tk.Label(pr, text="e.g. 1-3, 7", font=F, fg="#777"); pages_hint.pack(side="left", padx=(8, 0))
+        # the estimate
+        card = tk.Frame(d, bd=1, relief="groove"); card.pack(fill="x", padx=24, pady=(20, 0))
+        inner = tk.Frame(card); inner.pack(fill="x", padx=14, pady=10)
+        tk.Label(inner, text="Estimated size", font=F, fg="#555").pack(side="left")
+        est_lbl = tk.Label(inner, text="", font=B); est_lbl.pack(side="left", padx=(8, 0))
+        gain_lbl = tk.Label(inner, text="", font=B, fg=SUCCESS); gain_lbl.pack(side="right")
+        tk.Label(d, text="Text and drawings are not changed. Undo brings the pictures back.", font=F, fg="#777",
+                 anchor="w").pack(fill="x", padx=24, pady=(8, 0))
+        bf = self.footer(d, gap=18)
+        tk.Button(bf, text="Cancel", width=10, font=F, command=d.destroy).pack(side="right", padx=(8, 0))
+        go_btn = tk.Button(bf, text="Downsample", width=12, font=B); go_btn.primary = True; go_btn.pack(side="right")
+        # --- reading the choices, and the estimate (worked out a moment after a change, from a few pictures) ---
+        state = {"items": None, "pages": None, "job": None, "run": 0, "cache": {}}
+        def chosen_dpi():
+            t = own.get().strip()
+            if not t: return dpi_v.get()
+            try: v = int(float(t.replace(",", ".")))
+            except ValueError: return None
+            return v if 20 <= v <= 1200 else None
+        def chosen_pages():
+            if pv.get() == "all": return list(range(n))
+            try: return [p - 1 for p in parse_pages(pages_v.get(), n, allow_all=True, verb="downsample")]
+            except ValueError as e: return str(e)
+        def changed(*_):
+            paint_chips()
+            if state["job"]: d.after_cancel(state["job"])
+            state["run"] += 1
+            est_lbl.config(text="\u2026"); gain_lbl.config(text="")
+            state["job"] = d.after(250, estimate)
+        def say_nothing(text):
+            est_lbl.config(text=text, font=F, fg=MUTED); gain_lbl.config(text=""); go_btn.config(state="disabled")
+        def estimate():
+            state["job"] = None; run = state["run"]
+            dpi, pages = chosen_dpi(), chosen_pages()
+            if isinstance(pages, str):
+                pages_hint.config(text=pages[0].upper() + pages[1:], fg=ERROR); summary.config(text="")
+                return say_nothing("\u2014")
+            pages_hint.config(text="e.g. 1-3, 7", fg="#777")
+            if state["pages"] != pages:
+                state["items"], state["shared"] = downsample_items(doc, pages); state["pages"] = pages
+            items, shared = state["items"], state["shared"]
+            where = "all pages" if len(pages) == n and n > 1 else describe_pages([p + 1 for p in pages])
+            if items:
+                lo, hi = round(min(it[1] for it in items)), round(max(it[1] for it in items))
+                pics = f"{len(items)} picture" + ("s" if len(items) > 1 else "")
+                text = f"{where[0].upper() + where[1:]}: {pics}, " + (f"{lo} dpi" if lo == hi else f"{lo}\u2013{hi} dpi")
+            else:
+                text = f"No pictures to downsample on {where}"
+            if shared: text += f" ({shared} also on other pages, left alone)"
+            summary.config(text=text + f"  \u00b7  file now {nice_mb(disk)}")
+            if dpi is None:
+                dpi_note.config(text="Please enter a resolution between 20 and 1200 dpi.", fg=ERROR)
+                return say_nothing("\u2014")
+            dpi_note.config(text=DPI_NOTE, fg="#777")
+            todo = [it for it in items if it[1] > dpi * 1.05]
+            if not todo:
+                return say_nothing(f"no change: the pictures are already {dpi} dpi or less" if items else "no change")
+            go_btn.config(state="normal")
+            est_lbl.config(text="working it out\u2026", font=F, fg=MUTED)
+            sample = spread([(x, sd, old, bw) for x, sd, old, bw in todo], DOWNSAMPLE_SAMPLE)
+            from PIL import Image
+            imgs = []
+            for x, sd, old, bw in sample:                  # pictures decoded here (once), encoded in a thread
+                key = (x, sd > DOWNSAMPLE_CACHE_DPI and dpi > DOWNSAMPLE_CACHE_DPI)
+                if key not in state["cache"]:
+                    img = decode_image(doc, x); cap = sd
+                    if img is not None and sd > DOWNSAMPLE_CACHE_DPI and not key[1]:
+                        f = DOWNSAMPLE_CACHE_DPI / sd; cap = DOWNSAMPLE_CACHE_DPI
+                        img = img.resize((max(1, round(img.width * f)), max(1, round(img.height * f))), Image.LANCZOS)
+                    state["cache"][key] = (img, cap)
+                imgs.append(state["cache"][key])
+                d.update()
+                if run != state["run"] or not d.winfo_exists(): return
+            q, out = q_v.get(), {}
+            def work():
+                try:
+                    new = 0
+                    for (x, sd, old, bw), (img, cap) in zip(sample, imgs):
+                        enc = None if img is None else encode_image(img, cap, dpi, q, "bw" if bw else "color")
+                        new += old if enc is None else min(old, len(enc[0]))
+                    out["new"] = new
+                except Exception as e:
+                    out["err"] = e
+            import threading
+            t = threading.Thread(target=work, daemon=True); t.start()
+            def poll():
+                if not d.winfo_exists() or run != state["run"]: return
+                if t.is_alive(): return d.after(60, poll)
+                if "err" in out: return say_nothing("can't be worked out for these pictures")
+                s_old = sum(it[2] for it in sample) or 1
+                rest_old = sum(it[2] for it in todo) - sum(it[2] for it in sample)
+                new_total = out["new"] + rest_old * out["new"] / s_old
+                after = max(0, disk - sum(it[2] for it in todo) + new_total)
+                est_lbl.config(text="about " + nice_mb(after), font=B, fg=TEXT)
+                gain = round((1 - after / disk) * 100) if disk else 0
+                gain_lbl.config(text=f"{gain}% smaller" if gain >= 1 else "about the same size",
+                                fg=SUCCESS if gain >= 1 else MUTED)
+            poll()
+        own.trace_add("write", changed)
+        def typed_pages(*_):
+            pv.set("some"); changed()
+        pages_v.trace_add("write", typed_pages)
+        res = [None]
+        def ok(e=None):
+            dpi, pages = chosen_dpi(), chosen_pages()
+            if dpi is None or isinstance(pages, str) or str(go_btn.cget("state")) == "disabled": return
+            if state["pages"] != pages: state["items"], state["shared"] = downsample_items(doc, pages)
+            res[0] = (dpi, q_v.get(), pages, state["items"]); d.destroy()
+        go_btn.config(command=ok)
+        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        paint_chips(); changed()
+        center_on_screen(d, self); pages_en.focus_set(); pages_en.selection_range(0, "end"); d.grab_set()
+        self.wait_window(d)
+        state["cache"].clear()
+        if not res[0]: return
+        dpi, q, pages, items = res[0]
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.config(cursor="watch")
+        def progress(text): self.status.config(text="Downsample: " + text); self.update()
+        try:
+            done = downsample_doc(self.doc, items, dpi, q, progress, password=self.password)
+        except Exception as e:
+            self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
+            return self.error("Downsample", f"Could not downsample the pictures:\n{e}", parent=self)
+        if not done:
+            self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
+            return self.info("Downsample", f"Nothing changed: at {dpi} dpi and quality {q} the pictures would not get "
+                                           "smaller.", parent=self)
+        after = pdf_size(self.doc)
+        self.config(cursor="")
+        self.compact = True; self.dirty = True; reset_cache(); self.reset()
+        on = sorted({i for i, page in enumerate(self.doc) for im in page.get_image_info(xrefs=True)
+                     if im.get("xref") in {x for x, _, _ in done}})
+        pics = f"{len(done)} picture" + ("s" if len(done) > 1 else "")
+        self.say(f"Downsampled {pics} on {describe_pages([p + 1 for p in on])} to {dpi} dpi, quality {q}: "
+                 f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
+        self._note_until = time.time() + 12
 
     def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
         """The pages window (style B), used by Delete, Greyscale / Black & White, Remove Watermark and others:

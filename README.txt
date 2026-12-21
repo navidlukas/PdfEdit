@@ -83,6 +83,12 @@ USING IT
     like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+  - Downsample: choose the resolution of the pictures yourself (300, 200, 150, 96, 72 or any
+    number of dpi) and their quality (slider: Low, Medium, High, Maximum), for the current page,
+    the pages you type, or all pages. The window shows the new file size before you apply it.
+    Only pictures sharper than your choice change; text and drawings never do. Black-and-white
+    scans stay black and white, transparent pictures stay transparent, small icons and pictures
+    shared with pages you didn't choose are left alone. Undo brings the pictures back.
 
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
