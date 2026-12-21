@@ -19,48 +19,43 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
-  Below it four tabs (Home, Erase, Page, Security), each with its own tools:
+  Below it four tabs (Edit, Page, Quality, Security), each with its own tools:
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
-    pointer becomes a four-way arrow), press and drag it to the new place, let go. Pictures keep
-    their full quality. Esc cancels; Undo moves it back. (Scans and page backgrounds can't be grabbed.)
+    pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show
+    when it lines up with nearby text or pictures. Pictures keep their full quality. Esc cancels;
+    Undo moves it back. (Scans and page backgrounds can't be grabbed.)
   - Delete text, pictures or table frames: the blue box has a small trash bin on its top-right
     corner; click it to delete that text or picture. Point at a table (on its lines or an empty part
     of a cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
     (To remove a whole area with its text, use Erase.) Undo brings it back.
-  - Select several things: press on an empty part of the page and drag a rectangle. Everything
-    completely inside it is selected (texts, pictures, tables); the bin on the selection, or the
-    Delete key, deletes them all (tables with their text). Esc cancels. Undo brings everything back.
-    To move the view by dragging, drag on the dark area around the pages, or use the middle mouse button.
-  - Edit text: click any text on the page to change it: the words, and also size, colour and bold /
-    italic / underline (for the whole text or selected words, as in Add Text). PdfEdit keeps the original font;
-    if the font inside the PDF is missing letters you typed, it uses the same font from
-    the fonts folder or Windows, or a similar free one (see fonts\README.txt).
+  - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
+    text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
+  - Edit text: click any text on the page to change it: the words, font, size, colour and bold /
+    italic / underline (for the whole text or selected words, as in Add Text). PdfEdit keeps the
+    original font; if the font inside the PDF is missing letters you typed, it uses the same font
+    from the fonts folder or Windows, or a similar free one (see fonts\README.txt).
+  - Drag on an empty part of the page to move the view.
 
-  HOME
-  - Add Text: click the button, click on the page where the text should start, type it and choose
-    font (any font in the fonts folder or installed on Windows), size and colour. To make single
-    words bold, italic or underlined, select them and click B, I or U (or Ctrl+B / I / U).
-    Afterwards it can be edited, moved and deleted like any other text.
-  - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
-    Fonts and file structure are compacted first; pictures are reduced only as much as needed.
-  - Convert to Greyscale: text, drawings and pictures become shades of grey. Choose the pages
-    like in Delete: one page (3), a range (3-7), several (1, 4, 7-9), or all of them.
-  - Convert to B/W: text and lines become pure black on white, pictures black and white - scans
-    like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
-  - Remove Watermark: removes watermarks that PDF programs add over or under the page - marked
-    watermarks (Acrobat and most tools), watermark layers, see-through text, pictures or lettering
-    turned into shapes, and big
-    pale slanted text like DRAFT. Pages chosen like in Delete. A watermark that is part of a
-    scanned picture can't be removed this way: use Erase Content.
-
-  ERASE
+  EDIT
+  - Add Text: click the button, click on the page where the text should sit (the lines snap to
+    nearby text), type it and choose font, size and colour. The fonts the document uses most are
+    at the top of the font list. To make single words bold, italic, underlined or coloured, select
+    them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
+  - Copy Area: drag a box around anything on the page (a picture, text, a logo...): it is copied
+    as one picture that follows the mouse; click where it should go. Ctrl+V puts it again, also
+    on another page or in another PDF.
   - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
     for good and filled with the surrounding colour.
-  - Erase Content: drag a rectangle; text, stamps, signatures, pictures and lines on top are
+  - Smart Erase: drag a rectangle; text, stamps, signatures, pictures and lines on top are
     removed and the background stays. Real text and pictures are removed with the background
     picture left untouched. On scans, the marks (dark, coloured or white) are taken out of the
     picture and the background is rebuilt from around them.
+  - Remove Watermark: removes watermarks that PDF programs add over or under the page - marked
+    watermarks (Acrobat and most tools), watermark layers, see-through text, pictures or lettering
+    turned into shapes, and big pale slanted text like DRAFT. Choose the pages like in Delete:
+    one page (3), a range (3-7), several (1, 4, 7-9), or all of them. A watermark that is part of
+    a scanned picture can't be removed this way: use Smart Erase.
 
   PAGE
   - Rotate Left / Rotate Right: turn the current page a quarter turn.
@@ -71,11 +66,23 @@ USING IT
     The scan itself is not re-compressed, so no quality is lost.
   - Delete: delete one page (3), a range (3-7) or several (1, 4, 7-9).
 
+  QUALITY
+  - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
+    specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
+    colours stay. Pages chosen like in Delete.
+  - Auto Contrast: faded text becomes darker and faded colours stronger (scans and pictures).
+    Click it again for more: each click is one step stronger, and Undo takes one step back.
+  - Greyscale: text, drawings and pictures become shades of grey (pages chosen like in Delete).
+  - Black & White: text and lines become pure black on white, pictures black and white - scans
+    like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
+  - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
+    Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
     Choose Standard (small), As current document (medium) or Lossless (best), or limit the
     result to a file size in MB.
-  - Remove Security: removes the password and all restrictions when you save.
+  - Unlock: removes the password and all restrictions when you save.
   - Sanitize: removes all hidden document information when you save: title, author, dates,
     program names, XMP data and the file ID.
 

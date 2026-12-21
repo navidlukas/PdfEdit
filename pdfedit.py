@@ -3740,16 +3740,16 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "tab Home": "Editing tools: Add Text, Shrink, Convert to Greyscale, Convert to B/W and Remove Watermark.",
+    "tab Edit": "Change what is on the page: Add Text, Copy Area, Erase, Smart Erase and Remove Watermark.",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
-    "Convert to Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
-    "Convert to B/W": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
-    "tab Erase": "Erase tools: Erase (everything) and Erase Content (keeps the background).",
-    "tab Security": "Protection and privacy tools: Flatten, Remove Security and Sanitize.",
-    "tab Page": "Page tools: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
+    "Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
+    "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
+    "tab Quality": "How it looks and how big the file is: Clean Background, Auto Contrast, Greyscale, Black & White and Shrink.",
+    "tab Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
+    "tab Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
     "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
@@ -3762,10 +3762,10 @@ TIPS = {
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
-    "Erase Content": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
+    "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
     "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
-    "Remove Security": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
+    "Unlock": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
     "Sanitize": "Remove all hidden document information: title, author, dates, program names, XMP data and the file ID. Takes effect when you save.",
     "\u2212": "Zoom out (Ctrl + mouse wheel down).",
     "+": "Zoom in (Ctrl + mouse wheel up).",
@@ -3860,15 +3860,16 @@ class App(tk.Tk):
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Home", [("Add Text", self.add_text_mode), ("Copy Area", self.copy_area_mode), ("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
-                                                     ("Convert to B/W", lambda: self.convert_colour("bw")),
+        for i, (name, tools) in enumerate((("Edit", [("Add Text", self.add_text_mode), ("Copy Area", self.copy_area_mode),
+                                                     ("Erase", self.erase), ("Smart Erase", self.erase_content),
                                                      ("Remove Watermark", self.remove_watermark)]),
-                                           ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
                                            ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
                                                      ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
-                                                     ("Clean Background", self.clean_background), ("Auto Contrast", self.auto_contrast),
                                                      ("Delete", self.delete_pages)]),
-                                           ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
+                                           ("Quality", [("Clean Background", self.clean_background), ("Auto Contrast", self.auto_contrast),
+                                                        ("Greyscale", lambda: self.convert_colour("gray")),
+                                                        ("Black & White", lambda: self.convert_colour("bw")), ("Shrink", self.shrink)]),
+                                           ("Security", [("Flatten", self.flatten), ("Unlock", self.remove_security),
                                                          ("Sanitize", self.sanitize)]))):
             if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
             cell = tk.Frame(tabs); cell.pack(side="left")
@@ -3880,7 +3881,7 @@ class App(tk.Tk):
             for txt, cmd in tools:
                 b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
                 b.pack(side="left"); self.tool_buttons.append(b)
-                if txt in ("Erase", "Erase Content", "Copy Area"): self.erase_btns[txt] = b
+                if txt in ("Erase", "Smart Erase", "Copy Area"): self.erase_btns[txt] = b
                 if txt == "Add Text": self.add_btn = b
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
         for b in self.bar_items + self.tool_buttons:
@@ -3893,7 +3894,7 @@ class App(tk.Tk):
             self.add_tip(b, TIPS.get(b.cget("text"), ""))
         for name, (lb, _) in self.tabs.items():
             self.add_tip(lb, TIPS.get("tab " + name, ""))
-        self.current_tab = None; self.select_tab("Home")
+        self.current_tab = None; self.select_tab("Edit")
         self.right = tk.Frame(bar)                         # lock indicator + status text, kept at the right
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.ui_font); self.status.pack(side="right", padx=8)
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
@@ -4107,7 +4108,7 @@ class App(tk.Tk):
         plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)   # same content, no encryption
         self.doc.close(); self.doc = pymupdf.open("pdf", plain); self.password = None
         reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
-        self.say("Security removed: Save to write the PDF without password or restrictions   (Undo to revert)")
+        self.say("Unlocked: Save to write the PDF without password or restrictions   (Undo to revert)")
 
     def sanitize(self):
         """Remove all metadata (document info, XMP, file ID, application data); the next Save writes the
@@ -4689,11 +4690,11 @@ class App(tk.Tk):
         if getattr(self, "pasting", None): self.paste_off()
         self.say("Erase: drag a rectangle over what to delete   (Esc to cancel)" if kind == "Erase" else
                  "Copy Area: drag a box around what to copy   (Esc to cancel)" if kind == "Copy Area" else
-                 "Erase Content: drag a rectangle over text or marks to remove; the background stays   (Esc to cancel)")
+                 "Smart Erase: drag a rectangle over text or marks to remove; the background stays   (Esc to cancel)")
         self._note_until = time.time() + 3600
 
     def erase_content(self):
-        self.erase("Erase Content")
+        self.erase("Smart Erase")
 
     # --- Copy Area: drag a box around anything, then click where the copy goes (Ctrl+V: again) ---
 
@@ -4819,9 +4820,9 @@ class App(tk.Tk):
 
     def select_tab(self, name):
         """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
-        if self.erasing and name != ("Home" if self.erase_kind == "Copy Area" else "Erase"): self.erase_off()
-        if getattr(self, "adding", False) and name != "Home": self.add_text_off()
-        if getattr(self, "pasting", None) and name != "Home": self.paste_off()
+        if self.erasing and name != "Edit": self.erase_off()
+        if getattr(self, "adding", False) and name != "Edit": self.add_text_off()
+        if getattr(self, "pasting", None) and name != "Edit": self.paste_off()
         for n, (lb, line) in self.tabs.items():
             on = n == name
             lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
@@ -4913,13 +4914,13 @@ class App(tk.Tk):
         self.config(cursor="watch"); self.update_idletasks()
         try:
             kind = self.erase_kind
-            what = (erase_content if kind == "Erase Content" else erase_area)(self.doc, i, rect)
+            what = (erase_content if kind == "Smart Erase" else erase_area)(self.doc, i, rect)
         finally:
             self.config(cursor="")
         self.erase_off()
         reset_cache()
         self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
-        self.say(f"{'Erased' if kind == 'Erase' else 'Erased content'} on page {i + 1}: {what}   (Undo to bring it back)")
+        self.say(f"{'Erased' if kind == 'Erase' else 'Smart-erased'} on page {i + 1}: {what}   (Undo to bring it back)")
 
     def click(self, e):
         i, s = self.span_at(e)
@@ -5291,7 +5292,7 @@ class App(tk.Tk):
         self.say(msg); self._note_until = time.time() + 12
 
     def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
-        """The pages window (style B), used by Delete, Convert to Greyscale / B/W and Remove Watermark:
+        """The pages window (style B), used by Delete, Greyscale / Black & White, Remove Watermark and others:
         a plain question, one box (current page filled in and selected), an "All pages" button where every page
         may be chosen, one line on what to type, one line on what happens, and a button that says exactly
         what it will do ("Convert 5 pages"). action(count, every, pages) -> the button text.
@@ -5349,12 +5350,12 @@ class App(tk.Tk):
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def convert_colour(self, mode):
-        """Home > Convert to Greyscale / Convert to B/W: the pages are chosen like in Delete (current page,
+        """Quality > Greyscale / Black & White: the pages are chosen like in Delete (current page,
         several pages or ranges, or all of them)."""
         if not self.doc: return
         if self.erasing: self.erase_off()
         cur, n = self.current(), len(self.doc)
-        title = "Convert to Greyscale" if mode == "gray" else "Convert to B/W"
+        title = "Greyscale" if mode == "gray" else "Black & White"
         what = "greyscale" if mode == "gray" else "black and white"
         if mode == "gray":
             question = "Which pages should become greyscale?"
@@ -5490,7 +5491,7 @@ class App(tk.Tk):
                         else f"Remove from {k} pages")
             chosen = self.ask_pages("Remove Watermark", "Which pages should lose their watermark?", action,
                                     "Removes watermarks that PDF programs add. For a watermark inside a scan, "
-                                    "use Erase Content. You can Undo until you save.",
+                                    "use Smart Erase. You can Undo until you save.",
                                     allow_all=True, verb="remove watermarks from", plain="Remove")
             if not chosen: return
         pages = [p - 1 for p in chosen]
@@ -5509,7 +5510,7 @@ class App(tk.Tk):
         if not hit:
             self.dirty = was_dirty
             where = "this page" if len(pages) == 1 else "these pages"
-            self.say(f"No watermark found on {where}. (A watermark that is part of a scanned picture: try Erase Content)")
+            self.say(f"No watermark found on {where}. (A watermark that is part of a scanned picture: try Smart Erase)")
             self._note_until = time.time() + 10; return
         self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
         self.reset_keep_view()                              # same page sizes: the view stays put
