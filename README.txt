@@ -19,7 +19,7 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top line: File, Undo, Redo, zoom (- + 1:1). On the right: the lock indicator and the page.
-  Below it four tabs, each with its own tools:
+  Below it four tabs (Home, Erase, Page, Security), each with its own tools:
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pictures keep
@@ -37,6 +37,9 @@ USING IT
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).
 
   HOME
+  - Add Text: click the button, click on the page where the text should start, type it and choose
+    font (any font in the fonts folder or installed on Windows), size, bold / italic and colour.
+    Afterwards it can be edited, moved and deleted like any other text.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
   - Convert to Greyscale: text, drawings and pictures become shades of grey. Choose the pages
@@ -57,14 +60,6 @@ USING IT
     picture left untouched. On scans, the marks (dark, coloured or white) are taken out of the
     picture and the background is rebuilt from around them.
 
-  SECURITY
-  - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
-    Choose Standard (small), As current document (medium) or Lossless (best), or limit the
-    result to a file size in MB.
-  - Remove Security: removes the password and all restrictions when you save.
-  - Sanitize: removes all hidden document information when you save: title, author, dates,
-    program names, XMP data and the file ID.
-
   PAGE
   - Rotate Left / Rotate Right: turn the current page a quarter turn.
   - Auto Rotate: turns sideways or upside-down pages the right way up (this page or all pages),
@@ -73,6 +68,15 @@ USING IT
   - Deskew: straightens scanned pages that are slightly tilted (this page or all pages).
     The scan itself is not re-compressed, so no quality is lost.
   - Delete: delete one page (3), a range (3-7) or several (1, 4, 7-9).
+
+  SECURITY
+  - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
+    Choose Standard (small), As current document (medium) or Lossless (best), or limit the
+    result to a file size in MB.
+  - Remove Security: removes the password and all restrictions when you save.
+  - Sanitize: removes all hidden document information when you save: title, author, dates,
+    program names, XMP data and the file ID.
+
 
   Undo / Redo work for every change until you save (up to 5 steps).
   Normal saves never add, remove or change the PDF's metadata (dates, author, file ID ...);

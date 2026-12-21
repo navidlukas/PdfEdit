@@ -137,7 +137,7 @@ def build_index():
                             fam = get(16) or get(1)
                             os2 = tt["OS/2"] if "OS/2" in tt else None
                             found.append(dict(
-                                path=path, index=i, rank=rank, display=readable_name(get, f, os2, tt),
+                                path=path, index=i, rank=rank, display=readable_name(get, f, os2, tt), famname=fam,
                                 keys={norm(k) for k in (get(6), get(4), fam + (get(17) or get(2))) if k},
                                 family=family_of(fam), weight=os2.usWeightClass if os2 else 400,
                                 italic=bool(os2 and os2.fsSelection & 1) or bool(tt["head"].macStyle & 2),
@@ -552,6 +552,38 @@ def edit_span(doc, pno, span, text, shift=None):
                 x += font.text_length(c, fontsize=size) + tc / hs
         put_chars(doc, page, font, pos, size, hs, rgb)
     return note
+
+def font_families():
+    """Names of the font families in the fonts folder and installed on the computer, sorted."""
+    return sorted({e.get("famname") or e["display"] for e in font_index() if e.get("famname")}, key=str.lower)
+
+def font_for(family, bold, italic):
+    """pymupdf Font for a family name and style (from the fonts folder / installed fonts), or the built-in
+    standard PDF font that looks most like it. Returns (Font, readable name)."""
+    want_w = 700 if bold else 400
+    cands = [e for e in font_index() if (e.get("famname") or "") == family]
+    for e in sorted(cands, key=lambda e: (abs(e["weight"] - want_w) + 300 * (e["italic"] != italic), e["variable"], e["rank"])):
+        f = load_font(e)
+        if f: return f, e["display"]
+    code = standard_font(family + (" bold" if bold else "") + (" italic" if italic else ""))
+    return pymupdf.Font(code), {"he": "Helvetica", "ti": "Times", "co": "Courier"}.get(code[:2], "Helvetica")
+
+def add_text(doc, pno, at, text, family, size, bold, italic, rgb):
+    """Write new text on page pno, its top-left corner at point at (page coordinates as shown), upright on
+    the screen also on rotated pages. Several lines are written below each other. Returns the font used."""
+    page = doc[pno]
+    font, name = font_for(family, bold, italic)
+    lost = missing(font, text.replace("\n", ""))
+    if lost:
+        raise ValueError(f"the font {name} has no letters for: {' '.join(sorted(set(lost)))[:60]}\n"
+                         "Choose another font (for example Arial or Times New Roman).")
+    p = pymupdf.Point(at) * page.derotation_matrix          # as stored in the PDF
+    asc = font.ascender if font.ascender > 0 else 0.8
+    tw = pymupdf.TextWriter(page.rect)
+    for k, line in enumerate(text.split("\n")):
+        if line: tw.append((p.x, p.y + asc * size + k * size * 1.25), line, font=font, fontsize=size)
+    tw.write_text(page, color=rgb, morph=(p, pymupdf.Matrix(page.rotation)) if page.rotation else None)
+    return name
 
 def move_span(doc, pno, span, dx, dy):
     """Move one text run by (dx, dy) on the page as shown (same letters, font, size and colour)."""
@@ -2927,7 +2959,8 @@ class Dialog(tk.Toplevel):
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "tab Home": "Editing tools: Shrink, Convert to Greyscale, Convert to B/W and Remove Watermark.",
+    "tab Home": "Editing tools: Add Text, Shrink, Convert to Greyscale, Convert to B/W and Remove Watermark.",
+    "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Convert to Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Convert to B/W": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
@@ -3026,6 +3059,7 @@ class App(tk.Tk):
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
         self.moving = None                                 # moving a text run (press on its box border)
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
+        self.adding = False                                # Add Text: waiting for a click on the page
         self.erase_kind = "Erase"
         self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
@@ -3039,15 +3073,15 @@ class App(tk.Tk):
         tool_row = tk.Frame(self); tool_row.pack(fill="x")
         tk.Frame(self, height=1, bg="#c8c8c8").pack(fill="x")
         self.tabs, self.tool_frames, self.tool_buttons, self.erase_btns = {}, {}, [], {}
-        for i, (name, tools) in enumerate((("Home", [("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
+        for i, (name, tools) in enumerate((("Home", [("Add Text", self.add_text_mode), ("Shrink", self.shrink), ("Convert to Greyscale", lambda: self.convert_colour("gray")),
                                                      ("Convert to B/W", lambda: self.convert_colour("bw")),
                                                      ("Remove Watermark", self.remove_watermark)]),
                                            ("Erase", [("Erase", self.erase), ("Erase Content", self.erase_content)]),
-                                           ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
-                                                         ("Sanitize", self.sanitize)]),
                                            ("Page", [("Rotate Left", lambda: self.rotate(-90)), ("Rotate Right", lambda: self.rotate(90)),
                                                      ("Auto Rotate", self.auto_rotate), ("Deskew", self.deskew),
-                                                     ("Delete", self.delete_pages)]))):
+                                                     ("Delete", self.delete_pages)]),
+                                           ("Security", [("Flatten", self.flatten), ("Remove Security", self.remove_security),
+                                                         ("Sanitize", self.sanitize)]))):
             if i: tk.Label(tabs, text="|", font=self.ui_font, fg="#999").pack(side="left", padx=2)
             cell = tk.Frame(tabs); cell.pack(side="left")
             lb = tk.Label(cell, text=name, font=self.ui_font, padx=10, pady=2, cursor="hand2")
@@ -3059,6 +3093,7 @@ class App(tk.Tk):
                 b = tk.Button(fr, text=txt, command=cmd, relief="flat", padx=10, font=self.ui_font)
                 b.pack(side="left"); self.tool_buttons.append(b)
                 if txt in ("Erase", "Erase Content"): self.erase_btns[txt] = b
+                if txt == "Add Text": self.add_btn = b
         # mouse over a button: soft maroon background, maroon text (darker while pressed)
         for b in self.bar_items + self.tool_buttons:
             b.normal = (b.cget("bg"), b.cget("fg"))
@@ -3096,7 +3131,7 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()),
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": lambda: (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or (getattr(self, "moving", None) and self.move_cancel()) or (self.adding and self.add_text_off("Add Text cancelled")),
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -3580,7 +3615,7 @@ class App(tk.Tk):
         return None, None
 
     def hover(self, e):
-        if self.erasing: return self.cv.config(cursor="crosshair")
+        if self.erasing or self.adding: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
         if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
             i, s, r = self.hl_item
@@ -3606,6 +3641,7 @@ class App(tk.Tk):
         """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
         start moving the view (drag to pan)."""
         if self.erasing: return self.erase_press(e)
+        if self.adding: return self.add_text_at(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
         if self.doc:
             bi, bs = self.border_at(e)
@@ -3739,6 +3775,7 @@ class App(tk.Tk):
             same = kind == self.erase_kind
             self.erase_off(f"{self.erase_kind} cancelled")
             if same: return
+        if self.adding: self.add_text_off()
         self.erase_kind = kind
         self.erasing = True; self.cv.delete("hl"); self.cv.config(cursor="crosshair")
         self.erase_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")      # the chosen erase button is on
@@ -3752,6 +3789,7 @@ class App(tk.Tk):
     def select_tab(self, name):
         """Home / Security: the chosen tab gets a deep-maroon underline, and its functions on the line below."""
         if self.erasing and name != "Erase": self.erase_off()
+        if getattr(self, "adding", False) and name != "Home": self.add_text_off()
         for n, (lb, line) in self.tabs.items():
             on = n == name
             lb.config(font=self.ui_font, fg=DIALOG_COLOR if on else "#666")   # chosen tab: maroon text and underline
@@ -3795,11 +3833,13 @@ class App(tk.Tk):
 
     def hover_button(self, b):
         if self.erasing and b is self.erase_btn: return     # erase mode on: its button keeps its maroon look
+        if getattr(self, "adding", False) and b is self.add_btn: return
         b.config(bg=HOVER_BG, fg=DIALOG_COLOR)
 
     def unhover(self, b):
         """Mouse left a button: back to its normal look (Erase stays solid maroon while erasing)."""
-        if self.erasing and b is self.erase_btn: b.config(bg=DIALOG_COLOR, fg="white")
+        if (self.erasing and b is self.erase_btn) or (getattr(self, "adding", False) and b is self.add_btn):
+            b.config(bg=DIALOG_COLOR, fg="white")
         else: b.config(bg=b.normal[0], fg=b.normal[1])
 
     def erase_off(self, note=None):
@@ -4299,6 +4339,109 @@ class App(tk.Tk):
                  + (f" (no watermark on the other {len(pages) - hit})" if len(pages) > hit else "")
                  + ".   (Undo to bring it back)")
         self._note_until = time.time() + 10
+
+    # --- Add Text: click the button, click on the page, type ---
+
+    def add_text_mode(self):
+        if not self.doc: return
+        if self.erasing: self.erase_off()
+        if self.adding: return self.add_text_off("Add Text cancelled")
+        self.adding = True; self.cv.delete("hl"); self.hl_item = None; self.cv.config(cursor="crosshair")
+        self.add_btn.config(relief="flat", bg=DIALOG_COLOR, fg="white")
+        self.say("Add Text: click on the page where the text should start   (Esc to cancel)"); self._note_until = time.time() + 3600
+
+    def add_text_off(self, note=None):
+        self.adding = False; self.cv.config(cursor="")
+        self.add_btn.config(relief="flat", bg=self.add_btn.normal[0], fg=self.add_btn.normal[1])
+        self._note_until = 0
+        if note: self.say(note)
+
+    def add_text_at(self, e):
+        i = self.page_at(self.cv.canvasy(e.y))
+        x, y = self._clamp(i, e)
+        at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
+        self.cv.create_line(x, y, x, y + 14 * self.zoom, fill="#2a7de1", width=2, tags="addmark")
+        choice = self.ask_add_text()
+        self.cv.delete("addmark"); self.add_text_off()
+        if not choice: return self.say("Add Text cancelled")
+        text, family, size, bold, italic, rgb = choice
+        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        try:
+            name = add_text(self.doc, i, at, text, family, size, bold, italic, rgb)
+        except Exception as ex:
+            if self.undo: self.undo.pop()
+            return self.error("Add Text", f"Could not add the text:\n{ex}")
+        reset_cache()
+        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
+        self.cv.delete(f"img{i}"); self.show()
+        self.say(f"Text added ({name}, {size:g} pt). Click it to edit, drag its frame border to move it.   (Undo to remove it)")
+        self._note_until = time.time() + 10
+
+    ADD_COLOURS = (("Black", (0, 0, 0)), ("Grey", (0.4, 0.4, 0.4)), ("Red", (0.8, 0.1, 0.1)),
+                   ("Blue", (0.1, 0.25, 0.75)), ("Green", (0.1, 0.5, 0.2)))
+
+    def ask_add_text(self):
+        """The Add Text window: the text, font, size, bold / italic and colour. Remembers the last choices.
+        Returns (text, family, size, bold, italic, rgb) or None."""
+        from tkinter import colorchooser
+        prev = getattr(self, "add_prefs", None) or {}
+        d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="What should the text say?", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 8))
+        tb = tk.Text(d, width=46, height=4, font=self.ui_font, wrap="word", relief="solid", bd=1)
+        tb.pack(fill="x", padx=20)
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
+        families = font_families() or ["Helvetica", "Times", "Courier"]
+        default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
+                        if f in families), families[0])
+        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
+        fam = tk.StringVar(d, value=default)
+        cb = ttk.Combobox(row, textvariable=fam, values=families, state="readonly", width=24, font=self.ui_font)
+        cb.pack(side="left", padx=(6, 14))
+        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
+        size = tk.StringVar(d, value=str(prev.get("size", 12)))
+        tk.Spinbox(row, from_=4, to=200, textvariable=size, width=5, font=self.ui_font).pack(side="left", padx=(6, 14))
+        bold, ital = tk.BooleanVar(d, value=prev.get("bold", False)), tk.BooleanVar(d, value=prev.get("italic", False))
+        tk.Checkbutton(row, text="Bold", variable=bold, font=self.ui_bold).pack(side="left")
+        tk.Checkbutton(row, text="Italic", variable=ital, font=tkfont.Font(font=self.ui_font, slant="italic")).pack(side="left")
+        crow = tk.Frame(d); crow.pack(fill="x", padx=20, pady=(12, 0))
+        tk.Label(crow, text="Colour:", font=self.ui_font).pack(side="left", padx=(0, 6))
+        colour = [prev.get("rgb", (0, 0, 0))]
+        swatches = []
+        def hexof(c): return "#%02x%02x%02x" % tuple(round(v * 255) for v in c)
+        def paint():
+            for sw, c in swatches:
+                on = c is not None and tuple(round(v, 3) for v in c) == tuple(round(v, 3) for v in colour[0])
+                sw.config(highlightbackground=DIALOG_COLOR if on else "#bbb", highlightthickness=3 if on else 1)
+            more.config(bg=hexof(colour[0]) if all(tuple(round(v, 3) for v in colour[0]) != tuple(round(v, 3) for v in c)
+                                                   for _, c in self.ADD_COLOURS) else more.master.cget("bg"))
+        def pick(c): colour[0] = c; paint()
+        for name, c in self.ADD_COLOURS:
+            sw = tk.Frame(crow, width=22, height=22, bg=hexof(c), cursor="hand2"); sw.pack(side="left", padx=3)
+            sw.bind("<Button-1>", lambda e, c=c: pick(c)); swatches.append((sw, c)); self.add_tip(sw, name)
+        def other():
+            got = colorchooser.askcolor(color=hexof(colour[0]), parent=d, title="Text colour")
+            if got and got[0]: pick(tuple(v / 255 for v in got[0]))
+        more = tk.Button(crow, text="More\u2026", font=self.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
+        paint()
+        err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
+                       font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
+        err.pack(fill="x", padx=20, pady=(12, 0))
+        res = [None]
+        def ok(e=None):
+            text = tb.get("1.0", "end").rstrip("\n")
+            if not text.strip(): err.config(text="Type the text to add first.", fg="#c62828"); return "break"
+            try: n = float(size.get().replace(",", "."))
+            except ValueError: n = 0
+            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
+            res[0] = (text, fam.get(), n, bold.get(), ital.get(), colour[0])
+            self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), bold=bold.get(), italic=ital.get(), rgb=colour[0])
+            d.destroy(); return "break"
+        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 16))
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
+        tk.Button(bf, text="Add text", font=self.ui_bold, padx=12, command=ok).pack(side="right", padx=4)
+        tb.bind("<Control-Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); tb.focus_set(); d.grab_set(); self.wait_window(d)
+        return res[0]
 
     def rotate(self, angle):
         """Page > Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
