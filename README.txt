@@ -1,4 +1,4 @@
-PDFEDIT  v1.2.0  (portable PDF editor for Windows)
+PDFEDIT  v1.2.1  (portable PDF editor for Windows)
 ==================================================
 
 A small, portable PDF editor: click any text to edit it in its original font, erase
@@ -6,7 +6,7 @@ areas, shrink, flatten and sanitize files, straighten scans and delete pages. Ri
 in Explorer to convert documents to PDF or combine several PDFs into one.
 
 INSTALL (easiest)
-  Download PdfEdit-1.2.0.zip from the Releases page, unzip it anywhere and
+  Download PdfEdit-1.2.1.zip from the Releases page, unzip it anywhere and
   double-click PdfEdit.exe. Nothing to install, no admin rights needed.
   Windows SmartScreen shows one "unrecognized app" warning the first time
   (the app is not code-signed): click "More info" then "Run anyway".
