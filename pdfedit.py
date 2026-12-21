@@ -1261,7 +1261,7 @@ def _best_source(crop, mask, avoid=None):
     if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h or block.crop(src).getbbox(): return None, pad
     return src, pad
 
-def _rebuild(crop, mask, extra=2, avoid=None):
+def _rebuild(crop, mask, extra=2, avoid=None, inner=None):
     """crop with the masked pixels replaced by background: the colours and shading continue smoothly
     from around the hole (nothing of the old marks leaks in), and the fine texture (paper grain,
     patterns) is copied from the nearby spot that matches the hole's edge best. The repair reaches
@@ -1269,7 +1269,11 @@ def _rebuild(crop, mask, extra=2, avoid=None):
     glow) blends away instead of outlining them."""
     from PIL import Image, ImageFilter, ImageChops, ImageMath
     region = _grow(mask, extra)
-    if avoid is not None: avoid = ImageChops.subtract(avoid, region)       # other letters: not part of the hole
+    if avoid is not None: avoid = ImageChops.subtract(avoid, mask)         # other letters: not part of the hole
+    allowed = Image.new("L", crop.size, 255 if inner is None else 0)       # only inside the user's box ...
+    if inner is not None: allowed.paste(255, inner)
+    if avoid is not None: allowed = ImageChops.subtract(allowed, avoid)    # ... and never over other letters
+    region = ImageChops.lighter(mask, ImageChops.multiply(region, allowed))
     known = ImageChops.invert(region if avoid is None else ImageChops.lighter(region, avoid))
     smooth = _pushpull(crop, known)                                        # colours from clean paper only
     smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), ImageChops.invert(region))
@@ -1285,7 +1289,9 @@ def _rebuild(crop, mask, extra=2, avoid=None):
             bands.append(ImageMath.lambda_eval(
                 lambda a: a["convert"](a["min"](a["max"](a["t"] - a["bt"] + a["bs"], 0), 255), "L"), t=t_, bt=bt, bs=bs))
         fill = Image.merge("RGB", bands)
-    fade = ImageChops.lighter(_grow(mask, 1), region.filter(ImageFilter.GaussianBlur(max(1, extra / 2))))
+    fade = ImageChops.lighter(ImageChops.multiply(_grow(mask, 1), allowed),
+                              ImageChops.multiply(region.filter(ImageFilter.GaussianBlur(max(1, extra / 2))), allowed))
+    fade = ImageChops.lighter(fade, mask)
     return Image.composite(fill, crop, fade)
 
 def _set_image_pixels(doc, xref, im, was_jpeg, one_bit):
@@ -1350,7 +1356,7 @@ def _clean_image(doc, page, xref, matrix, r):
     mask, others = _ink_mask(crop, inner)
     if mask is None: return False
     jpeg = info.get("ext") in ("jpeg", "jpg", "jpx")
-    fixed = _rebuild(crop, mask, extra=8 if jpeg else 2, avoid=others)    # JPEG: colours bleed up to a block (8 px) around marks
+    fixed = _rebuild(crop, mask, extra=8 if jpeg else 2, avoid=others, inner=inner)    # JPEG: colours bleed up to a block (8 px) around marks
     im.paste(fixed.convert(im.mode), c0)
     one_bit = info.get("bpc") == 1 and pix.n == 1
     _set_image_pixels(doc, _private_image(doc, page, xref), im, info.get("ext") in ("jpeg", "jpg"), one_bit)
