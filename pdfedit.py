@@ -3070,9 +3070,15 @@ class FontPicker(tk.Frame):
         self.fonts, self.pop = {}, None
         self.size = abs(ui_font.actual()["size"]) + 2
 
+    def tk_family(self, name):
+        """The family Tk can show this font with, or None (not on the computer, or a symbol font)."""
+        f, own = self.font_of(name)
+        return f.actual()["family"] if own else None
+
     def font_of(self, name):
         """(Tk font to write this name in, written in its own font?)"""
         if name not in self.fonts:
+            load_private_fonts()
             fam = self.first.get(name, name)
             if not hasattr(FontPicker, "_tk"):
                 FontPicker._tk = {f.lower() for f in tkfont.families()}; FontPicker._prev = family_previews()
@@ -4774,7 +4780,10 @@ class App(tk.Tk):
         f_b = tkfont.Font(family=fam_, size=size_, weight="bold"); f_i = tkfont.Font(family=fam_, size=size_, slant="italic")
         f_bi = tkfont.Font(family=fam_, size=size_, weight="bold", slant="italic")
         f_u = tkfont.Font(family=fam_, size=size_, underline=True)
-        tb.tag_config("show_b", font=f_b); tb.tag_config("show_i", font=f_i); tb.tag_config("show_bi", font=f_bi)
+        t_n, t_b, t_i, t_bi = (tkfont.Font(family=fam_, size=size_, weight=w, slant=sl) for w, sl in
+                               (("normal", "roman"), ("bold", "roman"), ("normal", "italic"), ("bold", "italic")))
+        tb.config(font=t_n)                                # the text box shows the chosen font (set_family)
+        tb.tag_config("show_b", font=t_b); tb.tag_config("show_i", font=t_i); tb.tag_config("show_bi", font=t_bi)
         tb.tag_config("u", underline=True)
         def hexof(c): return "#%02x%02x%02x" % tuple(round(v * 255) for v in c)
         def same(a, b): return all(abs(x - y) < 0.01 for x, y in zip(a, b))
@@ -4891,7 +4900,10 @@ class App(tk.Tk):
             out.append(line)
             while out and not any(t.strip() for t, *_ in out[-1]): out.pop()       # no empty lines at the end
             return out
-        box.buttons, box.colours, box.lines, box.refresh = buttons, colours, lines, refresh
+        def set_family(tk_family):
+            """Show the text in this font (a family Tk knows; None = the normal window font)."""
+            for f in (t_n, t_b, t_i, t_bi): f.config(family=tk_family or fam_, size=size_ + (2 if tk_family else 0))
+        box.buttons, box.colours, box.lines, box.refresh, box.set_family = buttons, colours, lines, refresh, set_family
         box.typing_colour = lambda: typing["colour"]
         return box
 
@@ -4903,6 +4915,8 @@ class App(tk.Tk):
         fam = tk.StringVar(d, value=family)
         cb = FontPicker(row, fam, families, self.ui_font, first or {}, width=min(32, max(22, len(family) + 1)))
         cb.pack(side="left", padx=(6, 14))
+        show = lambda *a: box.set_family(cb.tk_family(fam.get()))   # the text box shows the chosen font
+        fam.trace_add("write", show); show()
         tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
         size = tk.StringVar(d, value=size_value)
         tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
