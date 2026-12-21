@@ -2563,7 +2563,12 @@ def _clean_scan(im, dpi=300):
         core = ImageChops.darker(mask.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v > fill else 0),
                                  mask.filter(ImageFilter.BoxBlur(across)).point(lambda v: 255 if v < 160 else 0))
         return core.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)
-    lines = ImageChops.lighter(along(dark, (L, 0), 230), along(dark, (0, L), 230)).filter(ImageFilter.MaxFilter(5))
+    def grow(m, box):                                       # a line continued where its ink goes on in its own
+        for _ in range(max(3, round(8 * dpi / 300))):       # direction (a rounded corner, a bend); a dot sticking
+            m = ImageChops.darker(m.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0), dark)
+        return m                                            # out from its side is not part of it
+    lines = ImageChops.lighter(grow(along(dark, (L, 0), 230), (1, 0)), grow(along(dark, (0, L), 230), (0, 1)))
+    lines = lines.filter(ImageFilter.MaxFilter(5))
     others = ImageChops.subtract(dark, lines)
     lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
     lone = ImageChops.subtract(lone, lines)                 # (the lines themselves stay)
