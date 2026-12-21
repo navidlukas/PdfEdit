@@ -1,6 +1,8 @@
 """PdfEdit - a small PDF viewer with click-to-edit text that keeps the original font."""
 import os, re, sys, threading, time
 
+APP_VERSION = "1.0.0"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
+
 # ---------- right-click Combine / Convert: gather the files of all selected items ----------
 # Windows starts PdfEdit once for every selected file. The first copy listens on a local-only port and
 # gathers the files; every other copy hands its file to it and exits at once, before loading anything heavy.

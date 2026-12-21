@@ -1,0 +1,79 @@
+name: Release
+
+# Publishes a new release whenever APP_VERSION in pdfedit.py changes on main.
+# The Python runtime is too big for the repository, so the new zip is made from the latest
+# release's zip with the new app files swapped in (same runtime and launcher every time).
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Read version from pdfedit.py
+        id: ver
+        run: |
+          v=$(sed -n 's/^APP_VERSION = "\([0-9][0-9.]*\)".*/\1/p' pdfedit.py | head -1)
+          if [ -z "$v" ]; then echo "::error::APP_VERSION not found in pdfedit.py"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release v$v already exists: nothing to publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "$(gh release list --repo "$REPO" --limit 1)" ]; then
+            echo "::notice::No release yet. Publish the first one by hand (with PdfEdit-$v.zip); later versions are built from it."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get the previous release's zip
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          mkdir -p base
+          if ! gh release download --repo "$REPO" --pattern 'PdfEdit-*.zip' --dir base; then
+            echo "::error::No earlier release with a PdfEdit-*.zip to build from. Publish the first release by hand."
+            exit 1
+          fi
+          ls -l base
+
+      - name: Build new zip
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          v=${{ steps.ver.outputs.version }}
+          zip="PdfEdit-$v.zip"
+          mkdir -p build && cd build
+          unzip -q ../base/PdfEdit-*.zip
+          test -f PdfEdit/PdfEdit.exe && test -d PdfEdit/runtime
+          cp ../pdfedit.py ../README.txt ../LICENSE ../PdfEdit.ico PdfEdit/
+          mkdir -p PdfEdit/fonts && cp ../fonts/README.txt PdfEdit/fonts/
+          rm -f PdfEdit/passwords.txt PdfEdit/settings.json
+          zip -q -r -9 "../$zip" PdfEdit
+          cd ..
+          sha256sum "$zip" | tr -d '\n' > "$zip.sha256"
+          cat "$zip.sha256"; echo; ls -l "$zip"
+
+      - name: Publish release
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          v=${{ steps.ver.outputs.version }}
+          {
+            echo "Portable PDF editor for Windows. Download **PdfEdit-$v.zip**, unzip it anywhere and run **PdfEdit.exe**. Nothing to install."
+            echo
+            echo "Windows may show \"Windows protected your PC\" the first time (the app isn't code-signed): click **More info**, then **Run anyway**."
+            echo
+            echo "### Changes"
+            git log -1 --format='%B'
+          } > notes.md
+          gh release create "v$v" "PdfEdit-$v.zip" "PdfEdit-$v.zip.sha256" \
+            --repo "$REPO" --target "$GITHUB_SHA" --title "PdfEdit $v" --notes-file notes.md
