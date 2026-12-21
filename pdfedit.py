@@ -1,5 +1,5 @@
 """PdfEdit - a small PDF viewer with click-to-edit text that keeps the original font."""
-import os, re, sys, threading, time
+import math, os, re, sys, threading, time
 
 APP_VERSION = "1.0.0"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
 
@@ -485,27 +485,38 @@ def text_style(span, font):
     col = span["color"]
     size, ch = span.get("vsize", span["size"]), span.get("chars", [])
     adv = lambda c: font.text_length(c, fontsize=size)
-    # horizontal stretch the original used = real letter width / the font's own width
-    real = sum(c["bbox"][2] - c["bbox"][0] for c in ch if c["c"].strip())
+    co, si = span.get("dir", (1, 0))                 # measured along the text (it can run up or down)
+    if abs(co) >= 0.99: ext = lambda b: b[2] - b[0]
+    elif abs(si) >= 0.99: ext = lambda b: b[3] - b[1]
+    else: ext = None                                 # slanted: letter boxes say nothing about the stretch
+    # stretch the original used = real letter length / the font's own length
+    real = sum(ext(c["bbox"]) for c in ch if c["c"].strip()) if ext else 0
     own = sum(adv(c["c"]) for c in ch if c["c"].strip())
     hs = real / own if own and real else 1
     if abs(hs - 1) < 0.02: hs = 1
-    # letter spacing the original used = real gap between letters minus the (stretched) letter width
-    gaps = [b["origin"][0] - a["origin"][0] - hs * adv(a["c"]) for a, b in zip(ch, ch[1:])]
+    # letter spacing the original used = real gap between letters minus the (stretched) letter length
+    gaps = [(b["origin"][0] - a["origin"][0]) * co + (b["origin"][1] - a["origin"][1]) * si - hs * adv(a["c"])
+            for a, b in zip(ch, ch[1:])]
     tc = sum(gaps) / len(gaps) if gaps else 0
     if abs(tc) < 0.05 * size: tc = 0
     return size, hs, tc, ((col >> 16 & 255) / 255, (col >> 8 & 255) / 255, (col & 255) / 255)
 
-def put_chars(doc, page, font, pos, size, hs, rgb):
-    """Draw letters [(x, y, letter)] at these exact page positions (glyphs stretched by hs)."""
+def put_chars(doc, page, font, pos, size, hs, rgb, direction=(1, 0)):
+    """Draw letters [(x, y, letter)] at these exact page positions (glyphs stretched by hs). direction: the
+    way the text runs as stored in the PDF ((1, 0) = left to right; text on a turned page often runs up
+    or down)."""
     if not pos: return
     if isinstance(font, Type3Font):         # the PDF's own Type 3 letters
         return write_type3(doc, page, font, pos, size, hs, rgb)
-    ox = pos[0][0]                          # stretch is applied around the first letter
+    co, si = direction
+    n = math.hypot(co, si) or 1; co, si = co / n, si / n
+    ox, oy = pos[0][0], pos[0][1]           # stretch and turn are applied around the first letter
     tw = pymupdf.TextWriter(page.rect)
     for x, y, c in pos:
-        tw.append((ox + (x - ox) / hs, y), c, font=font, fontsize=size)
-    tw.write_text(page, morph=(pymupdf.Point(ox, pos[0][1]), pymupdf.Matrix(hs, 1)), color=rgb)
+        lx, ly = (x - ox) * co + (y - oy) * si, -(x - ox) * si + (y - oy) * co   # along / across the text
+        tw.append((ox + lx / hs, oy + ly), c, font=font, fontsize=size)
+    turn = pymupdf.Matrix(co, -si, si, co, 0, 0)          # (TextWriter turns the other way round)
+    tw.write_text(page, morph=(pymupdf.Point(ox, oy), pymupdf.Matrix(hs, 1) * turn), color=rgb)
 
 def same_run(a, b):
     return a["text"] == b["text"] and a["chars"][0]["origin"] == b["chars"][0]["origin"]
@@ -525,8 +536,12 @@ def edit_span(doc, pno, span, text, shift=None):
     page = doc[pno]
     font, note, *_ = pick_font(doc, page, span, text)
     r = pymupdf.Rect(span["bbox"])
-    h = r.height * 0.2                      # shrink box so neighbouring lines are not touched
-    area = pymupdf.Rect(r.x0, r.y0 + h, r.x1, r.y1 - h)
+    co, si = span.get("dir", (1, 0))
+    if abs(si) > abs(co):                   # text running up or down: shrink across it, not along it
+        w = r.width * 0.2; area = pymupdf.Rect(r.x0 + w, r.y0, r.x1 - w, r.y1)
+    else:
+        h = r.height * 0.2                  # shrink box so neighbouring lines are not touched
+        area = pymupdf.Rect(r.x0, r.y0 + h, r.x1, r.y1 - h)
     # neighbours that may be hit, with their font chosen now (while the page still lists it)
     others = []
     for o in spans(page):
@@ -540,18 +555,18 @@ def edit_span(doc, pno, span, text, shift=None):
         for o, of, (osize, ohs, _, orgb) in others:
             lost = [(c["origin"][0], c["origin"][1], c["c"]) for c in o["chars"] if c["c"].strip()
                     and not any(abs(x - c["origin"][0]) < 0.3 and abs(y - c["origin"][1]) < 0.3 for x, y in left.get(c["c"], []))]
-            put_chars(doc, page, of, lost, osize, ohs, orgb)
+            put_chars(doc, page, of, lost, osize, ohs, orgb, o.get("dir", (1, 0)))
     if text:
         size, hs, tc, rgb = text_style(span, font)
         if shift:                           # moved: every letter exactly as it was, just somewhere else
             dx, dy = shift
             pos = [(c["origin"][0] + dx, c["origin"][1] + dy, c["c"]) for c in span["chars"]]
         else:
-            x, y = span["origin"]; pos = []
-            for c in text:                  # letter by letter, positions include the original stretch and spacing
-                pos.append((span["origin"][0] + (x - span["origin"][0]) * hs, y, c))
-                x += font.text_length(c, fontsize=size) + tc / hs
-        put_chars(doc, page, font, pos, size, hs, rgb)
+            (x0, y0), along, pos = span["origin"], 0.0, []
+            for c in text:                  # letter by letter along the text, with the original stretch and spacing
+                pos.append((x0 + along * hs * co, y0 + along * hs * si, c))
+                along += font.text_length(c, fontsize=size) + tc / hs
+        put_chars(doc, page, font, pos, size, hs, rgb, (co, si))
     return note
 
 def font_families():
@@ -727,9 +742,9 @@ def _check_letters(lines, font_of, name_of):
                 raise ValueError(f"the font {name_of(bo, it)} has no letters for: {' '.join(sorted(set(lost)))[:60]}\n"
                                  "Choose another font (for example Arial or Times New Roman).")
 
-def add_text(doc, pno, at, lines, family, size, rgb):
+def add_text(doc, pno, at, lines, family, size, rgb, baseline=False):
     """Write new text on page pno, its top-left corner at point at (page coordinates as shown), upright on
-    the screen also on rotated pages. lines: [[(text, bold, italic, underline), ...], ...] - each line is
+    the screen also on rotated pages. baseline: at is where the first line's letters sit (its left end). lines: [[(text, bold, italic, underline), ...], ...] - each line is
     written below the previous one, each piece in its own style. Returns the font names used."""
     page = doc[pno]
     fonts = {}
@@ -738,7 +753,7 @@ def add_text(doc, pno, at, lines, family, size, rgb):
         return fonts[bo, it]
     _check_letters(lines, lambda b, i: pick(b, i)[0], lambda b, i: pick(b, i)[1])
     p = pymupdf.Point(at) * page.derotation_matrix          # as stored in the PDF
-    asc = pick(False, False)[0].ascender or 0.8
+    asc = 0 if baseline else (pick(False, False)[0].ascender or 0.8)
     write_runs(page, p, p.x, p.y + asc * size, lines, size, rgb, lambda b, i: pick(b, i)[0],
                pymupdf.Matrix(page.rotation) if page.rotation else None)
     return ", ".join(sorted({name for _, name in fonts.values()}))
@@ -4086,20 +4101,35 @@ class App(tk.Tk):
                 self.pics[i] = []
         return [s for s in self.spans[i] if s["text"].strip()] + self.pics[i]
 
+    def span_base(self, i, s):
+        """Where a text run's letters sit on the screen: (x where it starts, y of its baseline), or None when
+        the text doesn't run left to right on the screen."""
+        if "origin" not in s: return None
+        m = self.doc[i].rotation_matrix
+        a = pymupdf.Point(s["origin"]) * m
+        d = s.get("dir", (1, 0)); b = pymupdf.Point(s["origin"][0] + d[0] * 10, s["origin"][1] + d[1] * 10) * m
+        if b.x - a.x < 9 or abs(b.y - a.y) > 0.5: return None
+        return self.lefts[i] + a.x * self.zoom, self.tops[i] + a.y * self.zoom
+
     def snap_lines(self, i, skip=None):
-        """Edges of the other items on page i, on screen: ([(x, box)], [(y, box)]) - left / right and top / bottom."""
+        """Lines of the other items on page i, on screen: ([(x, box)], [(y, box)], [(baseline y, box)]) - where
+        texts start and end, the edges of pictures, and the lines texts sit on (their baselines)."""
         items = self.page_items(i)
         key = (i, self.zoom, self.lefts[i], self.tops[i], id(skip), id(self.spans[i]), id(self.pics[i]))
         got = getattr(self, "_snap", None)
         if got and got[0] == key: return got[1]
-        xs, ys = [], []
+        xs, ys, bases = [], [], []
         for it in items:
             if it is skip: continue
             b = self.span_box(i, it)
             if b[2] - b[0] < 1 or b[3] - b[1] < 1: continue
-            xs += [(b[0], b), (b[2], b)]; ys += [(b[1], b), (b[3], b)]
-        self._snap = (key, (xs, ys))
-        return xs, ys
+            base = None if "xref" in it else self.span_base(i, it)
+            if base:                                       # text: where its letters start, its end, its baseline
+                xs += [(base[0], b), (b[2], b)]; bases.append((base[1], b))
+            else:                                          # picture: its edges
+                xs += [(b[0], b), (b[2], b)]; ys += [(b[1], b), (b[3], b)]
+        self._snap = (key, (xs, ys, bases))
+        return xs, ys, bases
 
     def snap(self, values, lines):
         """The shift (closest first) that lines one of values up with one of lines, and that line: (shift, (v, box))
@@ -4133,12 +4163,13 @@ class App(tk.Tk):
         self.cv.tag_raise("guide")
 
     def add_point(self, e):
-        """Where Add Text would put the text for this mouse position: (page, x, y) on screen, lined up with a
-        nearby item's left / right edge and top / bottom when close, and the lines it lines up with."""
+        """Where Add Text would put the text for this mouse position: (page, x, y) on screen - x where its letters
+        start, y the line they sit on (baseline) - lined up with a nearby text's start and baseline (or a
+        picture's edges) when close, and the lines it lines up with."""
         i = self.page_at(self.cv.canvasy(e.y))
         x, y = self._clamp(i, e)
-        xs, ys = self.snap_lines(i)
-        dx, gx = self.snap([x], xs); dy, gy = self.snap([y], ys)
+        xs, ys, bases = self.snap_lines(i)
+        dx, gx = self.snap([x], xs); dy, gy = self.snap([y], bases + ys)
         return i, x + dx, y + dy, (x + dx, gx) if gx else None, (y + dy, gy) if gy else None
 
     def border_at(self, e):
@@ -4314,8 +4345,14 @@ class App(tk.Tk):
         x0, y0, x1, y1 = m["box"]                          # keep the text on its page
         dx = min(max(dx, self.lefts[i] - x0), self.lefts[i] + p.width * self.zoom - x1)
         dy = min(max(dy, self.tops[i] - y0), self.tops[i] + p.height * self.zoom - y1)
-        xs, ys = self.snap_lines(i, skip=m["span"])        # line up with nearby items' edges when close
-        sx, gx = self.snap([x0 + dx, x1 + dx], xs); sy, gy = self.snap([y0 + dy, y1 + dy], ys)
+        xs, ys, bases = self.snap_lines(i, skip=m["span"])  # line up with nearby items when close:
+        base = None if "xref" in m["span"] else self.span_base(i, m["span"])
+        if base:                                           # text: its start, end and baseline
+            sx, gx = self.snap([base[0] + dx, x1 + dx], xs)
+            sy, gy = self.snap([base[1] + dy], bases)          # on the same line as another text first,
+            if not gy: sy, gy = self.snap([y0 + dy, y1 + dy], ys)   # else level with a picture's edge
+        else:                                              # picture: its edges
+            sx, gx = self.snap([x0 + dx, x1 + dx], xs); sy, gy = self.snap([y0 + dy, y1 + dy], ys + bases)
         dx += sx; dy += sy
         nb = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
         self.draw_guides(i, (gx[0], gx) if gx else None, (gy[0], gy) if gy else None, box=nb)
@@ -5007,15 +5044,15 @@ class App(tk.Tk):
     def add_text_at(self, e):
         i, x, y, gx, gy = self.add_point(e)                 # (lined up with a nearby item, as the lines show)
         self.draw_guides(i, gx, gy, cross=(x, y))
-        at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
-        self.cv.create_line(x, y, x, y + 14 * self.zoom, fill="#2a7de1", width=2, tags="addmark")
+        at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)   # (where the letters will sit)
+        self.cv.create_line(x, y - 14 * self.zoom, x, y, fill="#2a7de1", width=2, tags="addmark")
         choice = self.ask_add_text()
         self.cv.delete("addmark"); self.cv.delete("guide"); self.add_text_off()
         if not choice: return self.say("Add Text cancelled")
         lines, family, size, rgb = choice
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
         try:
-            name = add_text(self.doc, i, at, lines, family, size, rgb)
+            name = add_text(self.doc, i, at, lines, family, size, rgb, baseline=True)
         except Exception as ex:
             if self.undo: self.undo.pop()
             return self.error("Add Text", f"Could not add the text:\n{ex}")
