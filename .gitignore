@@ -13,6 +13,10 @@ fonts/*
 __pycache__/
 *.pyc
 
+# Downloaded updates (automatic updates)
+update/
+update.lock
+
 # Release output
 dist/
 *.zip

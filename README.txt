@@ -119,6 +119,13 @@ PORTABLE
   If you move the folder after using Set As Default or the right-click menu, PdfEdit
   updates those entries by itself the next time it starts.
 
+UPDATES
+  Once a day, the first time PdfEdit starts, it checks GitHub for a newer version.
+  If there is one, it downloads it quietly in the background (checked against its
+  checksum) and installs it after you close PdfEdit. passwords.txt, settings.json
+  and your fonts are kept. The next start shows "PdfEdit was updated to version ...".
+  Downloaded updates wait in the update\ folder until they are installed.
+
 REQUIREMENTS
   Windows 10 or 11 (64-bit).
   Microsoft Word only for converting Word documents to PDF.

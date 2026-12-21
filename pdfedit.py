@@ -3086,6 +3086,126 @@ def save_setting(key, value):
     except OSError:
         pass
 
+# ---------- automatic updates: once a day, a newer GitHub release is downloaded quietly and put in place
+# when PdfEdit closes (Windows). Your settings.json, passwords.txt and fonts are never touched. ----------
+UPDATE_REPO = "navidlukas/PdfEdit"
+UPDATE_DIR = os.path.join(APP_DIR, "update")
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:4])
+
+def _update_ready():
+    """The version downloaded and waiting to be installed, or None."""
+    try:
+        with open(os.path.join(UPDATE_DIR, "ready.json"), encoding="utf-8") as f:
+            v = json.load(f).get("version")
+        if version_tuple(v) > version_tuple(APP_VERSION) and os.path.isfile(os.path.join(UPDATE_DIR, "new", "PdfEdit", "pdfedit.py")):
+            return v
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+def check_for_update():
+    """Once a day (the first start of the day): is there a newer release on GitHub? Then download it, check
+    it against its .sha256, unpack it into update\\new and mark it ready. Silent: any problem (no internet...)
+    just means trying again next time. Runs in a background thread."""
+    if sys.platform != "win32" or not os.path.isdir(os.path.join(APP_DIR, "runtime")): return
+    import datetime
+    today = datetime.date.today().isoformat()
+    if load_settings().get("update_checked") == today or _update_ready(): return
+    lock = os.path.join(APP_DIR, "update.lock")         # two PdfEdit windows starting together: one checks
+    try:
+        if time.time() - os.path.getmtime(lock) < 900: return
+    except OSError: pass
+    try:
+        with open(lock, "w") as f: f.write(str(os.getpid()))
+    except OSError:
+        return                                          # read-only folder: no updates
+    try: _check_for_update(today)
+    finally:
+        try: os.remove(lock)
+        except OSError: pass
+
+def _check_for_update(today):
+    import hashlib, shutil, urllib.request, zipfile
+    head = {"User-Agent": f"PdfEdit/{APP_VERSION}", "Accept": "application/vnd.github+json"}
+    def get(url, timeout=20):
+        return urllib.request.urlopen(urllib.request.Request(url, headers=head), timeout=timeout)
+    try:
+        with get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest") as r:
+            rel = json.load(r)
+        new = rel.get("tag_name", "").lstrip("vV")
+        if version_tuple(new) <= version_tuple(APP_VERSION):
+            return save_setting("update_checked", today)                 # up to date: ask again tomorrow
+        assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+        zname = f"PdfEdit-{new}.zip"
+        if zname not in assets or zname + ".sha256" not in assets: return
+        with get(assets[zname + ".sha256"]) as r:
+            want = r.read().decode("ascii", "replace").split()[0].lower()
+        shutil.rmtree(UPDATE_DIR, ignore_errors=True); os.makedirs(UPDATE_DIR, exist_ok=True)
+        part, sha = os.path.join(UPDATE_DIR, zname + ".part"), hashlib.sha256()
+        with get(assets[zname], timeout=60) as r, open(part, "wb") as f:
+            for chunk in iter(lambda: r.read(1 << 16), b""):
+                f.write(chunk); sha.update(chunk)
+        if sha.hexdigest() != want: raise ValueError("download damaged")
+        dest = os.path.join(UPDATE_DIR, "new")
+        with zipfile.ZipFile(part) as z:
+            for n in z.namelist():                                       # only files inside PdfEdit\
+                if not n.startswith("PdfEdit/") or ".." in n.split("/"): raise ValueError("unexpected zip")
+            z.extractall(dest)
+        os.remove(part)
+        app_file = os.path.join(dest, "PdfEdit", "pdfedit.py")
+        with open(app_file, encoding="utf-8") as f: compile(f.read(), app_file, "exec")   # a broken file is never installed
+        if not os.path.isfile(os.path.join(dest, "PdfEdit", "PdfEdit.exe")): raise ValueError("incomplete")
+        with open(os.path.join(UPDATE_DIR, "ready.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": new}, f)
+        save_setting("update_checked", today)
+    except Exception:
+        try:
+            if not _update_ready(): shutil.rmtree(UPDATE_DIR, ignore_errors=True)
+        except Exception: pass
+
+INSTALL_SCRIPT = r'''param([string]$App, [string]$Src, [string]$Ver)
+# Installs a PdfEdit update once every PdfEdit window from this folder has closed (hidden, no window).
+$deadline = (Get-Date).AddHours(12)
+function Running { Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith($App + "\", [StringComparison]::OrdinalIgnoreCase) } }
+while (Running) { if ((Get-Date) -gt $deadline) { exit 1 }; Start-Sleep -Seconds 2 }
+robocopy $Src $App /E /R:10 /W:2 /XF settings.json passwords.txt /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -lt 8) {
+    Set-Content -Path (Join-Path $App "update\installed.txt") -Value $Ver -Encoding ASCII
+    Remove-Item -Recurse -Force (Join-Path $App "update\new"), (Join-Path $App "update\ready.json") -ErrorAction SilentlyContinue
+}
+'''
+
+def install_update_when_closed():
+    """Called as PdfEdit closes: if an update is waiting, start the hidden installer. It waits until no
+    PdfEdit from this folder is running any more, then copies the new files over (settings and passwords
+    stay as they are, and your fonts too: the release only has fonts\\README.txt)."""
+    v = _update_ready()
+    if not v or sys.platform != "win32": return
+    try:
+        import subprocess
+        script = os.path.join(UPDATE_DIR, "install.ps1")
+        with open(script, "w", encoding="utf-8") as f: f.write(INSTALL_SCRIPT)
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-WindowStyle", "Hidden", "-File", script, "-App", APP_DIR.rstrip("\\/"),
+                          "-Src", os.path.join(UPDATE_DIR, "new", "PdfEdit"), "-Ver", v],
+                         creationflags=0x00000008 | 0x08000000 | 0x00000200,   # detached, no window, own group
+                         close_fds=True, cwd=UPDATE_DIR)
+    except Exception:
+        pass
+
+def update_installed_note():
+    """'PdfEdit was updated to 1.0.1' once, on the first start after an update was installed."""
+    p = os.path.join(UPDATE_DIR, "installed.txt")
+    try:
+        with open(p, encoding="ascii") as f: v = f.read().strip()
+        os.remove(p)
+        return f"PdfEdit was updated to version {v}." if v else None
+    except OSError:
+        return None
+
 # ---------- window placement ----------
 def screen_area(win):
     """(x, y, width, height) of the usable part of the screen the PdfEdit window is on (Windows: without the
@@ -5493,6 +5613,9 @@ if __name__ == "__main__":
     try: refresh_registration()                            # keep the PDF association working if the folder moved
     except Exception: pass
     threading.Thread(target=font_index, daemon=True).start()   # index fonts while the user opens a file
+    threading.Thread(target=check_for_update, daemon=True).start()   # once a day: a newer version on GitHub?
+    note = update_installed_note()
+    if note: app.after(400, lambda: (app.say(note), setattr(app, "_note_until", time.time() + 10)))
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode in HANDOFF_PORTS:                              # right-click Convert to PDF / Combine PDF files
         queue = HandoffQueue(HANDOFF, [p for p in sys.argv[2:] if os.path.isfile(p)])
@@ -5512,3 +5635,4 @@ if __name__ == "__main__":
         try: app.load(mode)
         except Exception as e: app.error("PdfEdit", f"Could not open file:\n{e}")
     app.mainloop()
+    install_update_when_closed()                           # a downloaded update goes in once PdfEdit has closed
