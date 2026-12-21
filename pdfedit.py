@@ -39,6 +39,7 @@ import json
 import pymupdf
 
 BG = "#1D1D1D"          # dark grey around the page
+SCROLL_STEP = 20        # pixels per scroll step (mouse wheel notch = 3 steps, scrollbar arrow = 1)
 HISTORY = 5             # undo / redo steps kept
 M = 16                  # margin around the page (px)
 RASTER_DPI = 300        # Flatten "Standard": resolution of the page images (300 = sharp text, good for OCR later)
@@ -2461,7 +2462,8 @@ class App(tk.Tk):
         self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
-        self.erase_kind = "Erase"                          # "Erase" (everything) or "Erase Content" (keep background)
+        self.erase_kind = "Erase"
+        self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         for txt, cmd in [("Undo", self.do_undo), ("Redo", self.do_redo),
                          ("−", lambda: self.set_zoom(1 / 1.2)), ("+", lambda: self.set_zoom(1.2)), ("1:1", lambda: self.set_zoom(None))]:
@@ -2510,14 +2512,17 @@ class App(tk.Tk):
         self.add_tip(self.lock, TIPS["lock"])
         self.lock_imgs, self.file_locked = {}, False
         self.make_lock_images()
-        self.cv = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=20)
-        self.sb = tk.Scrollbar(self, command=self.cv.yview, width=22); self.sb.pack(side="right", fill="y")
+        self.cv = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=1)    # pixel exact (smooth zoom)
+        def yscroll(*a):                                   # scrollbar arrows: one SCROLL_STEP per click
+            if len(a) == 3 and a[0] == "scroll" and a[2] == "units": return self.cv.yview_scroll(int(a[1]) * SCROLL_STEP, "units")
+            return self.cv.yview(*a)
+        self.sb = tk.Scrollbar(self, command=yscroll, width=22); self.sb.pack(side="right", fill="y")
         self.hsb = tk.Scrollbar(self, orient="horizontal", command=self.cv.xview, width=22)
         self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
-        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * e.delta // 120, "units"))
+        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units"))
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
@@ -2764,6 +2769,9 @@ class App(tk.Tk):
 
     def reset(self):
         """Forget rendered pages and text positions (after an edit, undo or new file) and redraw."""
+        if getattr(self, "_anim", None):                   # a new document mid-zoom: stop the zoom
+            if self._anim_job: self.after_cancel(self._anim_job)
+            self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
         self.imgs, self.spans = {}, {}; self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
@@ -2802,7 +2810,7 @@ class App(tk.Tk):
             if i not in self.imgs or self.imgs[i][1] != self.zoom:
                 pix = self.doc[i].get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False)
                 # PPM = raw pixels: Tk shows it almost instantly (PNG took 30-180 ms to pack and unpack per page)
-                self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), self.zoom)
+                self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), self.zoom, pix)   # pix: for smooth zooming
             if self.cv.find_withtag(f"img{i}"):
                 self.cv.itemconfigure(f"img{i}", image=self.imgs[i][0]); self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
             else:
@@ -2814,23 +2822,104 @@ class App(tk.Tk):
         i = min(max(i, 0), len(self.tops) - 1)
         self.cv.yview_moveto((self.tops[i] - M) / float(self.cv.cget("scrollregion").split()[3]))
 
+    ZOOM_TIME = 0.18                                      # seconds for one smooth zoom step
+
     def set_zoom(self, f):
-        """Zoom in or out around the middle of the window: the spot of the page in the middle stays there."""
-        if not self.doc: return
+        """Zoom in or out smoothly around the middle of the window (like a map): the spot in the middle
+        stays there while the page grows or shrinks, then the sharp pages replace the preview at once."""
+        if not self.doc or not self.tops: return
+        a = self._anim
+        start = a["target"] if a else self.zoom
+        target = self.actual if f is None else min(5, max(0.3, start * f))
+        if a:                                              # zooming again during a zoom: continue from here
+            a.update(z_from=a["z_now"], target=target, t0=time.time())
+            return
         cw, ch = self.cv.winfo_width(), self.cv.winfo_height()
         mx, my = self.cv.canvasx(cw / 2), self.cv.canvasy(ch / 2)
-        i = self.page_at(my) if self.tops else 0
-        old = self.zoom
-        px, py = (mx - self.lefts[i]) / old, (my - self.tops[i]) / old  # that spot, in page units
-        self.zoom = self.actual if f is None else min(5, max(0.3, self.zoom * f))
-        self.draw(render=False)                                        # instant: new layout, old pictures
-        x0, y0, x1, y1 = (float(v) for v in str(self.cv.cget("scrollregion")).split())
-        nx, ny = self.lefts[i] + px * self.zoom, self.tops[i] + py * self.zoom
-        self.cv.xview_moveto(max(0.0, (nx - cw / 2) / max(1, x1 - x0)))
-        self.cv.yview_moveto(max(0.0, (ny - ch / 2) / max(1, y1 - y0)))
-        # render once the zoom clicks stop (a fast mouse-wheel spin gives many steps: render only the last)
-        if self._render_job: self.after_cancel(self._render_job)
-        self._render_job = self.after(60, self._render_now)
+        i = self.page_at(my)
+        anchor = (i, (mx - self.lefts[i]) / self.zoom, (my - self.tops[i]) / self.zoom)   # that spot, in page units
+        if self._render_job: self.after_cancel(self._render_job); self._render_job = None
+        self.cv.delete("zoomprev")
+        self.cv.create_image(self.cv.canvasx(0), self.cv.canvasy(0), anchor="nw", tags="zoomprev")
+        self._anim = dict(anchor=anchor, z_from=self.zoom, z_now=self.zoom, target=target, t0=time.time(),
+                          size=(cw, ch), frame=None)
+        self._zoom_step()
+
+    def _layout(self, z, W):
+        """Page positions at zoom z for a window W wide (the same layout draw() makes): tops, lefts, sizes,
+        total width and height."""
+        y, tops, lefts, sizes, maxw = M, [], [], [], 0
+        for p in self.doc:
+            w, h = p.rect.width * z, p.rect.height * z
+            tops.append(y); lefts.append(max(M, (W - w) // 2)); sizes.append((w, h))
+            y += h + M; maxw = max(maxw, w)
+        return tops, lefts, sizes, max(W, maxw + 2 * M), y
+
+    def _view_at(self, z):
+        """Layout at zoom z and the top-left of the view that keeps the anchor in the middle (kept inside
+        the pages, as scrolling would)."""
+        a = self._anim; cw, ch = a["size"]
+        tops, lefts, sizes, TW, TH = self._layout(z, cw)
+        i, px, py = a["anchor"]
+        vx = min(max(0, lefts[i] + px * z - cw / 2), max(0, TW - cw))
+        vy = min(max(0, tops[i] + py * z - ch / 2), max(0, TH - ch))
+        return tops, lefts, sizes, TW, TH, vx, vy
+
+    def _zoom_step(self):
+        """One frame of the smooth zoom: the pictures already on screen, scaled, in one window-sized image."""
+        from PIL import Image
+        a = self._anim
+        if a is None: return
+        t = min(1.0, (time.time() - a["t0"]) / self.ZOOM_TIME)
+        e = 1 - (1 - t) ** 3                               # ease out: fast start, gentle stop
+        z = a["z_from"] * (a["target"] / a["z_from"]) ** e
+        a["z_now"] = z
+        cw, ch = a["size"]
+        tops, lefts, sizes, TW, TH, vx, vy = self._view_at(z)
+        frame = Image.new("RGB", (cw, ch), BG)
+        first = max(0, self.page_at_list(tops, vy) - 1)
+        for k in range(first, len(tops)):
+            sx, sy = lefts[k] - vx, tops[k] - vy
+            w, h = sizes[k]
+            if sy > ch: break
+            if sx + w < 0 or sy + h < 0 or sx > cw: continue
+            # the part of page k that is in the window, on screen and in page units
+            x0, y0, x1, y1 = max(0, sx), max(0, sy), min(cw, sx + w), min(ch, sy + h)
+            if x1 - x0 < 1 or y1 - y0 < 1: continue
+            box = (int(x0), int(y0), int(x1), int(y1))
+            got = self.imgs.get(k)
+            if got:
+                pix, bz = got[2], got[1]
+                buf = pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples           # no copy
+                src = Image.frombuffer("RGB", (pix.width, pix.height), buf, "raw", "RGB", pix.stride, 1)
+                c = [(x0 - sx) / z * bz, (y0 - sy) / z * bz, (x1 - sx) / z * bz, (y1 - sy) / z * bz]
+                c = [max(0, c[0]), max(0, c[1]), min(pix.width, c[2]), min(pix.height, c[3])]
+                if c[2] - c[0] >= 1 and c[3] - c[1] >= 1:
+                    part = src.resize((box[2] - box[0], box[3] - box[1]), Image.BILINEAR, box=tuple(c))
+                    frame.paste(part, box[:2]); continue
+            frame.paste((255, 255, 255), box)
+        a["frame"] = tk.PhotoImage(data=b"P6 %d %d 255\n" % (cw, ch) + frame.tobytes())
+        self.cv.itemconfigure("zoomprev", image=a["frame"]); self.cv.tag_raise("zoomprev")
+        if t < 1:
+            self._anim_job = self.after(12, self._zoom_step)
+        else:
+            self._zoom_finish()
+
+    def page_at_list(self, tops, y):
+        return max(0, next((i for i, t in enumerate(tops) if t > y), len(tops)) - 1)
+
+    def _zoom_finish(self):
+        """Zoom reached: lay out the pages, scroll to the same view, render the sharp pages, and only then
+        remove the preview. All in one go, so the screen changes once, from preview to sharp pages."""
+        a = self._anim
+        self.zoom = a["target"]
+        tops, lefts, sizes, TW, TH, vx, vy = self._view_at(self.zoom)
+        self.draw(render=False)
+        self.cv.xview_moveto(vx / TW if TW else 0); self.cv.yview_moveto(vy / TH if TH else 0)   # where the preview was
+        self.cv.coords("zoomprev", self.cv.canvasx(0), self.cv.canvasy(0)); self.cv.tag_raise("zoomprev")
+        self.show()
+        self.cv.delete("zoomprev")
+        self._anim = None; self._anim_job = None
 
     def _render_now(self):
         self._render_job = None; self.show()
