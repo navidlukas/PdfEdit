@@ -38,7 +38,8 @@ USING IT
 
   HOME
   - Add Text: click the button, click on the page where the text should start, type it and choose
-    font (any font in the fonts folder or installed on Windows), size, bold / italic and colour.
+    font (any font in the fonts folder or installed on Windows), size and colour. To make single
+    words bold, italic or underlined, select them and click B, I or U (or Ctrl+B / I / U).
     Afterwards it can be edited, moved and deleted like any other text.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
