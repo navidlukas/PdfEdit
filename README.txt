@@ -32,7 +32,8 @@ USING IT
     completely inside it is selected (texts, pictures, tables); the bin on the selection, or the
     Delete key, deletes them all (tables with their text). Esc cancels. Undo brings everything back.
     To move the view by dragging, drag on the dark area around the pages, or use the middle mouse button.
-  - Edit text: click any text on the page to change it. PdfEdit keeps the original font;
+  - Edit text: click any text on the page to change it: the words, and also size, colour and bold /
+    italic / underline (for the whole text or selected words, as in Add Text). PdfEdit keeps the original font;
     if the font inside the PDF is missing letters you typed, it uses the same font from
     the fonts folder or Windows, or a similar free one (see fonts\README.txt).
 

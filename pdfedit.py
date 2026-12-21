@@ -568,44 +568,117 @@ def font_for(family, bold, italic):
     code = standard_font(family + (" bold" if bold else "") + (" italic" if italic else ""))
     return pymupdf.Font(code), {"he": "Helvetica", "ti": "Times", "co": "Courier"}.get(code[:2], "Helvetica")
 
-def add_text(doc, pno, at, lines, family, size, rgb):
-    """Write new text on page pno, its top-left corner at point at (page coordinates as shown), upright on
-    the screen also on rotated pages. lines: [[(text, bold, italic, underline), ...], ...] - each line is
-    written below the previous one, each piece in its own style. Returns the font names used."""
-    page = doc[pno]
-    fonts = {}
-    def font(bold, italic):
-        if (bold, italic) not in fonts: fonts[bold, italic] = font_for(family, bold, italic)
-        return fonts[bold, italic]
-    for line in lines:                                     # every letter must exist in its font
-        for t, bo, it, _ in line:
-            f, name = font(bo, it); lost = missing(f, t)
-            if lost:
-                raise ValueError(f"the font {name} has no letters for: {' '.join(sorted(set(lost)))[:60]}\n"
-                                 "Choose another font (for example Arial or Times New Roman).")
-    p = pymupdf.Point(at) * page.derotation_matrix          # as stored in the PDF
-    morph = pymupdf.Matrix(page.rotation) if page.rotation else None
-    asc = max((f.ascender for f, _ in [font(False, False)]), default=0.8) or 0.8
+def write_runs(page, pivot, x0, y0, lines, size, rgb, font_of, morph=None):
+    """Write styled text: lines = [[(text, bold, italic, underline), ...], ...], the first baseline starting
+    at (x0, y0), further lines 1.25 x size lower; font_of(bold, italic) -> pymupdf Font. Everything is
+    turned by morph around pivot (page coordinates as stored). Underlines are thin lines below the letters."""
     writers, underlines = {}, []
     for k, line in enumerate(lines):
-        x, y = p.x, p.y + asc * size + k * size * 1.25
+        x, y = x0, y0 + k * size * 1.25
         for t, bo, it, un in line:
             if not t: continue
-            f, _ = font(bo, it)
+            f = font_of(bo, it)
             tw = writers.setdefault((bo, it), pymupdf.TextWriter(page.rect))
             tw.append((x, y), t, font=f, fontsize=size)
             w = f.text_length(t, fontsize=size)
             if un: underlines.append((x, x + w, y + size * 0.12))
             x += w
     for tw in writers.values():
-        tw.write_text(page, color=rgb, morph=(p, morph) if morph else None)
-    if underlines:                                         # underlines: thin lines just below the letters
+        tw.write_text(page, color=rgb, morph=(pivot, morph) if morph else None)
+    if underlines:
         sh = page.new_shape()
-        for x0, x1, y in underlines:
-            a_, b_ = pymupdf.Point(x0, y), pymupdf.Point(x1, y)
-            if morph: a_, b_ = p + (a_ - p) * morph, p + (b_ - p) * morph
-            sh.draw_line(a_, b_)
-        sh.finish(color=rgb, width=max(0.5, size * 0.06)); sh.commit()
+        for xa, xb, y in underlines:                       # one shape per underline: each can go on its own later
+            a_, b_ = pymupdf.Point(xa, y), pymupdf.Point(xb, y)
+            if morph: a_, b_ = pivot + (a_ - pivot) * morph, pivot + (b_ - pivot) * morph
+            sh.draw_line(a_, b_); sh.finish(color=rgb, width=max(0.5, size * 0.06))
+        sh.commit()
+
+def _check_letters(lines, font_of, name_of):
+    for line in lines:
+        for t, bo, it, _ in line:
+            lost = missing(font_of(bo, it), t)
+            if lost:
+                raise ValueError(f"the font {name_of(bo, it)} has no letters for: {' '.join(sorted(set(lost)))[:60]}\n"
+                                 "Choose another font (for example Arial or Times New Roman).")
+
+def add_text(doc, pno, at, lines, family, size, rgb):
+    """Write new text on page pno, its top-left corner at point at (page coordinates as shown), upright on
+    the screen also on rotated pages. lines: [[(text, bold, italic, underline), ...], ...] - each line is
+    written below the previous one, each piece in its own style. Returns the font names used."""
+    page = doc[pno]
+    fonts = {}
+    def pick(bo, it):
+        if (bo, it) not in fonts: fonts[bo, it] = font_for(family, bo, it)
+        return fonts[bo, it]
+    _check_letters(lines, lambda b, i: pick(b, i)[0], lambda b, i: pick(b, i)[1])
+    p = pymupdf.Point(at) * page.derotation_matrix          # as stored in the PDF
+    asc = pick(False, False)[0].ascender or 0.8
+    write_runs(page, p, p.x, p.y + asc * size, lines, size, rgb, lambda b, i: pick(b, i)[0],
+               pymupdf.Matrix(page.rotation) if page.rotation else None)
+    return ", ".join(sorted({name for _, name in fonts.values()}))
+
+def span_style(span):
+    """(bold, italic) of a text run, from its font flags and name."""
+    n, fl = span["font"].lower(), span.get("flags", 0)
+    bold = bool(fl & 16) or any(w in n for w in ("bold", "black", "heavy", "semibold", "demi"))
+    italic = bool(fl & 2) or "italic" in n or "oblique" in n
+    return bold, italic
+
+def underline_marks(page, span):
+    """Lines drawn just below a text run (underlines, also under only some of its words): [Rect]."""
+    r = pymupdf.Rect(span["bbox"]); y = span["origin"][1]; size = span["size"]
+    out = []
+    for dr in page.get_drawings():
+        q = dr["rect"]
+        if q.height <= max(2, size * 0.15) and y - 1 <= q.y0 <= r.y1 + size * 0.3 and q.width >= 2:
+            if q.x0 >= r.x0 - 2 and q.x1 <= r.x1 + 2: out.append(q)
+    return out
+
+def find_underline(page, span):
+    """Union of the underlines below a text run, or None."""
+    m = underline_marks(page, span)
+    if not m: return None
+    u = pymupdf.Rect(m[0])
+    for q in m[1:]: u |= q
+    return u
+
+def underlined_chars(page, span):
+    """For each letter of the run: True if a line is drawn below it."""
+    m = underline_marks(page, span)
+    return [any(q.x0 - 0.5 <= (c["bbox"][0] + c["bbox"][2]) / 2 <= q.x1 + 0.5 for q in m) for c in span["chars"]]
+
+def restyle_span(doc, pno, span, lines, size, rgb):
+    """Rewrite one text run with new styles (bold / italic / underline per word), size and colour, at the same
+    place. Parts in the run's own style keep its own font (when it has all the letters); bold or italic parts
+    use that family's bold / italic from the computer (or the closest standard PDF font)."""
+    page = doc[pno]
+    ob, oi = span_style(span)
+    text = "".join(t for line in lines for t, *_ in line)
+    found = find_font(span["font"], span.get("flags", 0))[1]
+    family = (found.get("famname") if found else None) or span["font"]
+    fonts = {}
+    def pick(bo, it):
+        if (bo, it) not in fonts:
+            f = None
+            if (bo, it) == (ob, oi):
+                f = pick_font(doc, page, span, text)[0]          # the run's own font
+                if isinstance(f, Type3Font) or not hasattr(f, "text_length"): f = None
+            fonts[bo, it] = (f, span["font"]) if f else font_for(family, bo, it)
+        return fonts[bo, it]
+    _check_letters(lines, lambda b, i: pick(b, i)[0], lambda b, i: pick(b, i)[1])
+    old_lines = underline_marks(page, span)
+    edit_span(doc, pno, span, "")                            # remove the old run (neighbours stay)
+    if old_lines:                                            # and its old underlines (drawn again below as set)
+        for q in old_lines: page.add_redact_annot(q + (-2, -2, 2, 2), fill=False, cross_out=False)
+        page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
+                              graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
+                              text=getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
+    import math
+    o = pymupdf.Point(span["origin"])
+    dx, dy = span.get("dir", (1, 0))
+    ang = math.degrees(math.atan2(-dy, dx))                  # a slanted / vertical run keeps its direction
+    write_runs(page, o, o.x, o.y, lines, size, rgb, lambda b, i: pick(b, i)[0],
+               pymupdf.Matrix(-ang) if abs(ang) > 0.5 else None)
     return ", ".join(sorted({name for _, name in fonts.values()}))
 
 def move_span(doc, pno, span, dx, dy):
@@ -698,6 +771,8 @@ def spans(page):
         for l in b.get("lines", []):
             for s in l["spans"]:
                 s["dir"] = l.get("dir", (1, 0))
+                for c in s["chars"]:
+                    if c["c"] == "\xa0": c["c"] = " "         # a no-break space (some fonts share its shape): a space
                 s["text"] = "".join(c["c"] for c in s["chars"])
                 if s["text"].strip():
                     t = s["trace"] = tr.get(tuple(round(v, 1) for v in s["chars"][0]["origin"]))
@@ -3913,40 +3988,93 @@ class App(tk.Tk):
     def click(self, e):
         i, s = self.span_at(e)
         if not s: return
-        new = self.ask_text(s, i)
-        if new is None or new == s["text"]: return
+        got = self.ask_text(s, i)
+        if got is None or (not got["restyled"] and got["text"] == s["text"]): return
         self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
-        note = edit_span(self.doc, i, s, new)
+        try:
+            if got["restyled"]:
+                note = restyle_span(self.doc, i, s, got["lines"], got["size"], got["rgb"])
+            else:
+                note = edit_span(self.doc, i, s, got["text"])  # only the words changed: original font as before
+        except Exception as ex:
+            if self.undo: self.undo.pop()
+            return self.error("Edit text", f"Could not change the text:\n{ex}")
+        reset_cache()
         self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
         self.say("Edited using " + note)
 
     def ask_text(self, s, i):
-        """Larger edit box: shows the font and, live while typing, which font the edit will use."""
-        d = Dialog(self); d.title("Edit text"); d.transient(self); d.resizable(True, False)
-        res = [None]
-        tk.Label(d, text=f"Font: {s['font']}   {s['size']:.1f} pt", anchor="w", font=self.ui_font).pack(fill="x", padx=14, pady=(14, 6))
-        v = tk.StringVar(value=s["text"])
-        en = tk.Entry(d, textvariable=v, font=self.ui_font, width=max(45, len(s["text"]) + 5)); en.pack(fill="x", padx=14, ipady=5)
-        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=14, pady=(8, 0))
-        detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70); detail.pack(fill="x", padx=14, pady=(2, 0))
+        """The edit window for a text run: the text (words can be made bold, italic or underlined one by one),
+        size and colour, set to how the text is now. Shows, live while typing, which font the edit will use.
+        Returns None (cancelled) or dict(text, lines, size, rgb, restyled): restyled = anything other than
+        the words themselves changed."""
+        d = Dialog(self); d.title("Edit text"); d.transient(self); d.resizable(False, False)
         page = self.doc[i]
         orig, onote, oL, oinfo = pick_font(self.doc, page, s, s["text"])   # the font as it is now
+        size0, _, _, rgb0 = text_style(s, orig) if hasattr(orig, "text_length") else (s["size"], 1, 0, (0, 0, 0))
+        size0 = round(size0, 1)
+        ob, oi = span_style(s)
+        ul = underlined_chars(page, s); ou = all(ul) and bool(ul)
+        start_runs = []                                     # the text as it is, with its underlined letters
+        for c, u in zip(s["chars"], ul):
+            if start_runs and start_runs[-1][3] == u: start_runs[-1] = (start_runs[-1][0] + c["c"], ob, oi, u)
+            else: start_runs.append((c["c"], ob, oi, u))
+        tk.Label(d, text=f"Font: {s['font']}   {size0:g} pt", anchor="w", font=self.ui_font).pack(fill="x", padx=16, pady=(14, 6))
+        box = self.rich_box(d, start_runs or [(s["text"], ob, oi, False)], height=2, width=max(46, len(s["text"]) + 5))
+        box.tb.pack(fill="x", padx=16)
+        row = tk.Frame(d); row.pack(fill="x", padx=16, pady=(10, 0))
+        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
+        size = tk.StringVar(d, value=f"{size0:g}")
+        tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
+        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
+        crow = self.colour_row(d, rgb0); crow.pack(fill="x", padx=16, pady=(10, 0))
+        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=16, pady=(10, 0))
+        detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70)
+        detail.pack(fill="x", padx=16, pady=(2, 0))
         exact_std = onote.startswith("standard") and norm(onote[18:]) in (norm(s["font"]), "times" if norm(s["font"]) == "timesroman" else "")
+        def restyled():
+            lines = box.lines()
+            styles = {tuple(st) for line in lines for _, *st in line}
+            try: n = float(size.get().replace(",", "."))
+            except ValueError: n = size0
+            col = crow.get()
+            now = [u for line in lines for t, _, _, u in line for _ in t]
+            return (len(lines) > 1 or {st[:2] for st in styles} - {(ob, oi)} or now != ul or abs(n - size0) > 0.05
+                    or any(abs(a - b) > 0.01 for a, b in zip(col, rgb0)))
         def check(*_):
-            t = v.get() or " "; _, note, _, fi = pick_font(self.doc, page, s, t)
-            if note.startswith("standard") and exact_std:      # a standard PDF font: the built-in copy IS the original
-                head, more, col = "✔  Original font found (standard PDF font " + note[18:] + ")", "", "#1a7f37"
+            t = box.tb.get("1.0", "end-1c") or " "
+            if restyled():
+                head, more, col = ("\u270e  New style: the text is written again in this style", "Plain parts keep the "
+                                   "original font where it has the letters; bold / italic parts use that font's bold / "
+                                   "italic from your computer.", DIALOG_COLOR)
             else:
-                head, more, col = describe(s, t, fi, orig, oinfo, oL)
+                _, note, _, fi = pick_font(self.doc, page, s, t)
+                if note.startswith("standard") and exact_std:  # a standard PDF font: the built-in copy IS the original
+                    head, more, col = "\u2714  Original font found (standard PDF font " + note[18:] + ")", "", "#1a7f37"
+                else:
+                    head, more, col = describe(s, t, fi, orig, oinfo, oL)
             info.config(text=head, fg=col); detail.config(text=more, fg="#333")
-        v.trace_add("write", check); check()
-        def ok(e=None): res[0] = v.get(); d.destroy()
+        box.tb.bind("<KeyRelease>", lambda e: d.after_idle(check), add="+")
+        box.tb.bind("<ButtonRelease-1>", lambda e: d.after(50, check), add="+")
+        for w in list(row.winfo_children()) + list(sty.winfo_children()) + list(crow.winfo_children()):
+            w.bind("<ButtonRelease-1>", lambda e: d.after(80, check), add="+")
+        size.trace_add("write", lambda *a: check())
+        res = [None]
+        def ok(e=None):
+            lines = box.lines()
+            text = "".join(t for line in lines for t, *_ in line)
+            try: n = float(size.get().replace(",", "."))
+            except ValueError: n = 0
+            if not 4 <= n <= 200:
+                info.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
+            res[0] = dict(text=text, lines=lines, size=n, rgb=crow.get(), restyled=bool(restyled()))
+            d.destroy(); return "break"
         bf = tk.Frame(d); bf.pack(pady=14)
-        tk.Button(bf, text="OK", width=12, font=self.ui_font, command=ok).pack(side="left", padx=6)
+        tk.Button(bf, text="OK", width=12, font=self.ui_bold, command=ok).pack(side="left", padx=6)
         tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
-        center_on_screen(d, self)
-        en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
+        box.tb.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        check(); center_on_screen(d, self)
+        box.tb.focus_set(); box.tb.tag_add("sel", "1.0", "end-1c"); box.refresh(); d.grab_set(); self.wait_window(d)
         return res[0]
 
     def flatten(self):
@@ -4403,37 +4531,31 @@ class App(tk.Tk):
     ADD_COLOURS = (("Black", (0, 0, 0)), ("Grey", (0.4, 0.4, 0.4)), ("Red", (0.8, 0.1, 0.1)),
                    ("Blue", (0.1, 0.25, 0.75)), ("Green", (0.1, 0.5, 0.2)))
 
-    def ask_add_text(self):
-        """The Add Text window: the text (words can be made bold, italic or underlined one by one), font,
-        size and colour. Remembers the last font, size and colour. Returns (lines, family, size, rgb) or None."""
-        from tkinter import colorchooser
-        prev = getattr(self, "add_prefs", None) or {}
-        d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="What should the text say?", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
-        tk.Label(d, text="To make words bold, italic or underlined: select them, then click B, I or U.",
-                 font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
-        tb = tk.Text(d, width=46, height=4, font=self.ui_font, wrap="word", relief="solid", bd=1)
-        tb.pack(fill="x", padx=20)
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
-        families = font_families() or ["Helvetica", "Times", "Courier"]
-        default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
-                        if f in families), families[0])
-        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
-        fam = tk.StringVar(d, value=default)
-        cb = ttk.Combobox(row, textvariable=fam, values=families, state="readonly", width=24, font=self.ui_font)
-        cb.pack(side="left", padx=(6, 14))
-        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
-        size = tk.StringVar(d, value=str(prev.get("size", 12)))
-        tk.Spinbox(row, from_=4, to=200, textvariable=size, width=5, font=self.ui_font).pack(side="left", padx=(6, 14))
-        # B / I / U: on the selected words; with nothing selected, for what is typed next
+    def rich_box(self, d, runs=None, height=4, width=46):
+        """A text box where single words can be made bold, italic or underlined (B / I / U buttons or
+        Ctrl+B / I / U on the selection; with nothing selected, for what is typed next).
+        runs: starting text [(text, bold, italic, underline)]. Returns an object with .tb (the box),
+        .buttons(parent) (puts B, I, U there) and .lines() (the text as styled pieces, line by line)."""
+        app = self
+        tb = tk.Text(d, width=width, height=height, font=self.ui_font, wrap="word", relief="solid", bd=1, undo=True)
         base = self.ui_font.actual(); fam_, size_ = base["family"], base["size"]   # (Font(font=..) ignores weight / slant)
         f_b = tkfont.Font(family=fam_, size=size_, weight="bold"); f_i = tkfont.Font(family=fam_, size=size_, slant="italic")
         f_bi = tkfont.Font(family=fam_, size=size_, weight="bold", slant="italic")
+        f_u = tkfont.Font(family=fam_, size=size_, underline=True)
         tb.tag_config("show_b", font=f_b); tb.tag_config("show_i", font=f_i); tb.tag_config("show_bi", font=f_bi)
         tb.tag_config("u", underline=True)
-        typing = {"b": False, "i": False, "u": False}
-        btns = {}
-        def refresh():
+        for t, bo, it, un in runs or []:
+            start = tb.index("end-1c"); tb.insert("end", t)
+            for k, on in (("b", bo), ("i", it), ("u", un)):
+                if on: tb.tag_add(k, start, "end-1c")
+        class Box: pass
+        box = Box(); box.tb = tb; box.fonts = (f_b, f_i, f_bi, f_u)
+        typing = {"b": False, "i": False, "u": False}; btns = {}
+        def sel_chars():
+            a_, b_ = tb.index("sel.first"), tb.index("sel.last"); out = []
+            while tb.compare(a_, "<", b_): out.append(a_); a_ = tb.index(f"{a_}+1c")
+            return out
+        def refresh(*_):
             for t in ("show_b", "show_i", "show_bi"): tb.tag_remove(t, "1.0", "end")
             idx = "1.0"
             while tb.compare(idx, "<", "end-1c"):
@@ -4441,85 +4563,121 @@ class App(tk.Tk):
                 if bo or it: tb.tag_add("show_bi" if bo and it else "show_b" if bo else "show_i", idx)
                 idx = tb.index(f"{idx}+1c")
             for k, w in btns.items():                      # a button looks pressed while its style is on
-                on = typing[k] if not tb.tag_ranges("sel") else all(k in tb.tag_names(i) for i in sel_chars())
+                on = all(k in tb.tag_names(i) for i in sel_chars()) if tb.tag_ranges("sel") else typing[k]
                 w.config(relief="sunken" if on else "raised", bg=HOVER_BG if on else w.normal)
-        def sel_chars():
-            a_, b_ = tb.index("sel.first"), tb.index("sel.last"); out = []
-            while tb.compare(a_, "<", b_): out.append(a_); a_ = tb.index(f"{a_}+1c")
-            return out
         def toggle(k):
             if tb.tag_ranges("sel"):
-                chars = sel_chars()
-                if all(k in tb.tag_names(i) for i in chars): tb.tag_remove(k, "sel.first", "sel.last")
+                if all(k in tb.tag_names(i) for i in sel_chars()): tb.tag_remove(k, "sel.first", "sel.last")
                 else: tb.tag_add(k, "sel.first", "sel.last")
             else:
                 typing[k] = not typing[k]
             refresh(); tb.focus_set(); return "break"
         def typed(e):
-            if e.char and e.char.isprintable() or e.keysym in ("Return", "space"):
+            if (e.char and e.char.isprintable()) or e.keysym in ("Return", "space"):
                 def style_new():
                     i = tb.index("insert-1c")
-                    for k, on in typing.items():
-                        (tb.tag_add if on else tb.tag_remove)(k, i)
+                    for k, on in typing.items(): (tb.tag_add if on else tb.tag_remove)(k, i)
                     refresh()
                 d.after_idle(style_new)
         tb.bind("<KeyPress>", typed, add="+")
-        tb.bind("<<Selection>>", lambda e: refresh(), add="+"); tb.bind("<ButtonRelease-1>", lambda e: refresh(), add="+")
-        sty = tk.Frame(row); sty.pack(side="left")
-        for k, label, fnt, tip in (("b", "B", f_b, "Bold (Ctrl+B)"), ("i", "I", f_i, "Italic (Ctrl+I)"),
-                                   ("u", "U", tkfont.Font(family=fam_, size=size_, underline=True), "Underline (Ctrl+U)")):
-            w = tk.Button(sty, text=label, font=fnt, width=2, relief="raised", command=lambda k=k: toggle(k))
-            w.normal = w.cget("bg"); w.pack(side="left", padx=1); btns[k] = w; self.add_tip(w, tip + ": selected words, or what you type next")
+        tb.bind("<<Selection>>", refresh, add="+"); tb.bind("<ButtonRelease-1>", refresh, add="+")
+        for k in "biu":
             tb.bind(f"<Control-{k}>", lambda e, k=k: toggle(k)); tb.bind(f"<Control-{k.upper()}>", lambda e, k=k: toggle(k))
-        crow = tk.Frame(d); crow.pack(fill="x", padx=20, pady=(12, 0))
-        tk.Label(crow, text="Colour:", font=self.ui_font).pack(side="left", padx=(0, 6))
-        colour = [prev.get("rgb", (0, 0, 0))]
-        swatches = []
-        def hexof(c): return "#%02x%02x%02x" % tuple(round(v * 255) for v in c)
-        def paint():
-            for sw, c in swatches:
-                on = c is not None and tuple(round(v, 3) for v in c) == tuple(round(v, 3) for v in colour[0])
-                sw.config(highlightbackground=DIALOG_COLOR if on else "#bbb", highlightthickness=3 if on else 1)
-            more.config(bg=hexof(colour[0]) if all(tuple(round(v, 3) for v in colour[0]) != tuple(round(v, 3) for v in c)
-                                                   for _, c in self.ADD_COLOURS) else more.master.cget("bg"))
-        def pick(c): colour[0] = c; paint()
-        for name, c in self.ADD_COLOURS:
-            sw = tk.Frame(crow, width=22, height=22, bg=hexof(c), cursor="hand2"); sw.pack(side="left", padx=3)
-            sw.bind("<Button-1>", lambda e, c=c: pick(c)); swatches.append((sw, c)); self.add_tip(sw, name)
-        def other():
-            got = colorchooser.askcolor(color=hexof(colour[0]), parent=d, title="Text colour")
-            if got and got[0]: pick(tuple(v / 255 for v in got[0]))
-        more = tk.Button(crow, text="More\u2026", font=self.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
-        paint()
-        err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
-                       font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
-        err.pack(fill="x", padx=20, pady=(12, 0))
-        res = [None]
-        def ok(e=None):
-            text = tb.get("1.0", "end").rstrip("\n")
-            if not text.strip(): err.config(text="Type the text to add first.", fg="#c62828"); return "break"
-            try: n = float(size.get().replace(",", "."))
-            except ValueError: n = 0
-            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
-            lines, line, idx = [], [], "1.0"                 # the text as styled pieces, line by line
+        def buttons(parent):
+            for k, label, fnt, tip in (("b", "B", f_b, "Bold (Ctrl+B)"), ("i", "I", f_i, "Italic (Ctrl+I)"),
+                                       ("u", "U", f_u, "Underline (Ctrl+U)")):
+                w = tk.Button(parent, text=label, font=fnt, width=2, relief="raised", command=lambda k=k: toggle(k))
+                w.normal = w.cget("bg"); w.pack(side="left", padx=1); btns[k] = w
+                app.add_tip(w, tip + ": the selected words, or what you type next")
+            refresh()
+        def lines():
+            out, line, idx = [], [], "1.0"
             while tb.compare(idx, "<", "end-1c"):
                 ch = tb.get(idx); tags = tb.tag_names(idx)
-                if ch == "\n": lines.append(line); line = []
+                if ch == "\n": out.append(line); line = []
                 else:
                     st = ("b" in tags, "i" in tags, "u" in tags)
                     if line and line[-1][1:] == st: line[-1] = (line[-1][0] + ch,) + st
                     else: line.append((ch,) + st)
                 idx = tb.index(f"{idx}+1c")
-            lines.append(line)
-            while lines and not any(t.strip() for t, *_ in lines[-1]): lines.pop()      # no empty lines at the end
-            res[0] = (lines, fam.get(), n, colour[0])
-            self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=colour[0])
+            out.append(line)
+            while out and not any(t.strip() for t, *_ in out[-1]): out.pop()       # no empty lines at the end
+            return out
+        box.buttons, box.lines, box.refresh = buttons, lines, refresh
+        return box
+
+    def colour_row(self, d, start):
+        """Colour: five swatches and More... (any colour). Returns a function giving the chosen (r, g, b)."""
+        from tkinter import colorchooser
+        crow = tk.Frame(d)
+        tk.Label(crow, text="Colour:", font=self.ui_font).pack(side="left", padx=(0, 6))
+        colour = [tuple(start)]; swatches = []
+        def hexof(c): return "#%02x%02x%02x" % tuple(round(v * 255) for v in c)
+        def same(a, b): return all(abs(x - y) < 0.01 for x, y in zip(a, b))
+        def paint():
+            custom = not any(same(c, colour[0]) for _, c in self.ADD_COLOURS)
+            if custom:                                     # a colour of its own: shown on an extra swatch
+                extra.config(bg=hexof(colour[0])); extra.pack(side="left", padx=3, before=more)
+                extra.colour = colour[0]
+            for sw, c in swatches:
+                on = same(c, colour[0])
+                sw.config(highlightbackground=DIALOG_COLOR if on else "#bbb", highlightthickness=3 if on else 1)
+            on = custom
+            extra.config(highlightbackground=DIALOG_COLOR if on else "#bbb", highlightthickness=3 if on else 1)
+        def pick(c): colour[0] = c; paint()
+        for name, c in self.ADD_COLOURS:
+            sw = tk.Frame(crow, width=22, height=22, bg=hexof(c), cursor="hand2"); sw.pack(side="left", padx=3)
+            sw.bind("<Button-1>", lambda e, c=c: pick(c)); swatches.append((sw, c)); self.add_tip(sw, name)
+        extra = tk.Frame(crow, width=22, height=22, cursor="hand2"); extra.colour = None
+        extra.bind("<Button-1>", lambda e: extra.colour and pick(extra.colour)); self.add_tip(extra, "This colour")
+        def other():
+            got = colorchooser.askcolor(color=hexof(colour[0]), parent=d, title="Text colour")
+            if got and got[0]: pick(tuple(v / 255 for v in got[0]))
+        more = tk.Button(crow, text="More\u2026", font=self.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
+        paint()
+        crow.get = lambda: colour[0]
+        return crow
+
+    def ask_add_text(self):
+        """The Add Text window: the text (words can be made bold, italic or underlined one by one), font,
+        size and colour. Remembers the last font, size and colour. Returns (lines, family, size, rgb) or None."""
+        prev = getattr(self, "add_prefs", None) or {}
+        d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text="What should the text say?", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        tk.Label(d, text="To make words bold, italic or underlined: select them, then click B, I or U.",
+                 font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
+        box = self.rich_box(d); box.tb.pack(fill="x", padx=20)
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
+        families = font_families() or ["Helvetica", "Times", "Courier"]
+        default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
+                        if f in families), families[0])
+        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
+        fam = tk.StringVar(d, value=default)
+        ttk.Combobox(row, textvariable=fam, values=families, state="readonly", width=24, font=self.ui_font).pack(side="left", padx=(6, 14))
+        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
+        size = tk.StringVar(d, value=str(prev.get("size", 12)))
+        tk.Spinbox(row, from_=4, to=200, textvariable=size, width=5, font=self.ui_font).pack(side="left", padx=(6, 14))
+        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
+        crow = self.colour_row(d, prev.get("rgb", (0, 0, 0))); crow.pack(fill="x", padx=20, pady=(12, 0))
+        err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
+                       font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
+        err.pack(fill="x", padx=20, pady=(12, 0))
+        res = [None]
+        def ok(e=None):
+            lines = box.lines()
+            if not any(t.strip() for line in lines for t, *_ in line):
+                err.config(text="Type the text to add first.", fg="#c62828"); return "break"
+            try: n = float(size.get().replace(",", "."))
+            except ValueError: n = 0
+            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
+            res[0] = (lines, fam.get(), n, crow.get())
+            self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=crow.get())
             d.destroy(); return "break"
         bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 16))
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
         tk.Button(bf, text="Add text", font=self.ui_bold, padx=12, command=ok).pack(side="right", padx=4)
-        tb.bind("<Control-Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
-        refresh(); center_on_screen(d, self); tb.focus_set(); d.grab_set(); self.wait_window(d)
+        box.tb.bind("<Control-Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        center_on_screen(d, self); box.tb.focus_set(); d.grab_set(); self.wait_window(d)
         return res[0]
 
     def rotate(self, angle):
