@@ -452,7 +452,7 @@ def wanted_label(span):
 def describe(span, text, info, orig=None, oinfo=None, oL=None):
     """(headline, details, colour) for the edit dialog: is the PDF's font available, and if not,
     exactly what will be used instead and how it differs."""
-    GREEN, ORANGE, RED = "#1a7f37", "#b26a00", "#c62828"
+    GREEN, ORANGE, RED = SUCCESS, "#b26a00", ERROR
     want, kind, name = wanted_label(span), info["kind"], info.get("display", "")
     flags = span.get("flags", 0)
     weight, italic = wanted_style(span["font"], flags)
@@ -3492,6 +3492,15 @@ DIALOG_COLOR = "#6B111A"               # PdfEdit deep maroon: frame, window edge
 DIALOG_FRAME = 3                       # frame thickness inside the window (pixels)
 HOVER_BG = "#F2E3E5"                   # mouse over a button: soft maroon background (text in DIALOG_COLOR)
 PRESS_BG = "#E6CDD1"                   # while a button is pressed
+# the look of every window (top bar, tool panel, pop-ups): one set of colours
+TEXT = "#2A2627"                       # normal text
+MUTED = "#6E6A6B"                      # notes, explanations
+BORDER = "#D9D3D4"                     # boxes and buttons: thin outline (maroon while typing in a box)
+SOFT_BG = "#FAF8F8"                    # button strip at the bottom of a window, grouped options
+PRIMARY_HOVER, PRIMARY_PRESS = "#560D15", "#440A10"   # the main (maroon) button under the mouse / pressed
+ERROR, SUCCESS, WARNING = "#B3261E", "#2E7D4F", "#A15C00"
+GREYS = {"#333": "#3A3637", "#333333": "#3A3637", "#444": "#4A4546", "#444444": "#4A4546",
+         "#555": MUTED, "#555555": MUTED, "#777": "#857F80", "#777777": "#857F80"}   # old greys -> warm greys
 
 def _colorref(hex_color):
     r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
@@ -3591,9 +3600,10 @@ class FontPicker(tk.Frame):
                 if self.pop: self.pop.destroy()
             except tk.TclError: pass
             self.pop = None
-            from tkinter import messagebox
-            messagebox.showerror("Font list", f"The font list could not open:\n{ex}\n\n{traceback.format_exc(limit=3)}",
-                                 parent=self.winfo_toplevel())
+            app = self._root()
+            if hasattr(app, "error"):
+                app.error("Font list", f"The font list could not open:\n{ex}\n\n{traceback.format_exc(limit=3)}",
+                          parent=self.winfo_toplevel())
         return "break"
 
     def open(self):
@@ -3602,7 +3612,7 @@ class FontPicker(tk.Frame):
         top = self.winfo_toplevel()
         p = self.pop = tk.Toplevel(self); p.withdraw(); p.overrideredirect(True)   # (not "transient": on Windows that
                                                           # can hide a frameless window behind its owner)
-        fr = tk.Frame(p, bd=1, relief="solid", bg="white"); fr.pack(fill="both", expand=True)
+        fr = tk.Frame(p, bd=0, bg="white", highlightthickness=1, highlightbackground=BORDER); fr.pack(fill="both", expand=True)
         self.rowh = rh = int(tkfont.Font(family=self.ui_font.actual()["family"], size=self.size).metrics("linespace") * 1.55)
         w = max(self.winfo_width(), self.ui_font.measure("0") * 34)
         below = self.winfo_screenheight() - (self.winfo_rooty() + self.winfo_height()) - 50   # (taskbar)
@@ -3612,7 +3622,7 @@ class FontPicker(tk.Frame):
         rows = max(3, min(rows, int((above if up else below) // rh)))
         cv = self.cv = tk.Canvas(fr, width=w, height=rh * rows, bg="white",
                                  highlightthickness=0, yscrollincrement=1)
-        sb = tk.Scrollbar(fr, orient="vertical", command=self.scroll)
+        sb = ttk.Scrollbar(fr, orient="vertical", command=self.scroll)
         cv.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self.draw()),
                      scrollregion=(0, 0, w, rh * len(self.values)))
         sb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
@@ -3663,10 +3673,10 @@ class FontPicker(tk.Frame):
             if k in self.drawn: continue
             self.drawn.add(k); name = self.values[k]
             if name is None:                                 # the line between the document's fonts and the rest
-                cv.create_line(6, k * rh + rh / 2, 4000, k * rh + rh / 2, fill="#999", tags="sep"); continue
+                cv.create_line(8, k * rh + rh / 2, 4000, k * rh + rh / 2, fill=BORDER, tags="sep"); continue
             f, own = self.font_of(name)
             cv.create_rectangle(0, k * rh, 4000, (k + 1) * rh, outline="", fill="white", tags=(f"bg{k}", "bg"))
-            cv.create_text(8, k * rh + rh / 2, text=name, font=f, anchor="w", fill="black" if own else "#555", tags=f"t{k}")
+            cv.create_text(10, k * rh + rh / 2, text=name, font=f, anchor="w", fill=TEXT if own else MUTED, tags=f"t{k}")
         self.paint_hot()
 
     def paint_hot(self):
@@ -3725,6 +3735,10 @@ class Dialog(tk.Toplevel):
         if not self._styled:
             self._styled = True
             style_window(self, remove_icon=bool(self.wm_transient()))   # own taskbar button: keep the icon
+            app = self._root()
+            if hasattr(app, "theme_window"):
+                try: app.theme_window(self)                # white, warm grey text, PdfEdit buttons and boxes
+                except tk.TclError: pass
         self.after_idle(self._reveal)                    # always in the middle of the screen when it appears
     def _reveal(self):
         if not self.winfo_exists(): return
@@ -3832,6 +3846,51 @@ def tool_icon(name, px, rgb, stroke=1.7):
     b = io.BytesIO(); im.resize((px, px), Image.LANCZOS).save(b, "PNG")
     return b.getvalue()
 
+def mark_icon(kind, on, px, gap):
+    """Tick box ('check') or round choice ('radio'), on or off, as PNG data: px high, gap pixels of space after it."""
+    from PIL import Image, ImageDraw
+    import io
+    k = 4; s = px * k; im = Image.new("RGBA", ((px + gap) * k, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+    line = max(k, round(s / 13)); m = round(s * 0.08); box = (m, m, s - m - 1, s - m - 1)
+    if kind == "check":
+        if on:
+            dr.rounded_rectangle(box, radius=s * 0.2, fill=rgb(DIALOG_COLOR))
+            dr.line([(s * 0.28, s * 0.52), (s * 0.44, s * 0.67), (s * 0.73, s * 0.36)], fill=(255, 255, 255, 255),
+                    width=round(line * 1.5), joint="curve")
+        else:
+            dr.rounded_rectangle(box, radius=s * 0.2, fill=(255, 255, 255, 255), outline=rgb("#A39C9D"), width=line)
+    else:
+        dr.ellipse(box, fill=(255, 255, 255, 255), outline=rgb(DIALOG_COLOR if on else "#A39C9D"),
+                   width=round(line * (1.4 if on else 1)))
+        if on:
+            r = s * 0.2; dr.ellipse((s / 2 - r, s / 2 - r, s / 2 + r, s / 2 + r), fill=rgb(DIALOG_COLOR))
+    b = io.BytesIO(); im.resize((px + gap, px), Image.LANCZOS).save(b, "PNG")
+    return b.getvalue()
+
+BADGES = {   # message window symbols: (circle, symbol colour, symbol)
+    "info": (HOVER_BG, DIALOG_COLOR, "M12 11v6M12 7.6v.1"), "information": (HOVER_BG, DIALOG_COLOR, "M12 11v6M12 7.6v.1"),
+    "question": (HOVER_BG, DIALOG_COLOR, "M9.4 9.4a2.6 2.6 0 1 1 3.8 2.3c-.7.4-1.2.9-1.2 1.6v.5M12 16.9v.1"),
+    "warning": ("#FBEEDB", WARNING, "M12 7v6.2M12 16.6v.1"), "error": ("#F9DEDC", ERROR, "M9 9l6 6M15 9l-6 6"),
+}
+
+def badge_icon(kind, px):
+    """A soft round symbol (i, ?, ! or x) for a message window, as PNG data."""
+    from PIL import Image, ImageDraw
+    import io
+    back, fore, path = BADGES.get(kind, BADGES["info"])
+    k = 4; s = px * k; f = s / 24
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+    dr.ellipse((0, 0, s - 1, s - 1), fill=rgb(back))
+    w = round(2.2 * f)
+    for line in _icon_polylines(path):
+        pts = [(x * f, y * f) for x, y in line]
+        if len(pts) > 1: dr.line(pts, fill=rgb(fore), width=w, joint="curve")
+        for qx, qy in (pts[0], pts[-1]): dr.ellipse((qx - w / 2, qy - w / 2, qx + w / 2, qy + w / 2), fill=rgb(fore))
+    b = io.BytesIO(); im.resize((px, px), Image.LANCZOS).save(b, "PNG")
+    return b.getvalue()
+
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
@@ -3920,11 +3979,13 @@ class App(tk.Tk):
         self.ui_title = tkfont.Font(family=base["family"], size=size, weight="bold")   # dialog headings: same size, bold
         self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Courier", size=size)
         self.set_tk_fonts(size)
+        self.setup_styles()                                # lists and scrollbars in PdfEdit's look
         bar = self.bar = tk.Frame(self, height=30, bg=BAR_BG); bar.pack(fill="x")
         self.bar_items = []                                # toolbar buttons, laid out (and wrapped) by layout_bar
         fm = tk.Menubutton(bar, text="File", relief="flat", padx=12, pady=4, font=self.ui_bold, bg=BAR_BG, fg="#1E1E1E",
                            highlightthickness=0)
-        menu = tk.Menu(fm, tearoff=0, font=self.ui_font)
+        menu = tk.Menu(fm, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
+                       activeforeground=DIALOG_COLOR, bd=1, relief="flat", activeborderwidth=0)
         menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.open)
         menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
         menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_as)
@@ -4010,8 +4071,8 @@ class App(tk.Tk):
         def yscroll(*a):                                   # scrollbar arrows: one SCROLL_STEP per click
             if len(a) == 3 and a[0] == "scroll" and a[2] == "units": return self.cv.yview_scroll(int(a[1]) * SCROLL_STEP, "units")
             return self.cv.yview(*a)
-        self.sb = tk.Scrollbar(self, command=yscroll, width=22); self.sb.pack(side="right", fill="y")
-        self.hsb = tk.Scrollbar(self, orient="horizontal", command=self.cv.xview, width=22)
+        self.sb = ttk.Scrollbar(self, command=yscroll, style="View.Vertical.TScrollbar"); self.sb.pack(side="right", fill="y")
+        self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.cv.xview, style="View.Horizontal.TScrollbar")
         self.hsb.pack(side="bottom", fill="x")      # left/right when zoomed in
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
         self.build_hint()
@@ -4097,6 +4158,121 @@ class App(tk.Tk):
             try: tkfont.nametofont(name).configure(size=n)
             except tk.TclError: pass
 
+    # ---------- the look of every window ----------
+    def setup_styles(self):
+        """ttk parts (lists, scrollbars) in PdfEdit's look; Tk's own default colours, to know what to restyle."""
+        probe = [tk.Frame(self), tk.Label(self), tk.Button(self), tk.Checkbutton(self)]
+        self.default_bgs = {w.cget("bg") for w in probe} | {"SystemButtonFace", "#d9d9d9", "#ececec"}
+        self.default_fgs = {w.cget("fg") for w in probe[1:]} | {"SystemButtonText", "SystemWindowText", "black", "#000000"}
+        for w in probe: w.destroy()
+        st = ttk.Style(self)
+        try: st.theme_use("clam")                          # (the one theme whose colours can all be set)
+        except tk.TclError: pass
+        st.configure("Treeview", background="white", fieldbackground="white", foreground=TEXT, bordercolor=BORDER,
+                     lightcolor=BORDER, darkcolor=BORDER, borderwidth=1)
+        st.map("Treeview", background=[("selected", HOVER_BG)], foreground=[("selected", DIALOG_COLOR)])
+        st.configure("Treeview.Heading", background=SOFT_BG, foreground=MUTED, relief="flat", bordercolor=LINE,
+                     lightcolor=SOFT_BG, darkcolor=SOFT_BG, padding=(6, 4))
+        st.map("Treeview.Heading", background=[("active", HOVER_BG)], foreground=[("active", DIALOG_COLOR)])
+        for o in ("Vertical", "Horizontal"):               # light scrollbars (pop-ups) ...
+            st.configure(f"{o}.TScrollbar", background="#DDD7D8", troughcolor="white", bordercolor="white",
+                         lightcolor="#DDD7D8", darkcolor="#DDD7D8", arrowcolor=MUTED, gripcount=0, arrowsize=14, relief="flat")
+            st.map(f"{o}.TScrollbar", background=[("pressed", "#B5AEAF"), ("active", "#C9C2C3")])
+            st.configure(f"View.{o}.TScrollbar", background="#5C5758", troughcolor="#2F2B2C", bordercolor="#2F2B2C",
+                         lightcolor="#5C5758", darkcolor="#5C5758", arrowcolor="#B5AEAF", gripcount=0, arrowsize=22,
+                         relief="flat")                    # ... and dark ones beside the page view
+            st.map(f"View.{o}.TScrollbar", background=[("pressed", "#8A8485"), ("active", "#736D6E")])
+
+    def mark_images(self, kind):
+        """(off, on) pictures for tick boxes / round choices, sized to the text."""
+        px = max(13, round(self.ui_font.metrics("linespace") * 0.78))
+        key = (kind, px)
+        cache = self.__dict__.setdefault("_marks", {})
+        if key not in cache:
+            gap = max(6, px // 2)
+            cache[key] = tuple(tk.PhotoImage(data=mark_icon(kind, on, px, gap)) for on in (False, True))
+        return cache[key]
+
+    def style_button(self, b, surface="white"):
+        """A pop-up button: the main one (b.primary) solid maroon, the others white with a thin outline."""
+        if getattr(b, "primary", False):
+            look = dict(bg=DIALOG_COLOR, fg="white", activebackground=PRIMARY_PRESS, activeforeground="white",
+                        highlightbackground=DIALOG_COLOR, highlightcolor=PRIMARY_PRESS, disabledforeground="#C9A3A8",
+                        font=self.ui_bold)
+            normal, hover = (DIALOG_COLOR, "white"), (PRIMARY_HOVER, "white")
+        else:
+            look = dict(bg="white", fg=TEXT, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR,
+                        highlightbackground=BORDER, highlightcolor=DIALOG_COLOR, disabledforeground="#B5AEAF")
+            normal, hover = ("white", TEXT), (HOVER_BG, DIALOG_COLOR)
+        b.config(relief="flat", bd=0, overrelief="flat", highlightthickness=1, padx=14, pady=5, cursor="hand2", **look)
+        if not getattr(b, "themed", False):
+            def enter(e):
+                if str(b.cget("state")) != "disabled": b.config(bg=b.look[1][0], fg=b.look[1][1])
+            b.bind("<Enter>", enter, add="+")
+            b.bind("<Leave>", lambda e: b.config(bg=b.look[0][0], fg=b.look[0][1]), add="+")
+        b.look, b.themed = (normal, hover), True
+
+    def make_primary(self, b, on=True):
+        b.primary = on; self.style_button(b)
+
+    def footer(self, d, side="top", gap=16):
+        """The strip at the bottom of a pop-up that holds its buttons (main button and Cancel on the right).
+        Returns the frame to put the buttons in."""
+        f = tk.Frame(d, bg=SOFT_BG); f.pack(side=side, fill="x", pady=(gap, 0) if side == "top" else 0)
+        tk.Frame(f, height=1, bg=LINE).pack(fill="x")
+        inner = tk.Frame(f, bg=SOFT_BG); inner.pack(fill="x", padx=16, pady=12)
+        return inner
+
+    def theme_window(self, top):
+        """Give a pop-up and everything in it PdfEdit's look. Parts with colours of their own (colour swatches,
+        the button strip) keep them."""
+        top.config(bg="white"); self._theme(top, "white")
+
+    def _theme(self, w, surface):
+        if getattr(w, "no_theme", False): return
+        cls = w.winfo_class()
+        try: default = w.cget("bg") in self.default_bgs
+        except tk.TclError: default = False
+        inside = surface
+        if isinstance(w, FontPicker):
+            w.config(bd=0, relief="flat", highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
+            w.arrow.config(fg=MUTED); return
+        if cls in ("Frame", "Toplevel", "Labelframe"):
+            relief, bd = str(w.cget("relief")), int(float(w.cget("bd") or 0))
+            if cls == "Frame" and bd > 0 and relief != "flat":       # a grouped box: soft panel, thin line
+                w.config(relief="flat", bd=0, bg=SOFT_BG, highlightthickness=1, highlightbackground=LINE,
+                         highlightcolor=LINE)
+            elif default: w.config(bg=surface)
+            inside = w.cget("bg")
+        elif cls == "Label":
+            if default: w.config(bg=surface)
+            fg = str(w.cget("fg"))
+            if fg in self.default_fgs: w.config(fg=TEXT)
+            elif fg.lower() in GREYS: w.config(fg=GREYS[fg.lower()])
+        elif cls == "Button":
+            if not getattr(w, "no_style", False): self.style_button(w, surface)
+        elif cls in ("Checkbutton", "Radiobutton"):
+            off, on = self.mark_images("check" if cls == "Checkbutton" else "radio")
+            w.config(indicatoron=False, image=off, selectimage=on, tristateimage=off, compound="left", relief="flat",
+                     offrelief="flat", overrelief="flat", bd=0, highlightthickness=0, bg=surface, activebackground=surface,
+                     selectcolor=surface, fg=TEXT, activeforeground=TEXT, disabledforeground="#B5AEAF", cursor="hand2")
+        elif cls in ("Entry", "Spinbox"):
+            w.config(relief="flat", bd=4, bg="white", fg=TEXT, highlightthickness=1, highlightbackground=BORDER,
+                     highlightcolor=DIALOG_COLOR, insertbackground=TEXT, selectbackground=PRESS_BG, selectforeground=TEXT,
+                     disabledbackground=SOFT_BG, readonlybackground=SOFT_BG)
+            if cls == "Spinbox":
+                w.config(buttonbackground=SOFT_BG, buttonuprelief="flat", buttondownrelief="flat", buttoncursor="hand2")
+        elif cls == "Text":
+            if str(w.cget("relief")) != "flat" or int(float(w.cget("bd") or 0)) > 0:
+                w.config(relief="flat", bd=0, highlightthickness=1, highlightbackground=BORDER, highlightcolor=DIALOG_COLOR,
+                         padx=8, pady=6)
+            w.config(bg="white", fg=TEXT, insertbackground=TEXT, selectbackground=PRESS_BG, selectforeground=TEXT,
+                     inactiveselectbackground="#EFE3E5")
+        elif cls == "Canvas":
+            if default: w.config(bg=surface)
+        for c in w.winfo_children():
+            if not isinstance(c, tk.Toplevel): self._theme(c, inside)
+
     def message(self, title, text, kind="info", buttons=(("OK", True),), parent=None):
         """PdfEdit's own message box (Windows' standard one can't change its text size): uses the chosen text
         size, sits in the middle of the screen. Returns the value of the button clicked (Esc / X: the last)."""
@@ -4104,17 +4280,20 @@ class App(tk.Tk):
         d = Dialog(owner); d.title(title); d.resizable(False, False)
         if owner.winfo_viewable(): d.transient(owner)
         res = [buttons[-1][1]]
-        body = tk.Frame(d); body.pack(fill="both", expand=True, padx=20, pady=(18, 12))
-        try: tk.Label(body, image=f"::tk::icons::{kind}").pack(side="left", anchor="n", padx=(0, 14))
-        except tk.TclError: pass
+        body = tk.Frame(d); body.pack(fill="both", expand=True, padx=24, pady=(22, 0))
+        try:
+            d.badge = tk.PhotoImage(data=badge_icon(kind, max(28, round(self.ui_font.metrics("linespace") * 1.9))))
+            tk.Label(body, image=d.badge).pack(side="left", anchor="n", padx=(0, 16))
+        except Exception: pass
         tk.Label(body, text=text, font=self.ui_font, justify="left", anchor="w",
-                 wraplength=self.ui_font.measure("0") * 64).pack(side="left", fill="both")
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(4, 16))
+                 wraplength=self.ui_font.measure("0") * 64).pack(side="left", fill="both", pady=(2, 0))
+        bf = self.footer(d, gap=20)
         def pick(v): res[0] = v; d.destroy()
         btns = []
-        for label, value in reversed(buttons):            # right-aligned, in the given order
+        for k, (label, value) in reversed(list(enumerate(buttons))):   # right-aligned, in the given order
             b = tk.Button(bf, text=label, width=max(10, len(label) + 2), font=self.ui_font, command=lambda v=value: pick(v))
-            b.pack(side="right", padx=4); btns.append(b)
+            b.primary = k == 0                             # the first button is the main one
+            b.pack(side="right", padx=(8, 0)); btns.append(b)
         btns[-1].focus_set()                               # the first button is the default
         d.bind("<Return>", lambda e: pick(buttons[0][1])); d.bind("<Escape>", lambda e: pick(buttons[-1][1]))
         d.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
@@ -4155,7 +4334,7 @@ class App(tk.Tk):
         sp = tk.Spinbox(d, from_=TEXT_SIZE_MIN, to=TEXT_SIZE_MAX, increment=1, textvariable=v, width=6,
                         font=self.ui_title, justify="center")
         sp.pack(padx=20, anchor="w", ipady=3)
-        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20, pady=(4, 0))
+        err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20, pady=(4, 0))
         def value():
             try: n = int(v.get().strip())
             except ValueError: return None
@@ -4176,10 +4355,10 @@ class App(tk.Tk):
             self.set_text_size(old, remember=False); d.destroy()
         def default():
             v.set(str(self.default_text_size))
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 18))
-        tk.Button(bf, text="Default", width=10, font=self.ui_font, command=default).pack(side="left", padx=4)
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=cancel).pack(side="right", padx=4)
-        tk.Button(bf, text="OK", width=10, font=self.ui_font, command=ok).pack(side="right", padx=4)
+        bf = self.footer(d, gap=10)
+        tk.Button(bf, text="Default", width=10, font=self.ui_font, command=default).pack(side="left")
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=cancel).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text="OK", width=10, font=self.ui_font, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok); d.bind("<Escape>", cancel); d.protocol("WM_DELETE_WINDOW", cancel)
         center_on_screen(d, self); sp.focus_set(); sp.selection_range(0, "end"); d.grab_set()
 
@@ -4237,12 +4416,12 @@ class App(tk.Tk):
         d = Dialog(owner); d.title("Password required"); d.resizable(False, False)
         if owner.winfo_viewable(): d.transient(owner)
         res, v, keep = [None], tk.StringVar(), tk.BooleanVar(value=True)
-        tk.Label(d, text=f"{name} is password protected.", font=self.ui_bold, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(d, text=f"{name} is password protected.", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="No matching password in passwords.txt. Enter the password to open it:",
-                 font=self.ui_font, anchor="w").pack(fill="x", padx=16, pady=(0, 8))
-        en = tk.Entry(d, textvariable=v, show="•", font=self.ui_font, width=36); en.pack(fill="x", padx=16, ipady=4)
-        err = tk.Label(d, text="", fg="#c62828", font=self.ui_bold, anchor="w"); err.pack(fill="x", padx=16, pady=(4, 0))
-        tk.Checkbutton(d, text="Remember this password in passwords.txt", variable=keep, anchor="w", font=self.ui_font).pack(fill="x", padx=12)
+                 font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=24, pady=(0, 10))
+        en = tk.Entry(d, textvariable=v, show="•", font=self.ui_font, width=36); en.pack(fill="x", padx=24, ipady=2)
+        err = tk.Label(d, text="", fg=ERROR, font=self.ui_bold, anchor="w"); err.pack(fill="x", padx=24, pady=(4, 0))
+        tk.Checkbutton(d, text="Remember this password in passwords.txt", variable=keep, anchor="w", font=self.ui_font).pack(fill="x", padx=24)
         def ok(e=None):
             pw = v.get()
             if pw and doc.authenticate(pw):
@@ -4252,9 +4431,9 @@ class App(tk.Tk):
                 res[0] = pw; d.destroy()
             else:
                 err.config(text="Wrong password, try again."); v.set(""); en.focus_set()
-        bf = tk.Frame(d); bf.pack(pady=(8, 14))
-        tk.Button(bf, text="Open", width=12, font=self.ui_font, command=ok).pack(side="left", padx=6)
-        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
+        bf = self.footer(d, gap=14)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text="Open", width=10, font=self.ui_font, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); d.lift(); d.attributes("-topmost", True)    # in front, middle of the screen
         d.after(300, lambda: d.winfo_exists() and d.attributes("-topmost", False))
@@ -4585,7 +4764,7 @@ class App(tk.Tk):
         """A small trash bin on the frame's top-right corner (red while the mouse is on it)."""
         t = self.TRASH; x1, y0 = box[2], box[1]
         r = (x1 - t / 2, y0 - t / 2, x1 + t / 2, y0 + t / 2)
-        bg, fg = ("#c62828", "white") if hot else ("white", DIALOG_COLOR)
+        bg, fg = (ERROR, "white") if hot else ("white", DIALOG_COLOR)
         self.cv.create_rectangle(*r, fill=bg, outline=DIALOG_COLOR if not hot else bg, width=1, tags=("hl", "trash"))
         cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2; u = t / 20
         self.cv.create_line(cx - 6 * u, cy - 4 * u, cx + 6 * u, cy - 4 * u, fill=fg, width=max(1, round(1.5 * u)), tags=("hl", "trash"))
@@ -5151,8 +5330,8 @@ class App(tk.Tk):
         t = self.tip = tk.Toplevel(self); t.withdraw(); t.overrideredirect(True)
         try: t.attributes("-topmost", True)
         except tk.TclError: pass
-        tk.Label(t, text=text, font=self.ui_font, justify="left", bg="#FFFFF0", fg="#1E1E1E", padx=8, pady=5,
-                 wraplength=self.ui_font.measure("0") * 46, bd=1, relief="solid").pack()
+        tk.Label(t, text=text, font=self.ui_font, justify="left", bg=TEXT, fg="#F4F2F2", padx=10, pady=6,
+                 wraplength=self.ui_font.measure("0") * 46, bd=0).pack()
         t.update_idletasks()
         px, py = self.winfo_pointerxy()
         sx, sy, sw, sh = screen_area(self)
@@ -5295,7 +5474,7 @@ class App(tk.Tk):
             else:
                 _, note, _, fi = pick_font(self.doc, page, s, t)
                 if note.startswith("standard") and exact_std:  # a standard PDF font: the built-in copy IS the original
-                    head, more, col = "\u2714  Original font found (standard PDF font " + note[18:] + ")", "", "#1a7f37"
+                    head, more, col = "\u2714  Original font found (standard PDF font " + note[18:] + ")", "", SUCCESS
                 else:
                     head, more, col = describe(s, t, fi, orig, oinfo, oL)
             info.config(text=head, fg=col); detail.config(text=more, fg="#333")
@@ -5311,7 +5490,7 @@ class App(tk.Tk):
             try: n = float(size.get().replace(",", "."))
             except ValueError: n = 0
             if not 4 <= n <= 200:
-                info.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
+                info.config(text="Size: a number from 4 to 200.", fg=ERROR); return "break"
             res[0] = dict(text=text, lines=lines, size=n, rgb=rgb0, restyled=bool(restyled()),
                           family=None if fam.get() == current else fam.get())
             d.destroy(); return "break"
@@ -5351,26 +5530,27 @@ class App(tk.Tk):
         d = Dialog(self); d.title("Flatten to image"); d.transient(self); d.resizable(False, False)
         res, choice = [None], tk.StringVar(value="document")
         tk.Label(d, text=f"Turn all {len(self.doc)} page(s) into images", font=self.ui_title,
-                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+                 anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="Text will no longer be selectable, searchable or editable; OCR is needed to read it again.\n"
                          "Links, comments and form fields become part of the picture. You can Undo until you save.",
-                 font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=16, pady=(0, 10))
+                 font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=24, pady=(0, 12))
         mode_widgets = []
         for key, (title, text) in FLATTEN_MODES.items():
             rb = tk.Radiobutton(d, text=title, variable=choice, value=key, font=self.ui_bold, anchor="w")
-            rb.pack(fill="x", padx=12)
-            lb = tk.Label(d, text=text, font=self.ui_font, fg="#333", justify="left", anchor="w", wraplength=520)
-            lb.pack(fill="x", padx=38, pady=(0, 8)); mode_widgets += [rb, lb]
+            rb.pack(fill="x", padx=24)
+            mark = self.mark_images("radio")[0].width()        # descriptions line up with the choice's name
+            lb = tk.Label(d, text=text, font=self.ui_font, fg="#555", justify="left", anchor="w", wraplength=520)
+            lb.pack(fill="x", padx=(24 + mark + 1, 24), pady=(0, 10)); mode_widgets += [rb, lb]
         # optional size limit
-        box = tk.Frame(d, bd=1, relief="groove"); box.pack(fill="x", padx=16, pady=(6, 4))
-        row = tk.Frame(box); row.pack(fill="x", padx=10, pady=(8, 2))
+        box = tk.Frame(d, bd=1, relief="groove"); box.pack(fill="x", padx=24, pady=(6, 4))
+        row = tk.Frame(box); row.pack(fill="x", padx=14, pady=(10, 2))
         tk.Label(row, text="Limit file size to", font=self.ui_bold).pack(side="left")
         lim = tk.StringVar()
         en = tk.Entry(row, textvariable=lim, width=7, font=self.ui_title, justify="center"); en.pack(side="left", padx=8)
         tk.Label(row, text="MB   (optional)", font=self.ui_font).pack(side="left")
         tk.Label(box, text="Leave empty for no limit. With a limit, PdfEdit picks the best quality that fits.",
-                 font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=10, pady=(0, 8))
-        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=16)
+                 font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=14, pady=(2, 10))
+        err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=24)
         def limit():
             t = lim.get().replace(",", ".").strip()
             if not t: return None
@@ -5386,9 +5566,9 @@ class App(tk.Tk):
             n = limit()
             if n == -1: return on_limit()
             res[0] = (choice.get(), n); d.destroy()
-        bf = tk.Frame(d); bf.pack(pady=(4, 14))
-        tk.Button(bf, text="Flatten", width=12, font=self.ui_bold, command=ok).pack(side="left", padx=6)
-        tk.Button(bf, text="Cancel", width=12, font=self.ui_font, command=d.destroy).pack(side="left", padx=6)
+        bf = self.footer(d, gap=10)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text="Flatten", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); d.grab_set(); self.wait_window(d)
         return res[0]
@@ -5484,15 +5664,15 @@ class App(tk.Tk):
             self.config(cursor="")
         d = Dialog(self); d.title("Document Properties - " + os.path.basename(self.path)); d.transient(self)
         d.withdraw()                                       # fill it first, then show it in the middle of the screen
-        bf = tk.Frame(d); bf.pack(side="bottom", fill="x", pady=8)
-        sb = tk.Scrollbar(d); sb.pack(side="right", fill="y")
+        bf = self.footer(d, side="bottom")
+        sb = ttk.Scrollbar(d); sb.pack(side="right", fill="y")
         col = min(max((self.ui_font.measure(l) for _, rows in info for l, _ in rows if l), default=150) + 24,
                   self.ui_font.measure("0") * 34)          # label column: as wide as the longest label
         t = tk.Text(d, wrap="word", font=self.ui_font, padx=14, pady=10, relief="flat",
                     yscrollcommand=sb.set, tabs=(col,), spacing1=1, spacing3=1)
         t.pack(fill="both", expand=True); sb.config(command=t.yview)
-        t.tag_config("head", font=self.ui_bold, spacing1=12, spacing3=4, foreground="#1a4f8b")
-        t.tag_config("label", foreground="#555"); t.tag_config("row", lmargin2=col)
+        t.tag_config("head", font=self.ui_bold, spacing1=12, spacing3=4, foreground=DIALOG_COLOR)
+        t.tag_config("label", foreground=MUTED); t.tag_config("row", lmargin2=col)
         t.tag_config("raw", font=self.ui_mono, lmargin1=0)
         plain = []
         for section, rows in info:
@@ -5505,8 +5685,8 @@ class App(tk.Tk):
         t.config(state="disabled")
         def copy():
             self.clipboard_clear(); self.clipboard_append("\n".join(plain).strip()); self.say("Info copied to the clipboard")
-        tk.Button(bf, text="Copy all", width=12, font=self.ui_font, command=copy).pack(side="left", padx=(14, 6))
-        tk.Button(bf, text="Close", width=12, font=self.ui_font, command=d.destroy).pack(side="right", padx=14)
+        tk.Button(bf, text="Copy all", width=10, font=self.ui_font, command=copy).pack(side="left")
+        b = tk.Button(bf, text="Close", width=10, font=self.ui_font, command=d.destroy); b.primary = True; b.pack(side="right")
         d.bind("<Escape>", lambda e: d.destroy()); t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta // 120, "units"))
         sh = screen_area(self)[3]
         center_on_screen(d, self, width=min(self.ui_font.measure("0") * 95, screen_area(self)[2] - 80),
@@ -5546,7 +5726,7 @@ class App(tk.Tk):
         finally: self.config(cursor="")
         disk = os.path.getsize(self.path) if os.path.exists(self.path) else now
         d = Dialog(self); d.title("Shrink - PdfEdit"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(18, 4))
+        tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 4))
         tk.Label(d, text=f"Now: {nice_mb(disk)}" + (f"   (about {nice_mb(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
                  font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20)
         row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(14, 4))
@@ -5564,16 +5744,16 @@ class App(tk.Tk):
         tk.Label(d, text="Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
                          "reduced only as much as needed to reach the size. Text stays sharp.",
                  font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=20, pady=(12, 0))
-        err = tk.Label(d, text="", fg="#c62828", font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
+        err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
         res = [None]
         def ok(e=None):
             try: n = float(v.get().replace(",", ".").strip())
             except ValueError: n = 0
             if n <= 0: return err.config(text="Please enter a size in MB, for example 2 or 0.5")
             res[0] = (int(n * 1048576), "bw" if bw.get() else "gray" if gray.get() else "color"); d.destroy()
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(8, 18))
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok).pack(side="right", padx=4)
+        bf = self.footer(d, gap=8)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); en.focus_set(); en.selection_range(0, "end"); d.grab_set(); self.wait_window(d)
         if not res[0]: return
@@ -5606,7 +5786,7 @@ class App(tk.Tk):
         tk.Label(d, text=question, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 10))
         row = tk.Frame(d); row.pack(fill="x", padx=20)
         v = tk.StringVar(d, value=str(cur))
-        en = tk.Entry(row, textvariable=v, width=20, font=self.ui_title); en.pack(side="left", ipady=4)
+        en = tk.Entry(row, textvariable=v, width=20, font=self.ui_title); en.pack(side="left", ipady=2)
         if allow_all:
             tk.Button(row, text="All pages", font=self.ui_font, relief="groove", padx=8,
                       command=lambda: (v.set(f"1-{n}"), en.focus_set(), en.icursor("end"))).pack(side="left", padx=8)
@@ -5616,21 +5796,21 @@ class App(tk.Tk):
         hint.pack(fill="x", padx=20, pady=(6, 0))                       # (a wrong entry is explained here, in red)
         tk.Label(d, text=note, font=self.ui_font, fg="#555", anchor="w", justify="left",
                  wraplength=wrap).pack(fill="x", padx=20, pady=(8, 0))
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(14, 16))
+        bf = self.footer(d, gap=14)
         res = [None]
         def check(*_):
             try:
                 pages = parse_pages(v.get(), n, allow_all, verb)
             except ValueError as e:
-                hint.config(text=str(e)[0].upper() + str(e)[1:] + ".", fg="#c62828")
+                hint.config(text=str(e)[0].upper() + str(e)[1:] + ".", fg=ERROR)
                 ok_btn.config(state="disabled", text=plain); return None
             hint.config(text=HINT, fg="#777")
             ok_btn.config(state="normal", text=action(len(pages), len(pages) == n, pages)); return pages
         def ok(e=None):
             pages = check()
             if pages: res[0] = pages; d.destroy()
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        ok_btn = tk.Button(bf, font=self.ui_bold, padx=12, command=ok); ok_btn.pack(side="right", padx=4)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
+        ok_btn = tk.Button(bf, font=self.ui_bold, padx=12, command=ok); ok_btn.primary = True; ok_btn.pack(side="right")
         v.trace_add("write", check); check()
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         center_on_screen(d, self); en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
@@ -5918,7 +6098,8 @@ class App(tk.Tk):
                 idx = tb.index(f"{idx}+1c")
             for k, w in btns.items():                      # a button looks pressed while its style is on
                 on = all(k in tb.tag_names(i) for i in sel_chars()) if tb.tag_ranges("sel") else typing[k]
-                w.config(relief="sunken" if on else "raised", bg=HOVER_BG if on else w.normal)
+                w.config(bg=HOVER_BG if on else "white", fg=DIALOG_COLOR if on else TEXT,
+                         highlightbackground=DIALOG_COLOR if on else BORDER)
             for p_ in paints: p_(current_colour())
         def toggle(k):
             if tb.tag_ranges("sel"):
@@ -5953,8 +6134,11 @@ class App(tk.Tk):
         def buttons(parent):
             for k, label, fnt, tip in (("b", "B", f_b, "Bold (Ctrl+B)"), ("i", "I", f_i, "Italic (Ctrl+I)"),
                                        ("u", "U", f_u, "Underline (Ctrl+U)")):
-                w = tk.Button(parent, text=label, font=fnt, width=2, relief="raised", command=lambda k=k: toggle(k))
-                w.normal = w.cget("bg"); w.pack(side="left", padx=1); btns[k] = w
+                w = tk.Button(parent, text=label, font=fnt, width=2, relief="flat", bd=0, overrelief="flat", bg="white",
+                              fg=TEXT, highlightthickness=1, highlightbackground=BORDER, highlightcolor=DIALOG_COLOR,
+                              activebackground=PRESS_BG, activeforeground=DIALOG_COLOR, cursor="hand2", pady=2,
+                              command=lambda k=k: toggle(k))
+                w.no_style = True; w.normal = "white"; w.pack(side="left", padx=(0, 4)); btns[k] = w
                 app.add_tip(w, tip + ": the selected words, or what you type next")
             refresh()
         def colours(parent):
@@ -5968,8 +6152,8 @@ class App(tk.Tk):
                     extra.config(bg=hexof(cur)); extra.pack(side="left", padx=3, before=more); extra.colour = cur
                 for sw, c in swatches:
                     on = cur is not None and same(c, cur)
-                    sw.config(highlightbackground=DIALOG_COLOR if on else "#bbb", highlightthickness=3 if on else 1)
-                extra.config(highlightbackground=DIALOG_COLOR if custom else "#bbb", highlightthickness=3 if custom else 1)
+                    sw.config(highlightbackground=DIALOG_COLOR if on else BORDER, highlightthickness=2 if on else 1)
+                extra.config(highlightbackground=DIALOG_COLOR if custom else BORDER, highlightthickness=2 if custom else 1)
             for name, c in app.ADD_COLOURS:
                 sw = tk.Frame(crow, width=22, height=22, bg=hexof(c), cursor="hand2"); sw.pack(side="left", padx=3)
                 sw.bind("<Button-1>", lambda e, c=c: set_colour(c)); swatches.append((sw, c))
@@ -6030,14 +6214,14 @@ class App(tk.Tk):
         return self._doc_fonts[1]
 
     def text_window_top(self, d, title):
-        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 2))
         tk.Label(d, text="To style some words: select them, then click B, I, U or a colour.",
                  font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
 
     def text_window_buttons(self, d, ok, label):
-        bf = tk.Frame(d); bf.pack(fill="x", padx=16, pady=(10, 16))
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=4)
-        tk.Button(bf, text=label, width=10, font=self.ui_bold, padx=6, command=ok).pack(side="right", padx=4)
+        bf = self.footer(d, gap=14)
+        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text=label, width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Escape>", lambda e: d.destroy())
 
     def ask_add_text(self):
@@ -6060,10 +6244,10 @@ class App(tk.Tk):
         def ok(e=None):
             lines = box.lines()
             if not any(t.strip() for line in lines for t, *_ in line):
-                err.config(text="Type the text to add first.", fg="#c62828"); return "break"
+                err.config(text="Type the text to add first.", fg=ERROR); return "break"
             try: n = float(size.get().replace(",", "."))
             except ValueError: n = 0
-            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg="#c62828"); return "break"
+            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg=ERROR); return "break"
             res[0] = (lines, fam.get(), n, box.typing_colour())
             self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=box.typing_colour())
             d.destroy(); return "break"
@@ -6187,9 +6371,9 @@ class App(tk.Tk):
         tv.column("file", width=280); tv.column("result", width=360)
         ttk.Style(w).configure("Treeview", font=self.ui_font, rowheight=self.ui_font.metrics("linespace") + 8)
         ttk.Style(w).configure("Treeview.Heading", font=self.ui_bold)
-        tv.pack(fill="both", expand=True, padx=16)
-        info = tk.Label(w, text="", font=self.ui_font, fg="#555", anchor="w"); info.pack(fill="x", padx=16, pady=(6, 0))
-        bf = tk.Frame(w); bf.pack(fill="x", padx=12, pady=12)
+        tv.pack(fill="both", expand=True, padx=16, side="top")
+        info = tk.Label(w, text="", font=self.ui_font, fg="#555", anchor="w"); info.pack(fill="x", padx=16, pady=(6, 0), side="bottom")
+        bf = self.footer(w, side="bottom")
         import tempfile, shutil
         tmp = tempfile.mkdtemp(prefix="pdfedit_convert_")  # PDFs are made here first
         rows, results, events, state = {}, {}, [], {"busy": True, "seen": 0}
@@ -6249,7 +6433,8 @@ class App(tk.Tk):
                 return
             shutil.rmtree(tmp, ignore_errors=True)       # nothing could be converted: show why
             info.config(text="None of the files could be converted. The reasons are listed above.")
-            tk.Button(bf, text="Close", font=self.ui_font, width=10, command=self.destroy).pack(side="right", padx=4)
+            b = tk.Button(bf, text="Close", font=self.ui_font, width=10, command=self.destroy); b.primary = True
+            self.style_button(b); b.pack(side="right")
         w.protocol("WM_DELETE_WINDOW", lambda: do_cancel() if state["busy"] else self.destroy())
         sc = self.winfo_fpixels("1i") / 96
         place = lambda: w.winfo_exists() and center_on_screen(w, self, width=round(720 * sc), height=round(380 * sc))
@@ -6271,7 +6456,7 @@ class App(tk.Tk):
             tv.heading(col, text=text); tv.column(col, width=width, anchor=anchor, stretch=col in ("file", "folder"))
         st = ttk.Style(w); st.configure("Treeview", font=self.ui_font, rowheight=self.ui_font.metrics("linespace") + 8)
         st.configure("Treeview.Heading", font=self.ui_bold)
-        sb = tk.Scrollbar(mid, command=tv.yview); tv.config(yscrollcommand=sb.set)
+        sb = ttk.Scrollbar(mid, command=tv.yview); tv.config(yscrollcommand=sb.set)
         tv.pack(side="left", fill="both", expand=True); sb.pack(side="left", fill="y")
         side = tk.Frame(mid); side.pack(side="left", fill="y", padx=(12, 0))
         paths, info = {}, {}                               # row id -> path; path -> (doc or None, pages text)
@@ -6336,8 +6521,8 @@ class App(tk.Tk):
         w.bind("<Alt-Up>", lambda e: move(-1)); w.bind("<Alt-Down>", lambda e: move(1)); w.bind("<Delete>", lambda e: remove())
         for text, cmd in (("Move Up", lambda: move(-1)), ("Move Down", lambda: move(1)), ("Remove", remove),
                           ("Add Files...", add_files)):
-            tk.Button(side, text=text, font=self.ui_font, width=13, command=cmd).pack(fill="x", pady=3)
-        bf = tk.Frame(w); bf.pack(fill="x", padx=16, pady=14)
+            tk.Button(side, text=text, font=self.ui_font, width=13, command=cmd).pack(fill="x", pady=(0, 8))
+        bf = self.footer(w, gap=14)
         count = tk.Label(bf, text="", font=self.ui_font, fg="#555"); count.pack(side="left")
         def cancel():
             queue.close(); self.destroy()
@@ -6365,9 +6550,9 @@ class App(tk.Tk):
             w.destroy(); self.show_maximized(); self.load(out, data=data)
             self.say(f"Combined {len(entries)} files ({len(self.doc)} pages). Not saved yet: Save to keep it.")
             self._note_until = time.time() + 12
-        combine_btn = tk.Button(bf, text="Combine", font=self.ui_bold, width=12, command=combine)
-        tk.Button(bf, text="Cancel", font=self.ui_font, width=12, command=cancel).pack(side="right", padx=4)
-        combine_btn.pack(side="right", padx=4)
+        combine_btn = tk.Button(bf, text="Combine", font=self.ui_bold, width=10, command=combine); combine_btn.primary = True
+        tk.Button(bf, text="Cancel", font=self.ui_font, width=10, command=cancel).pack(side="right", padx=(8, 0))
+        combine_btn.pack(side="right")
         w.protocol("WM_DELETE_WINDOW", cancel); w.bind("<Escape>", lambda e: cancel())
         def poll():                                        # files from the other selected items keep arriving
             new = queue.take()
@@ -6398,13 +6583,13 @@ class App(tk.Tk):
                     ("Don't Save", "Close without saving (your edits are lost)")))
         for r, (btn, what) in enumerate(choices):
             tk.Label(rows, text=btn, font=self.ui_bold, anchor="w").grid(row=r, column=0, sticky="w", pady=3)
-            tk.Label(rows, text=what, font=self.ui_font, fg="#333", anchor="w").grid(row=r, column=1, sticky="w", padx=(18, 0), pady=3)
-        bf = tk.Frame(d); bf.pack(padx=20, pady=(0, 22))
+            tk.Label(rows, text=what, font=self.ui_font, fg="#555", anchor="w").grid(row=r, column=1, sticky="w", padx=(18, 0), pady=3)
+        bf = self.footer(d, gap=0)
         def pick(c): choice[0] = c; d.destroy()
-        for text, c in (("Save", "save"), ("Save As", "save_as"), ("Don't Save", "close")):
+        for text, c in (("Don't Save", "close"), ("Save As", "save_as"), ("Save", "save")):   # (from the right)
             if self.is_new and c == "save_as": continue        # never saved: Save already asks where
-            b = tk.Button(bf, text=text, width=12, font=self.ui_font, command=lambda c=c: pick(c))
-            b.pack(side="left", padx=8, ipady=4)
+            b = tk.Button(bf, text=text, width=10, font=self.ui_font, command=lambda c=c: pick(c))
+            b.primary = c == "save"; b.pack(side="right", padx=(8, 0))
             if c == "save": b.focus_set()
         d.bind("<Return>", lambda e: pick("save")); d.bind("<Escape>", lambda e: pick("cancel"))
         center_on_screen(d, self); d.grab_set(); self.wait_window(d)
