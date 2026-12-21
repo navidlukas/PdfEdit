@@ -33,7 +33,8 @@
   `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
   `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
   `self.this_or_all(...)` asks this page / all pages; `drawn_png` / `draw_path` draw icons and shapes;
-  `change_page_pictures` edits page pictures; `set_page_stream` / `stream_use` change a page's drawing;
+  `change_page_pictures` edits page pictures; `transform_picture` moves / resizes one drawing of a picture;
+  `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines.
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
   Its look comes from `theme_window` as it opens (white body, warm greys, thin-outlined boxes, maroon ticks):
@@ -41,7 +42,7 @@
   Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`).
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
-  settings). Sections: Edit (Add Text, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
+  settings). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
   Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Contrast, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.

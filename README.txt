@@ -20,7 +20,7 @@ RUN FROM SOURCE (optional)
 USING IT
   Top line: File, Open, Save, Undo, Redo. On the right: the page number, the zoom (- 100% +; click the
   percentage for actual size) and the lock (how the PDF is protected; click it for Document Properties).
-  While a tool waits for the mouse (Add Text, Erase, Smart Erase, Copy Area), a maroon bar over the top of
+  While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a maroon bar over the top of
   the page says what to do, with Cancel (or Esc).
   The tools are in a panel that floats over the left side of the page: move the mouse to the thin
   maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
@@ -31,12 +31,17 @@ USING IT
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show
     when it lines up with nearby text or pictures. Pictures keep their full quality. Esc cancels;
     Undo moves it back. (Scans and page backgrounds can't be grabbed.)
+  - Resize pictures: a picture's blue box has small square handles on three corners; drag one to
+    make the picture bigger or smaller (the opposite corner stays, the proportions are kept).
+    The picture itself is not changed or compressed again. Undo changes it back.
   - Delete text, pictures or table frames: the blue box has a small trash bin on its top-right
     corner; click it to delete that text or picture. Point at a table (on its lines or an empty part
     of a cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
     (To remove a whole area with its text, use Erase.) Undo brings it back.
   - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
+  - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
+    copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
   - Edit text: click any text on the page to change it: the words, font, size, colour and bold /
     italic / underline (for the whole text or selected words, as in Add Text). PdfEdit keeps the
     original font; if the font inside the PDF is missing letters you typed, it uses the same font
@@ -48,9 +53,15 @@ USING IT
     nearby text), type it and choose font, size and colour. The fonts the document uses most are
     at the top of the font list. To make single words bold, italic, underlined or coloured, select
     them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
+  - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
+    size (at most half the page wide); scroll to make it bigger or smaller, click where it should
+    go. Transparent backgrounds stay transparent. A picture up to 600 dpi where it is placed is
+    stored exactly as it is (a 600 dpi scan keeps every detail); only sharper pictures, such as a
+    large phone photo placed small, are reduced to 600 dpi. Photos turned by the camera come out
+    upright. Afterwards it can be moved, resized and deleted like any picture.
   - Copy Area: drag a box around anything on the page (a picture, text, a logo...): it is copied
-    as one picture that follows the mouse; click where it should go. Ctrl+V puts it again, also
-    on another page or in another PDF.
+    as one picture that follows the mouse; scroll to make it bigger or smaller, click where it
+    should go. Ctrl+V puts it again, also on another page or in another PDF.
   - Erase: drag a rectangle; everything inside it (text, pictures, lines, links) is removed
     for good and filled with the surrounding colour.
   - Smart Erase: drag a rectangle; text, stamps, signatures, pictures and lines on top are

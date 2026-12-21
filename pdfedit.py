@@ -1413,6 +1413,72 @@ def paste_area(doc, pno, copied, at):
     page.insert_image(stored, stream=copied["data"], rotate=page.rotation)
     return shown
 
+# ---------- Add Image ----------
+ADD_IMAGE_DPI = 600          # a picture is stored as it is up to this sharpness where it is placed; sharper: reduced to it
+PICTURE_FILES = ("*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.tif", "*.tiff", "*.webp")
+
+def read_picture(data=None, im=None):
+    """A picture file's bytes (or a Pillow image, from the clipboard) -> dict(im = upright Pillow image, RGB or
+    L, RGBA when it has transparency; src = the file's bytes when they can be stored unchanged (JPEG or PNG,
+    not turned by its camera); lossy = a photo format (JPEG, WebP); dpi = the sharpness it says it has)."""
+    from PIL import Image, ImageOps
+    import io
+    if data is not None: im = Image.open(io.BytesIO(data))
+    fmt = im.format
+    turned = im.getexif().get(0x0112, 1) not in (1, None)
+    dpi = float(im.info.get("dpi", (0, 0))[0] or 0)
+    im = ImageOps.exif_transpose(im)
+    clear = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+    im = im.convert("RGBA" if clear else "L" if im.mode in ("1", "L", "I;16", "I") else "RGB")
+    return dict(im=im, src=data if fmt in ("JPEG", "PNG") and not turned else None, lossy=fmt in ("JPEG", "WEBP"),
+                dpi=dpi if 50 <= dpi <= 2400 else 96)
+
+def picture_stream(pic, width_pt):
+    """What to store for a picture placed width_pt wide: its own file unchanged when it is at most ADD_IMAGE_DPI
+    there (never compressed again), else stored at most ADD_IMAGE_DPI sharp: JPEG (quality 92) for photos, PNG
+    (lossless) for everything else."""
+    from PIL import Image
+    import io
+    im, dpi = pic["im"], pic["im"].width / (width_pt / 72)
+    if pic["src"] and dpi <= ADD_IMAGE_DPI * 1.05: return pic["src"]
+    if dpi > ADD_IMAGE_DPI * 1.05:
+        f = ADD_IMAGE_DPI / dpi
+        im = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.LANCZOS)
+    b = io.BytesIO()
+    if pic["lossy"] and im.mode != "RGBA": im.save(b, "JPEG", quality=92, optimize=True)
+    else: im.save(b, "PNG")
+    return b.getvalue()
+
+def clipboard_picture():
+    """A picture copied in another program (or a copied picture file), as read_picture's dict, or None."""
+    try:
+        from PIL import ImageGrab
+        got = ImageGrab.grabclipboard()
+    except Exception:
+        return None
+    try:
+        if isinstance(got, list):                          # files copied in Explorer: the first picture
+            for f in got:
+                if os.path.splitext(f)[1].lower() in {p[1:] for p in PICTURE_FILES}:
+                    with open(f, "rb") as fh: return read_picture(fh.read())
+            return None
+        return read_picture(im=got) if got is not None else None
+    except Exception:
+        return None
+
+def clipboard_seq():
+    """Windows' clipboard change counter (None elsewhere): tells whether something was copied since."""
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetClipboardSequenceNumber()
+    except Exception:
+        return None
+
+def corners(box):
+    """A box's corners: top-left, top-right, bottom-right, bottom-left."""
+    x0, y0, x1, y1 = box
+    return (x0, y0), (x1, y0), (x1, y1), (x0, y1)
+
 def erase_area(doc, pno, rect):
     """Delete everything inside rect (page coordinates as displayed) for good: text, the covered part of
     images, line art, and comments, form fields and links that sit inside it. The area is then filled with
@@ -2928,20 +2994,24 @@ def page_pictures(page):
     return out
 
 def move_picture(doc, pno, pic, dx, dy):
-    """Move one drawing of a picture by (dx, dy) on the page as shown. The picture itself isn't touched:
-    a shift is added right where the page draws it. Returns False if it couldn't be found."""
+    """Move one drawing of a picture by (dx, dy) on the page as shown."""
+    return transform_picture(doc, pno, pic, pymupdf.Matrix(1, 0, 0, 1, dx, dy))
+
+def resize_picture(doc, pno, pic, scale, anchor):
+    """Make one drawing of a picture scale times as big, the point anchor (page as shown) staying put."""
+    ax, ay = anchor
+    return transform_picture(doc, pno, pic, pymupdf.Matrix(scale, 0, 0, scale, ax - ax * scale, ay - ay * scale))
+
+def transform_picture(doc, pno, pic, A):
+    """Apply A (a matrix on the page as shown) to one drawing of a picture. The picture itself isn't touched:
+    a matrix is added right where the page draws it. Returns False if it couldn't be found."""
     page = doc[pno]
-    m = page.derotation_matrix
-    v = pymupdf.Point(dx, dy) * m - pymupdf.Point(0, 0) * m          # shown -> stored page coordinates
-    vp = (v.x, -v.y)                                                  # PDF space: y points up
-    T = pic["transform"]                                              # unit square -> page (y down)
-    a, b, c, d = T.a, -T.b, -T.c, T.d                                 # the picture's drawing matrix (y up)
-    det = a * d - b * c
-    if abs(det) < 1e-9: return False
-    ux = (vp[0] * d - vp[1] * c) / det                                # vp = (ux, uy) x [[a b] [c d]]
-    uy = (vp[1] * a - vp[0] * b) / det
-    shift = b"q 1 0 0 1 %.4f %.4f cm " % (ux, uy)
-    return _edit_picture_drawing(doc, page, pic, lambda data, start, end: data[:start] + shift + data[start:end] + b" Q" + data[end:])
+    T = pic["transform"]                                              # unit square -> page (stored, y down)
+    if abs(T.a * T.d - T.b * T.c) < 1e-9: return False
+    F = pymupdf.Matrix(1, 0, 0, -1, 0, 1)                            # (the picture's own space runs upwards)
+    M = F * T * page.rotation_matrix * A * page.derotation_matrix * ~T * F   # the same change, in that space
+    cm = b"q %.6f %.6f %.6f %.6f %.4f %.4f cm " % tuple(M)
+    return _edit_picture_drawing(doc, page, pic, lambda data, start, end: data[:start] + cm + data[start:end] + b" Q" + data[end:])
 
 def delete_picture(doc, pno, pic):
     """Delete one drawing of a picture from the page (the same picture elsewhere stays). False if not found."""
@@ -3770,7 +3840,8 @@ TOOL_ICONS = {
     "Auto Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
-    "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12",
+    "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
@@ -3940,7 +4011,7 @@ def badge_icon(kind, px):
     return drawn_png(px, px, draw)
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
-    ("Edit", ("Add Text", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
+    ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
     ("Quality", ("Clean Background", "Auto Contrast", "Greyscale", "Black & White", "Shrink", "Downsample")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
@@ -3951,7 +4022,7 @@ TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "section Edit": "Change what is on the page: Add Text, Copy Area, Erase, Smart Erase and Remove Watermark.",
+    "section Edit": "Change what is on the page: Add Text, Add Image, Copy Area, Erase, Smart Erase and Remove Watermark.",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
@@ -3975,6 +4046,7 @@ TIPS = {
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
     "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
     "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
+    "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Downsample": "Choose the resolution (dpi) and quality of the pictures yourself, and see the new file size before you apply it. Text is not changed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
     "Unlock": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
@@ -4132,14 +4204,14 @@ class App(tk.Tk):
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
-        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units"))
+        self.cv.bind("<MouseWheel>", self.wheel)
         # Ctrl + wheel over the page: zoom only (without this the wheel's scroll ran too and the page jumped)
         self.cv.bind("<Control-MouseWheel>", lambda e: (self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
         for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": self.cancel_mode,
-                     "<Control-v>": lambda: self.paste_start(), "<Control-V>": lambda: self.paste_start(),
+                     "<Control-v>": self.paste_key, "<Control-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -4881,6 +4953,8 @@ class App(tk.Tk):
             i, s, r = self.hl_item
             self.cv.delete("trash"); self.draw_trash(self.span_box(i, s), hot=True)
             return self.cv.config(cursor="hand2")
+        g = self.grip_at(e)
+        if g is not None: return self.grip_cursor(g)       # on a corner handle: keep the frame
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
         if not s:                                          # on a table, but not on one of its texts: the table
@@ -4897,17 +4971,40 @@ class App(tk.Tk):
             box = self.span_box(i, s)
             self.cv.create_rectangle(*box, outline="#2a7de1", width=2 if bs else 1, tags="hl")
             self.hl_item = (i, s, self.draw_trash(box))
+            if "xref" in s:                                # a picture: handles to resize it (the bin has the 4th corner)
+                g = self.GRIP
+                for k in self.GRIPS:
+                    x, y = corners(box)[k]
+                    self.cv.create_rectangle(x - g, y - g, x + g, y + g, fill="white", outline="#2a7de1", tags=("hl", "grip"))
         table = bool(s) and "table" in s
         picture = bool(s) and "xref" in s
         self.cv.config(cursor="fleur" if bs else "" if table or picture else "xterm" if s else "")
 
+    GRIP = 4                                              # half the size of a picture's corner handles (pixels)
+    GRIPS = (0, 2, 3)                                     # top-left, bottom-right, bottom-left (corners())
+
+    def grip_at(self, e):
+        """The corner handle of the picture frame showing that the mouse is on, or None."""
+        h = getattr(self, "hl_item", None)
+        if not h or "xref" not in h[1] or not self.cv.find_withtag("grip"): return None
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); box = self.span_box(h[0], h[1])
+        for k in self.GRIPS:
+            x, y = corners(box)[k]
+            if abs(cx - x) <= self.GRIP + 3 and abs(cy - y) <= self.GRIP + 3: return k
+        return None
+
+    def grip_cursor(self, k):
+        try: self.cv.config(cursor="size_nw_se" if k in (0, 2) else "size_ne_sw")      # (Windows)
+        except tk.TclError: self.cv.config(cursor="sizing")
+
     def press(self, e):
-        """Mouse down: on a text box's border, start moving the text; on text, edit it; anywhere else,
-        start moving the view (drag to pan)."""
+        """Mouse down: on a text box's border, start moving the text; on a picture's corner, resize it; on text,
+        edit it; anywhere else, start moving the view (drag to pan)."""
         if getattr(self, "pasting", None): return self.paste_place(e)
         if self.erasing: return self.erase_press(e)
         if self.adding: return self.add_text_at(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
+        if self.doc and self.grip_at(e) is not None: return self.move_start(*self.hl_item[:2], e, grip=self.grip_at(e))
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
@@ -4961,12 +5058,14 @@ class App(tk.Tk):
 
     # --- Move text: press on the blue box's border, drag, release ---
 
-    def move_start(self, i, s, e):
+    def move_start(self, i, s, e, grip=None):
+        """Start moving a text or picture (drag its frame), or resizing a picture (grip: the corner dragged)."""
         box = self.span_box(i, s)
-        self.moving = dict(page=i, span=s, start=(self.cv.canvasx(e.x), self.cv.canvasy(e.y)), box=box, d=(0, 0))
+        self.moving = dict(page=i, span=s, start=(self.cv.canvasx(e.x), self.cv.canvasy(e.y)), box=box, d=(0, 0),
+                           grip=grip, anchor=None if grip is None else corners(box)[(grip + 2) % 4], scale=1.0)
         self.cv.delete("hl")
         got = self.imgs.get(i)                             # a copy of the text follows the mouse
-        if got and got[1] == self.zoom:
+        if got and got[1] == self.zoom and grip is None:
             from PIL import Image
             pix = got[2]
             src = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
@@ -4977,14 +5076,17 @@ class App(tk.Tk):
                 self.cv.create_image(c[0] + self.lefts[i], c[1] + self.tops[i], image=self.moving["photo"], anchor="nw",
                                      tags="moveghost")
         self.cv.create_rectangle(*box, outline="#2a7de1", width=2, dash=(6, 3), tags="moveghost")
-        self.cv.config(cursor="fleur")
-        self.say(f"Move {'picture' if 'xref' in s else 'text'}: drag to the new place and let go   (Esc to cancel)")
+        if grip is None: self.cv.config(cursor="fleur")
+        else: self.grip_cursor(grip)
+        self.say("Resize picture: drag the corner and let go   (Esc to cancel)" if grip is not None else
+                 f"Move {'picture' if 'xref' in s else 'text'}: drag to the new place and let go   (Esc to cancel)")
         self._note_until = time.time() + 3600
 
     def move_drag(self, e):
         m = self.moving; i = m["page"]
         p = self.doc[i].rect
         cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        if m["grip"] is not None: return self.resize_drag(m, i, p, cx, cy)
         dx, dy = cx - m["start"][0], cy - m["start"][1]
         x0, y0, x1, y1 = m["box"]                          # keep the text on its page
         dx = min(max(dx, self.lefts[i] - x0), self.lefts[i] + p.width * self.zoom - x1)
@@ -5003,6 +5105,20 @@ class App(tk.Tk):
         self.cv.move("moveghost", dx - m["d"][0], dy - m["d"][1])
         m["d"] = (dx, dy)
 
+    def resize_drag(self, m, i, p, cx, cy):
+        """Resizing: the opposite corner stays, proportions are kept, the picture stays on its page."""
+        (ax, ay), (x0, y0, x1, y1) = m["anchor"], m["box"]
+        w0, h0 = x1 - x0, y1 - y0
+        gx, gy = corners(m["box"])[m["grip"]]
+        sx, sy = (1 if gx > ax else -1), (1 if gy > ay else -1)
+        room_x = (self.lefts[i] + p.width * self.zoom - ax) if sx > 0 else ax - self.lefts[i]
+        room_y = (self.tops[i] + p.height * self.zoom - ay) if sy > 0 else ay - self.tops[i]
+        sc = max((cx - ax) * sx / w0, (cy - ay) * sy / h0)
+        sc = max(8 / min(w0, h0), min(sc, room_x / w0, room_y / h0))
+        m["scale"] = sc
+        nx0, nx1 = sorted((ax, ax + sx * w0 * sc)); ny0, ny1 = sorted((ay, ay + sy * h0 * sc))
+        self.cv.coords("moveghost", nx0, ny0, nx1, ny1)
+
     def move_cancel(self, note="Move cancelled"):
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self.cv.config(cursor=""); self._note_until = 0
         self.say(note)
@@ -5011,13 +5127,19 @@ class App(tk.Tk):
         m = self.moving
         self.move_drag(e)
         dx, dy = m["d"]; self.cv.delete("guide")
-        if abs(dx) < 2 and abs(dy) < 2: return self.move_cancel("Not moved")
+        sizing = m["grip"] is not None
+        if (abs(m["scale"] - 1) < 0.01) if sizing else (abs(dx) < 2 and abs(dy) < 2):
+            return self.move_cancel("Not resized" if sizing else "Not moved")
         i, s = m["page"], m["span"]
         self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         picture = "xref" in s
         try:
-            if picture:
+            if sizing:
+                at = ((m["anchor"][0] - self.lefts[i]) / self.zoom, (m["anchor"][1] - self.tops[i]) / self.zoom)
+                if not resize_picture(self.doc, i, s, m["scale"], at):
+                    raise ValueError("this picture is part of a drawing and can't be resized on its own")
+            elif picture:
                 if not move_picture(self.doc, i, s, dx / self.zoom, dy / self.zoom):
                     raise ValueError("this picture is part of a drawing and can't be moved on its own")
             else:
@@ -5029,6 +5151,7 @@ class App(tk.Tk):
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self._note_until = 0
         self.page_changed(i)
+        if sizing: return self.say(f"Resized the picture to {round(m['scale'] * 100)} %.   (Undo to change it back)")
         if picture:
             return self.say("Moved the picture.   (Undo to move it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "…"
@@ -5068,28 +5191,83 @@ class App(tk.Tk):
         """The box is drawn: copy what is inside it, then let the copy follow the mouse."""
         self.erase_off()
         try:
-            self.copied = copy_area(self.doc, i, rect)
+            self.set_copied(copy_area(self.doc, i, rect))
         except Exception as ex:
             return self.error("Copy Area", f"Could not copy this area:\n{ex}")
         self.paste_start(hint="Copied. ")
 
+    def set_copied(self, c):
+        """Something copied in PdfEdit (Ctrl+V puts it again, until something is copied in another program)."""
+        self.copied, self.copied_seq = c, clipboard_seq()
+
+    def add_image(self):
+        """Add Image: choose a picture file; it then follows the mouse (scroll to size it) and a click places it."""
+        if not self.tool_ready(): return
+        path = filedialog.askopenfilename(parent=self, title="Add Image",
+                                          filetypes=[("Pictures", " ".join(PICTURE_FILES)), ("All files", "*.*")])
+        if not path: return
+        try:
+            with open(path, "rb") as f: pic = read_picture(f.read())
+        except Exception as ex:
+            return self.error("Add Image", f"Could not open this picture:\n{ex}")
+        self.place_picture(pic)
+
+    def place_picture(self, pic):
+        """A picture to place: its real size (from its dpi), at most half the page wide (scroll to change it)."""
+        im, r = pic["im"], self.doc[self.current()].rect
+        w, h = im.width / pic["dpi"] * 72, im.height / pic["dpi"] * 72
+        f = min(1, r.width * 0.5 / w, r.height * 0.5 / h)
+        self.copied, self.copied_seq = dict(pic, tool="Add Image", w=w * f, h=h * f), clipboard_seq()
+        self.paste_start()
+
+    def paste_key(self):
+        """Ctrl+V: a picture copied in another program since PdfEdit's last copy, else PdfEdit's copy again."""
+        if not self.tool_ready(): return
+        mine = getattr(self, "copied", None)
+        if not mine or clipboard_seq() != getattr(self, "copied_seq", None):
+            pic = clipboard_picture()
+            if pic: return self.place_picture(pic)
+        self.paste_start()
+
     def paste_start(self, hint=""):
-        """The copy follows the mouse; a click puts it there."""
+        """The copy (or picture to add) follows the mouse; a click puts it there; scrolling sizes a picture."""
         from PIL import Image
+        import io
         c = getattr(self, "copied", None)
         if not c or not self.doc: return
         if self.erasing: self.erase_off()
         if self.adding: self.add_text_off()
         self.cv.delete("hl"); self.hl_item = None; self.cv.delete("paste")
         w, h = max(1, round(c["w"] * self.zoom)), max(1, round(c["h"] * self.zoom))
-        im = Image.frombytes("RGB", (c["pix"].width, c["pix"].height), c["pix"].samples).resize((w, h), Image.LANCZOS)
-        self.pasting = dict(img=tk.PhotoImage(data=b"P6 %d %d 255\n" % (w, h) + im.tobytes()), w=w, h=h, zoom=self.zoom)
+        if "preview" not in c:                             # (a small copy: quick to redraw while sizing)
+            im = c["im"] if "im" in c else Image.frombytes("RGB", (c["pix"].width, c["pix"].height), c["pix"].samples)
+            im = im.copy(); im.thumbnail((1600, 1600)); c["preview"] = im
+        im = c["preview"].resize((w, h), Image.LANCZOS)
+        if im.mode == "RGBA": b = io.BytesIO(); im.save(b, "PNG"); photo = tk.PhotoImage(data=b.getvalue())
+        else: photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % (w, h) + im.convert("RGB").tobytes())
+        self.pasting = dict(img=photo, w=w, h=h, zoom=self.zoom)
         px, py = self.winfo_pointerx() - self.cv.winfo_rootx(), self.winfo_pointery() - self.cv.winfo_rooty()
         cx, cy = self.cv.canvasx(px), self.cv.canvasy(py)
         self.cv.create_image(cx - w / 2, cy - h / 2, image=self.pasting["img"], anchor="nw", tags=("paste", "pasteimg"))
         self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#2a7de1", width=2, dash=(6, 3), tags="paste")
         self.cv.config(cursor="fleur")
-        self.show_hint("Copy Area", hint + "Click where the copy should go \u2014 Ctrl+V puts it again later")
+        tool = c.get("tool", "Copy Area")
+        self.show_hint(tool, hint + f"Click where the {'picture' if 'im' in c else 'copy'} should go"
+                       + ("" if c.get("text") else " \u2014 scroll to make it bigger or smaller"))
+
+    def paste_size(self, e):
+        """Mouse wheel while placing a picture: 10 % bigger or smaller (proportions kept, at most the page)."""
+        c = self.copied
+        if c.get("text"): return
+        r = self.doc[self.mouse_page(e)[2]].rect
+        f = 1.1 if e.delta > 0 else 1 / 1.1
+        f = min(f, r.width / c["w"], r.height / c["h"]); f = max(f, 12 / min(c["w"], c["h"]))
+        c["w"] *= f; c["h"] *= f
+        self.paste_start(); self.paste_move(e)
+
+    def wheel(self, e):
+        if getattr(self, "pasting", None): return self.paste_size(e)
+        self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units")
 
     def paste_spot(self, e):
         """(page, top-left x, y on screen) for the copy under the mouse: centred on it, kept on the page and
@@ -5118,15 +5296,17 @@ class App(tk.Tk):
         at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
         self.paste_off()
         self.checkpoint()
+        c = self.copied; tool = c.get("tool", "Copy Area")
         try:
-            if self.copied.get("text"): paste_text_run(self.doc, i, self.copied["text"], at)   # real text
-            else: paste_area(self.doc, i, self.copied, at)
+            if c.get("text"): paste_text_run(self.doc, i, c["text"], at)   # real text
+            else: paste_area(self.doc, i, dict(c, data=picture_stream(c, c["w"])) if "im" in c else c, at)
         except Exception as ex:
             if self.undo: self.undo.pop()
-            return self.error("Copy Area", f"Could not put the copy here:\n{ex}")
+            return self.error(tool, f"Could not put the {'picture' if 'im' in c else 'copy'} here:\n{ex}")
         self.page_changed(i)
-        self.say(("Text pasted. Click it to edit, drag its frame border to move it" if self.copied.get("text") else
-                  "Copy placed. Drag its frame border to move it") + "; Ctrl+V pastes it again.   (Undo to remove it)")
+        self.say(("Text pasted. Click it to edit, drag its frame border to move it" if c.get("text") else
+                  ("Picture added" if "im" in c else "Copy placed") + ". Drag its frame to move it, a corner to resize it")
+                 + "; Ctrl+V puts it again.   (Undo to remove it)")
         self._note_until = time.time() + 10
 
     def item_at(self, e):
@@ -5148,8 +5328,8 @@ class App(tk.Tk):
         if s:
             kind = "table" if "table" in s else "picture" if "xref" in s else "text"
             menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
-        if getattr(self, "copied", None):
-            menu.add_command(label="Paste      Ctrl+V", command=lambda: self.paste_start())
+        if getattr(self, "copied", None) or clipboard_picture():
+            menu.add_command(label="Paste      Ctrl+V", command=self.paste_key)
         if s:
             menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
         if not menu.index("end") is None:
@@ -5167,7 +5347,7 @@ class App(tk.Tk):
             text = None if ("xref" in s or "table" in s) else copy_text_run(self.doc, i, s)
         except Exception as ex:
             return self.error("Copy", f"Could not copy it:\n{ex}")
-        c["text"] = text; self.copied = c
+        c["text"] = text; self.set_copied(c)
         if text:
             try: self.clipboard_clear(); self.clipboard_append(s["text"])   # the words, for other programs too
             except tk.TclError: pass
@@ -5245,7 +5425,7 @@ class App(tk.Tk):
             (self.adding and self.add_text_off("Add Text cancelled"))
 
     def build_tools(self):
-        cmds = {"Add Text": self.add_text_mode, "Copy Area": self.copy_area_mode, "Erase": self.erase,
+        cmds = {"Add Text": self.add_text_mode, "Add Image": self.add_image, "Copy Area": self.copy_area_mode, "Erase": self.erase,
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
