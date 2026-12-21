@@ -62,6 +62,8 @@ jobs:
           cd ..
           sha256sum "$zip" | tr -d '\n' > "$zip.sha256"
           cat "$zip.sha256"; echo; ls -l "$zip"
+          # for automatic updates: the app downloads only pdfedit.py and checks it against this
+          sha256sum pdfedit.py | tr -d '\n' > pdfedit.py.sha256
 
       - name: Publish release
         if: steps.ver.outputs.skip != 'true'
@@ -75,5 +77,5 @@ jobs:
             echo "### Changes"
             git log -1 --format='%B'
           } > notes.md
-          gh release create "v$v" "PdfEdit-$v.zip" "PdfEdit-$v.zip.sha256" \
+          gh release create "v$v" "PdfEdit-$v.zip" "PdfEdit-$v.zip.sha256" pdfedit.py pdfedit.py.sha256 \
             --repo "$REPO" --target "$GITHUB_SHA" --title "PdfEdit $v" --notes-file notes.md
