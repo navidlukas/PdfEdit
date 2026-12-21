@@ -2512,6 +2512,8 @@ CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels arou
 CLEAN_ALONE = 0.006     # ... or with less than this around it in 6 mm: nothing else near (a bigger dot on empty paper)
 CLEAN_SCAN = 0.5        # a picture covering at least this share of the page counts as the scan
 CLEAN_FAINT = 0.15      # a faint grey mark (touching no dark ink) with less than this share of marks around is removed
+CLEAN_MARGIN = 0.10     # the outer tenth of the page on each side: where scanner shadows lie
+CLEAN_EDGE = 0.78       # there, grey lighter than this (of white) and away from ink becomes white
 CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
 
 def _clean_scan(im, dpi=300):
@@ -2594,12 +2596,20 @@ def _clean_scan(im, dpi=300):
     # scanner glass marks. Printed lines are dark (and their soft edges touch them), so they stay.
     ink = lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(5))
     faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if 150 <= v < cut else 0), grey), ink)
-    streaks = ImageChops.darker(ImageChops.lighter(along(faint, (L, 0), 150), along(faint, (0, L), 150)), faint)
+    streaks = ImageChops.darker(ImageChops.lighter(along(faint, (L, 0), 100), along(faint, (0, L), 100)), faint)
     # and short faint marks on their own (pieces of such streaks, smudges): faint, grey, with little around
-    sparse = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
+    rf = max(4, round(24 * dpi / 300))                      # (about 4 mm around: pieces of a fold line too)
+    sparse = others.filter(ImageFilter.BoxBlur(rf)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
     streaks = ImageChops.lighter(streaks, ImageChops.darker(faint, sparse))
     streaks = ImageChops.subtract(streaks.filter(ImageFilter.MaxFilter(3)), ink)
-    out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks)
+    # the outer margin (scanner shadows along the paper's edges): light grey away from ink becomes white too
+    edge = Image.new("L", out.size, 255)
+    mx, my = round(w * CLEAN_MARGIN), round(h * CLEAN_MARGIN)
+    edge.paste(0, (mx, my, w - mx, h - my))
+    far = ImageChops.subtract(lum.point(lambda v: 255 if v >= round(255 * CLEAN_EDGE) else 0),
+                              lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(2 * r + 1)))
+    shade = ImageChops.darker(ImageChops.darker(far, grey), edge)
+    out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     return out
 
 def clean_background(doc, pages, progress=lambda text: None):
