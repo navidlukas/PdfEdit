@@ -33,7 +33,7 @@ def _handoff():
 HANDOFF = _handoff() if __name__ == "__main__" else None   # worker processes re-run this file: not there
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 import tkinter.font as tkfont
 import json
 import pymupdf
@@ -189,10 +189,6 @@ def find_font(name, flags=0, family=None):
         f = load_font(e)
         if f: return f, e
     return None, None
-
-def system_font(name, flags=0):
-    """The installed (or fonts-folder) copy of this font, or None."""
-    return find_font(name, flags)[0]
 
 def substitute_font(name, flags=0):
     """A free stand-in from SUBSTITUTES, if it is in the font folders: (Font, index entry) or (None, None)."""
@@ -778,14 +774,6 @@ def underline_marks(page, span):
             if q.x0 >= r.x0 - 2 and q.x1 <= r.x1 + 2: out.append(q)
     return out
 
-def find_underline(page, span):
-    """Union of the underlines below a text run, or None."""
-    m = underline_marks(page, span)
-    if not m: return None
-    u = pymupdf.Rect(m[0])
-    for q in m[1:]: u |= q
-    return u
-
 def underlined_chars(page, span):
     """For each letter of the run: True if a line is drawn below it."""
     m = underline_marks(page, span)
@@ -816,9 +804,7 @@ def restyle_span(doc, pno, span, lines, size, rgb, family=None):
     edit_span(doc, pno, span, "")                            # remove the old run (neighbours stay)
     if old_lines:                                            # and its old underlines (drawn again below as set)
         for q in old_lines: page.add_redact_annot(q + (-2, -2, 2, 2), fill=False, cross_out=False)
-        page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
-                              graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-                              text=getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
+        redact(page)
     import math
     o = pymupdf.Point(span["origin"])
     dx, dy = span.get("dir", (1, 0))
@@ -1747,9 +1733,7 @@ def erase_content(doc, pno, rect):
                 page.delete_image(xref); pictures += 1
         if letters or lines or hidden:
             page.add_redact_annot(r, fill=False, cross_out=False)   # (redaction takes stored coordinates)
-            page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
-                                  graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-                                  text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
+            redact(page, text=True)
         parts = [f"{letters} letter{'s' if letters != 1 else ''}"] if letters else []
         if pictures: parts.append(f"{pictures} picture{'s' if pictures != 1 else ''}")
         if lines: parts.append(f"{lines} line{'s' if lines != 1 else ''} or shape{'s' if lines != 1 else ''}")
@@ -2188,7 +2172,7 @@ class Workers:
     def __enter__(self): return self
     def __exit__(self, *a): self.close()
 
-# ---------- Page tab: Delete Page, Deskew ----------
+# ---------- Delete Page, Deskew ----------
 def parse_pages(text, n, allow_all=False, verb="delete"):
     """'3', '3-7', '1, 4, 7-9' -> sorted page numbers (1-based), or raises ValueError with a readable reason.
     allow_all: every page may be chosen (not for deleting: a PDF needs at least one page)."""
@@ -2264,7 +2248,7 @@ def deskew_pages(doc, pages, progress=lambda text: None, password=None):
             straighten_page(doc, doc[i], sk); done += 1
     return done, sum(1 for sk in skews if sk is not None)
 
-# ---------- Page tab: Rotate Left / Right, Auto Rotate ----------
+# ---------- Rotate Left / Right, Auto Rotate ----------
 def text_turn(page):
     """Quarter turns (clockwise, 0/90/180/270) that make the page's real text read left to right, from the
     direction of its text lines (OCR text of a scan counts too). None if the page has too little text."""
@@ -2310,21 +2294,14 @@ def _upright_score(ink):
 def picture_turn(page):
     """Quarter turns (clockwise) that make a scanned page upright, from its picture. None if no clear
     text lines are found (blank page, photo, drawing)."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     r = page.rect
     pix = page.get_pixmap(dpi=max(40, min(150, round(1400 / (max(r.width, r.height) / 72)))), alpha=False,
                           colorspace=pymupdf.csGRAY)
     g = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     hist = g.histogram(); total = sum(hist)
     if not total: return None
-    # Otsu: the grey level that best splits ink from paper
-    sum_all = sum(i * h for i, h in enumerate(hist)); wb = sb = 0; best, thr = -1, 128
-    for t in range(256):
-        wb += hist[t]
-        if not wb or wb == total: continue
-        sb += t * hist[t]; mb = sb / wb; mf = (sum_all - sb) / (total - wb)
-        var = wb * (total - wb) * (mb - mf) ** 2
-        if var > best: best, thr = var, t
+    thr = _otsu(hist)[0]                                   # the grey level that best splits ink from paper
     ink = g.point(lambda v: 255 if v <= thr else 0)
     share = sum(ink.histogram()[255:]) / total
     if share < 0.002 or share > 0.4: return None           # blank, or a photo / dark page
@@ -2435,6 +2412,7 @@ def _bw_stream(data, form=False):
     return b"".join(out)
 
 def _otsu(hist):
+    """Otsu: the grey level that best splits dark from light, and how clearly (0..1)."""
     total = sum(hist)
     if not total: return 128, 0.0
     sum_all = sum(i * h for i, h in enumerate(hist)); wb = sb = 0; best, thr = -1, 128
@@ -2497,7 +2475,7 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
         if mode == "bw":
             for xref in page.get_contents():
                 doc.update_stream(xref, _bw_stream(page.parent.xref_stream(xref)))
-            for xref, name, invoker, bbox in page.get_xobjects():
+            for xref, *_ in page.get_xobjects():
                 if doc.xref_get_key(xref, "Subtype")[1] == "/Form":
                     doc.update_stream(xref, _bw_stream(doc.xref_stream(xref), form=True))
             for im in page.get_images(full=True):
@@ -2509,7 +2487,7 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
                     pass
         if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
 
-# ---------- Clean Background (Page tab): scanned paper to pure white, specks removed ----------
+# ---------- Clean Background: scanned paper to pure white, specks removed ----------
 CLEAN_WHITE = 0.88      # after evening out the paper: lighter than this (of white) becomes pure white
 CLEAN_SPECK = 0.04      # a mark with less than this share of marked pixels around it (2 mm) is a lone speck
 CLEAN_ALONE = 0.006     # ... or with less than this around it in 6 mm: nothing else near (a bigger dot on empty paper)
@@ -2615,9 +2593,9 @@ def _clean_scan(im, dpi=300):
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     return out
 
-def clean_background(doc, pages, progress=lambda text: None):
-    """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
-    paper and no specks. Returns the pages that had no scan (left alone)."""
+def change_page_pictures(doc, pages, min_share, change, quality, progress):
+    """change(picture, dpi) -> new picture, for every picture covering at least min_share of its page, on these
+    pages (a picture shared with other pages gets its own copy first). Returns the pages with no such picture."""
     from PIL import Image
     skipped = []
     for k, i in enumerate(pages, 1):
@@ -2627,7 +2605,7 @@ def clean_background(doc, pages, progress=lambda text: None):
             xref = im[0]
             try:
                 rects = page.get_image_rects(xref)
-                if not rects or max(abs(r & page.rect) for r in rects) < CLEAN_SCAN * area: continue
+                if not rects or max(abs(r & page.rect) for r in rects) < min_share * area: continue
                 if doc.xref_get_key(xref, "ImageMask")[1] == "true": continue
                 xref = _private_image(doc, page, xref)
                 pix = pymupdf.Pixmap(doc, xref)
@@ -2641,7 +2619,7 @@ def clean_background(doc, pages, progress=lambda text: None):
                 jpeg = im[8] in ("DCTDecode", "JPXDecode") or doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
                 inch = max(max(q.width, q.height) for q in rects) / 72
                 dpi = max(pix.width, pix.height) / inch if inch else 300
-                _set_image_pixels(doc, xref, _clean_scan(pic, dpi), jpeg, False, quality=85)
+                _set_image_pixels(doc, xref, change(pic, dpi), jpeg, False, quality=quality)
                 done = True
             except Exception:
                 continue
@@ -2649,7 +2627,12 @@ def clean_background(doc, pages, progress=lambda text: None):
         progress(f"Page {k} / {len(pages)}\u2026")
     return skipped
 
-# ---------- Auto Contrast (Page tab): one step per click; clicking again makes it stronger ----------
+def clean_background(doc, pages, progress=lambda text: None):
+    """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
+    paper and no specks. Returns the pages that had no scan (left alone)."""
+    return change_page_pictures(doc, pages, CLEAN_SCAN, _clean_scan, 85, progress)
+
+# ---------- Auto Contrast: one step per click; clicking again makes it stronger ----------
 CONTRAST_GAMMA = 1.7    # each step: middle and dark tones darker (text towards black); white stays white
 CONTRAST_COLOUR = 1.3   # each step: colours this much stronger
 CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
@@ -2680,34 +2663,7 @@ def _contrast_step(im):
 
 def auto_contrast(doc, pages, progress=lambda text: None):
     """Auto Contrast on the pictures of these pages (scans included). Returns the pages without pictures."""
-    from PIL import Image
-    skipped = []
-    for k, i in enumerate(pages, 1):
-        page, done = doc[i], False
-        area = abs(page.rect)
-        for im in page.get_images(full=True):
-            xref = im[0]
-            try:
-                rects = page.get_image_rects(xref)
-                if not rects or max(abs(r & page.rect) for r in rects) < CONTRAST_MIN * area: continue
-                if doc.xref_get_key(xref, "ImageMask")[1] == "true": continue
-                xref = _private_image(doc, page, xref)
-                pix = pymupdf.Pixmap(doc, xref)
-                if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
-                if pix.n == 1: mode = "L"
-                else:
-                    if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                    mode = "RGB"
-                if pix.n != (1 if mode == "L" else 3): continue
-                pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-                jpeg = im[8] in ("DCTDecode", "JPXDecode") or doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
-                _set_image_pixels(doc, xref, _contrast_step(pic), jpeg, False, quality=88)
-                done = True
-            except Exception:
-                continue
-        if not done: skipped.append(i)
-        progress(f"Page {k} / {len(pages)}\u2026")
-    return skipped
+    return change_page_pictures(doc, pages, CONTRAST_MIN, lambda pic, dpi: _contrast_step(pic), 88, progress)
 
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
@@ -2770,8 +2726,7 @@ def strip_watermarks(doc, page, shared=()):
         return alpha_cache[name]
     def is_wm_props(text):
         return bool(re.search(r"/Watermark\b|/WM\b|\(Watermark\)", text))
-    contents = page.get_contents(); new_contents = list(contents)
-    for ci, cx in enumerate(contents):
+    for ci, cx in enumerate(page.get_contents()):
         data = doc.xref_stream(cx)
         if not data: continue
         ops = _content_ops(data)
@@ -2859,22 +2814,29 @@ def strip_watermarks(doc, page, shared=()):
                 if s_ < pos: continue
                 out.append(data[pos:s_]); out.append(b" "); pos = e_
             out.append(data[pos:])
-            if cx in shared:                               # also drawn on other pages: change a copy for this page
-                nx = doc.get_new_xref(); doc.update_object(nx, "<<>>")
-                doc.update_stream(nx, b"".join(out)); new_contents[ci] = nx
-            else:
-                doc.update_stream(cx, b"".join(out))
-    if new_contents != contents:
-        doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in new_contents) + "]")
+            set_page_stream(doc, page, ci, b"".join(out), cx in shared)
     return removed
+
+def stream_use(doc):
+    """{drawing stream: how many pages draw with it}."""
+    use = {}
+    for p in doc:
+        for x in p.get_contents(): use[x] = use.get(x, 0) + 1
+    return use
+
+def set_page_stream(doc, page, i, data, shared):
+    """New data for the page's i-th drawing stream. shared: other pages draw with it too, so this page gets
+    its own copy and theirs stays."""
+    contents = page.get_contents()
+    if not shared: return doc.update_stream(contents[i], data)
+    nx = doc.get_new_xref(); doc.update_object(nx, "<<>>"); doc.update_stream(nx, data)
+    contents[i] = nx
+    doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in contents) + "]")
 
 def remove_watermarks(doc, pages, progress=lambda text: None):
     """Remove watermarks from pages (0-based). Returns (pages with watermarks removed, items removed)."""
     hit = total = 0
-    use = {}                                               # drawing instructions used by more than one page
-    for p in doc:
-        for x in p.get_contents(): use[x] = use.get(x, 0) + 1
-    shared = {x for x, c in use.items() if c > 1}
+    shared = {x for x, c in stream_use(doc).items() if c > 1}    # drawing instructions of more than one page
     for k, i in enumerate(pages, 1):
         n = strip_watermarks(doc, doc[i], shared)
         if n: hit += 1; total += n
@@ -2945,9 +2907,14 @@ def delete_table(doc, pno, table):
     page = doc[pno]
     r = pymupdf.Rect(table["bbox"]) + (-2, -2, 2, 2)        # take in the outer border lines
     page.add_redact_annot(r, fill=False, cross_out=False)  # (redaction takes page coordinates as stored)
+    redact(page)
+
+def redact(page, text=False):
+    """Apply the page's redaction marks to lines and shapes (and to text when text=True): pictures stay."""
     page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
                           graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-                          text=getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
+                          text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0) if text else
+                               getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
 
 def page_pictures(page):
     """Pictures drawn directly by the page, in drawing order: [{bbox, xref, nth}] (nth = which drawing of
@@ -2985,23 +2952,13 @@ def _edit_picture_drawing(doc, page, pic, change):
     instructions with change(data, start, end). Pages that share the instructions keep the old ones."""
     names = {im[7] for im in page.get_images(full=True) if im[0] == pic["xref"] and im[9] == 0}
     if not names: return False
-    seen = 0
-    use = {}
-    for p in doc:
-        for x in p.get_contents(): use[x] = use.get(x, 0) + 1
-    contents = page.get_contents(); new_contents = list(contents)
-    for ci, cx in enumerate(contents):
+    seen, use = 0, stream_use(doc)
+    for ci, cx in enumerate(page.get_contents()):
         data = doc.xref_stream(cx)
         for op, args, start, end in _content_ops(data):
             if op == b"Do" and args and args[0][1][1:].decode("latin-1") in names:
                 if seen == pic["nth"]:
-                    new = change(data, start, end)
-                    if use.get(cx, 0) > 1:                  # also drawn on other pages: a copy for this page
-                        nx = doc.get_new_xref(); doc.update_object(nx, "<<>>"); doc.update_stream(nx, new)
-                        new_contents[ci] = nx
-                        doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in new_contents) + "]")
-                    else:
-                        doc.update_stream(cx, new)
+                    set_page_stream(doc, page, ci, change(data, start, end), use.get(cx, 0) > 1)
                     return True
                 seen += 1
     return False
@@ -3369,29 +3326,6 @@ def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=
 
 # ---------- lock indicator ----------
 LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D4F"
-
-def lock_image(size, color, open_=False):
-    """A small padlock (closed or open) as PNG data for tk.PhotoImage, drawn sharp at any screen scale."""
-    from io import BytesIO
-    from PIL import Image, ImageDraw
-    S = 8; N = size * S
-    img = Image.new("RGBA", (N, N), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-    w = round(N * 0.13)                                   # shackle thickness
-    left, right, top = round(N * 0.24), round(N * 0.76), round(N * 0.06)
-    if open_: left, right, top = left + round(N * 0.22), right + round(N * 0.22), top - round(N * 0.02)
-    d.arc([left, top, right, top + (right - left)], 180, 360, fill=rgb, width=w)
-    mid = top + (right - left) // 2
-    d.line([(left + w // 2, mid), (left + w // 2, round(N * 0.50))], fill=rgb, width=w)
-    d.line([(right - w // 2 - 1, mid), (right - w // 2 - 1, round(N * (0.36 if open_ else 0.50)))], fill=rgb, width=w)
-    d.rounded_rectangle([round(N * 0.12), round(N * 0.44), round(N * 0.88) if not open_ else round(N * 0.80),
-                         round(N * 0.96)], round(N * 0.10), fill=rgb)
-    kx, ky = (round(N * 0.50), round(N * 0.66)) if not open_ else (round(N * 0.46), round(N * 0.66))
-    d = ImageDraw.Draw(img)
-    d.ellipse([kx - N // 14, ky - N // 14, kx + N // 14, ky + N // 14], fill=(255, 255, 255, 255))   # keyhole
-    d.rectangle([kx - N // 32, ky, kx + N // 32, ky + N // 7], fill=(255, 255, 255, 255))
-    out = BytesIO(); img.resize((size, size), Image.LANCZOS).save(out, "PNG")
-    return out.getvalue()
 
 # ---------- settings (settings.json next to the program, so PdfEdit stays portable) ----------
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
@@ -3787,6 +3721,18 @@ class Dialog(tk.Toplevel):
         except tk.TclError: pass
         self.geometry("+-30000+-30000")                  # and off-screen, should a system ignore the invisibility
         self.bind("<Map>", self._style, add="+")
+        self.bind("<Escape>", lambda e: self.destroy())  # Esc = Cancel (a window can bind its own)
+
+    def show(self, focus=None):
+        """Open modal in the middle of the screen, typing going to focus (a box: its text selected);
+        returns when the window is closed."""
+        app = self._root()
+        center_on_screen(self, app)
+        if focus is not None:
+            focus.focus_set()
+            if isinstance(focus, (tk.Entry, tk.Spinbox)): focus.selection_range(0, "end")
+        self.grab_set(); app.wait_window(self)
+
     def _style(self, e=None):
         if e is not None and e.widget is not self: return
         if not self._styled:
@@ -3868,7 +3814,7 @@ def _icon_polylines(d):
                 cur.append((u**3*x0 + 3*u*u*t*p[0] + 3*u*t*t*p[2] + t**3*p[4], u**3*y0 + 3*u*u*t*p[1] + 3*u*t*t*p[3] + t**3*p[5]))
             x, y = p[4], p[5]
         elif c == "A":
-            rx, ry, _rot, large, sweep, nx, ny = num(), num(), num(), num(), num(), num(), num()
+            rx, _, _, large, sweep, nx, ny = num(), num(), num(), num(), num(), num(), num()
             if rel: nx, ny = x + nx, y + ny
             r = max(rx, 1e-6); dx, dy = (nx - x) / 2, (ny - y) / 2
             h = math.hypot(dx, dy); r = max(r, h)
@@ -3887,16 +3833,6 @@ def _icon_polylines(d):
         else:
             i += 1
     return out
-
-def rounded_png(w, h, r, fill):
-    """A rounded rectangle w x h (corner radius r) in fill colour, smooth edges, as PNG data."""
-    from PIL import Image, ImageDraw
-    import io
-    k = 4; im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
-    ImageDraw.Draw(im).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k,
-                                         fill=tuple(int(fill[i:i + 2], 16) for i in (1, 3, 5)) + (255,))
-    b = io.BytesIO(); im.resize((w, h), Image.LANCZOS).save(b, "PNG")
-    return b.getvalue()
 
 class BarButton(tk.Canvas):
     """A top-bar button drawn to the design's measurements: nothing behind it until the mouse is on it, then
@@ -3936,46 +3872,58 @@ class BarButton(tk.Canvas):
         self.paint("hover" if inside else None)
         if inside and self.command: self.command()
 
-def tool_icon(name, px, rgb, stroke=1.7, gap=0):
-    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it."""
+SMOOTH = 4                     # icons and shapes are drawn this many times larger, then reduced: smooth edges
+
+def rgba(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+
+def drawn_png(w, h, draw, gap=0):
+    """PNG data of a small picture w x h: draw(ImageDraw, k) draws it k = SMOOTH times larger, then it is reduced;
+    gap: empty pixels added on the right (space before a text beside it)."""
     from PIL import Image, ImageDraw
     import io
-    s = 4 * px; f = s / 24
-    im = Image.new("RGBA", (s, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
-    col = tuple(int(rgb[k:k + 2], 16) for k in (1, 3, 5)) + (255,)
-    w = max(1, round(stroke * f))
-    for line in _icon_polylines(TOOL_ICONS[name]):
-        pts = [(px_ * f, py_ * f) for px_, py_ in line]
-        if len(pts) > 1: dr.line(pts, fill=col, width=w, joint="curve")
-        for qx, qy in (pts[0], pts[-1]):                   # round ends
-            dr.ellipse((qx - w / 2, qy - w / 2, qx + w / 2, qy + w / 2), fill=col)
-    im = im.resize((px, px), Image.LANCZOS)
-    if gap:                                            # (empty space after the icon, before a text beside it)
-        wide = Image.new("RGBA", (px + gap, px), (0, 0, 0, 0)); wide.paste(im, (0, 0)); im = wide
+    k = SMOOTH; im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    draw(ImageDraw.Draw(im), k)
+    im = im.resize((w, h), Image.LANCZOS)
+    if gap:
+        wide = Image.new("RGBA", (w + gap, h), (0, 0, 0, 0)); wide.paste(im, (0, 0)); im = wide
     b = io.BytesIO(); im.save(b, "PNG")
     return b.getvalue()
 
+def draw_path(dr, path, scale, colour, width):
+    """An SVG path (24 x 24 grid) as lines with round ends."""
+    col = rgba(colour)
+    for line in _icon_polylines(path):
+        pts = [(x * scale, y * scale) for x, y in line]
+        if len(pts) > 1: dr.line(pts, fill=col, width=width, joint="curve")
+        for qx, qy in (pts[0], pts[-1]):
+            dr.ellipse((qx - width / 2, qy - width / 2, qx + width / 2, qy + width / 2), fill=col)
+
+def tool_icon(name, px, rgb, stroke=1.7, gap=0):
+    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it."""
+    def draw(dr, k):
+        f = px * k / 24; draw_path(dr, TOOL_ICONS[name], f, rgb, max(1, round(stroke * f)))
+    return drawn_png(px, px, draw, gap)
+
+def rounded_png(w, h, r, fill):
+    """A rounded rectangle w x h (corner radius r) in fill colour, as PNG data."""
+    return drawn_png(w, h, lambda dr, k: dr.rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, fill=rgba(fill)))
+
 def mark_icon(kind, on, px, gap):
     """Tick box ('check') or round choice ('radio'), on or off, as PNG data: px high, gap pixels of space after it."""
-    from PIL import Image, ImageDraw
-    import io
-    k = 4; s = px * k; im = Image.new("RGBA", ((px + gap) * k, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
-    rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
-    line = max(k, round(s / 13)); m = round(s * 0.08); box = (m, m, s - m - 1, s - m - 1)
-    if kind == "check":
-        if on:
-            dr.rounded_rectangle(box, radius=s * 0.2, fill=rgb(DIALOG_COLOR))
-            dr.line([(s * 0.28, s * 0.52), (s * 0.44, s * 0.67), (s * 0.73, s * 0.36)], fill=(255, 255, 255, 255),
-                    width=round(line * 1.5), joint="curve")
+    def draw(dr, k):
+        s = px * k; line = max(k, round(s / 13)); m = round(s * 0.08); box = (m, m, s - m - 1, s - m - 1)
+        white, grey, maroon = rgba("#FFFFFF"), rgba("#A39C9D"), rgba(DIALOG_COLOR)
+        if kind == "check":
+            dr.rounded_rectangle(box, radius=s * 0.2, fill=maroon if on else white, outline=None if on else grey,
+                                 width=0 if on else line)
+            if on: dr.line([(s * 0.28, s * 0.52), (s * 0.44, s * 0.67), (s * 0.73, s * 0.36)], fill=white,
+                           width=round(line * 1.5), joint="curve")
         else:
-            dr.rounded_rectangle(box, radius=s * 0.2, fill=(255, 255, 255, 255), outline=rgb("#A39C9D"), width=line)
-    else:
-        dr.ellipse(box, fill=(255, 255, 255, 255), outline=rgb(DIALOG_COLOR if on else "#A39C9D"),
-                   width=round(line * (1.4 if on else 1)))
-        if on:
-            r = s * 0.2; dr.ellipse((s / 2 - r, s / 2 - r, s / 2 + r, s / 2 + r), fill=rgb(DIALOG_COLOR))
-    b = io.BytesIO(); im.resize((px + gap, px), Image.LANCZOS).save(b, "PNG")
-    return b.getvalue()
+            dr.ellipse(box, fill=white, outline=maroon if on else grey, width=round(line * (1.4 if on else 1)))
+            if on:
+                r = s * 0.2; dr.ellipse((s / 2 - r, s / 2 - r, s / 2 + r, s / 2 + r), fill=maroon)
+    return drawn_png(px, px, draw, gap)
 
 BADGES = {   # message window symbols: (circle, symbol colour, symbol)
     "info": (HOVER_BG, DIALOG_COLOR, "M12 11v6M12 7.6v.1"), "information": (HOVER_BG, DIALOG_COLOR, "M12 11v6M12 7.6v.1"),
@@ -3985,20 +3933,11 @@ BADGES = {   # message window symbols: (circle, symbol colour, symbol)
 
 def badge_icon(kind, px):
     """A soft round symbol (i, ?, ! or x) for a message window, as PNG data."""
-    from PIL import Image, ImageDraw
-    import io
     back, fore, path = BADGES.get(kind, BADGES["info"])
-    k = 4; s = px * k; f = s / 24
-    im = Image.new("RGBA", (s, s), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
-    rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
-    dr.ellipse((0, 0, s - 1, s - 1), fill=rgb(back))
-    w = round(2.2 * f)
-    for line in _icon_polylines(path):
-        pts = [(x * f, y * f) for x, y in line]
-        if len(pts) > 1: dr.line(pts, fill=rgb(fore), width=w, joint="curve")
-        for qx, qy in (pts[0], pts[-1]): dr.ellipse((qx - w / 2, qy - w / 2, qx + w / 2, qy + w / 2), fill=rgb(fore))
-    b = io.BytesIO(); im.resize((px, px), Image.LANCZOS).save(b, "PNG")
-    return b.getvalue()
+    def draw(dr, k):
+        s = px * k; dr.ellipse((0, 0, s - 1, s - 1), fill=rgba(back))
+        draw_path(dr, path, s / 24, fore, round(2.2 * s / 24))
+    return drawn_png(px, px, draw)
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
@@ -4012,16 +3951,16 @@ TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "tab Edit": "Change what is on the page: Add Text, Copy Area, Erase, Smart Erase and Remove Watermark.",
+    "section Edit": "Change what is on the page: Add Text, Copy Area, Erase, Smart Erase and Remove Watermark.",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
-    "tab Quality": "How it looks and how big the file is: Clean Background, Auto Contrast, Greyscale, Black & White and Shrink.",
-    "tab Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
-    "tab Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
+    "section Quality": "How it looks and how big the file is: Clean Background, Auto Contrast, Greyscale, Black & White, Shrink and Downsample.",
+    "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
+    "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
     "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
@@ -4064,7 +4003,7 @@ class App(tk.Tk):
             try: self.attributes("-zoomed", True)                        # (Linux)
             except tk.TclError: pass
         self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
-        self.lefts, self._render_job, self.panning, self.password, self.open_pw = [], None, False, None, None
+        self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
         if sys.platform == "win32":
@@ -4128,8 +4067,8 @@ class App(tk.Tk):
         self.moving = None                                 # moving a text run (press on its box border)
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
         self.adding = False                                # Add Text: waiting for a click on the page
-        self.erase_kind = "Erase"
-        self._anim, self._anim_job = None, None             # smooth zoom in progress                          # "Erase" (everything) or "Erase Content" (keep background)
+        self.erase_kind = "Erase"                          # "Erase" (everything) or "Smart Erase" (keeps the background)
+        self._anim, self._anim_job = None, None             # smooth zoom in progress
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         self.bar_tips = {fm: TIPS.get("File", "")}
         self.bar_text_btns = [fm]
@@ -4326,8 +4265,6 @@ class App(tk.Tk):
             b.bind("<Leave>", lambda e: b.config(bg=b.look[0][0], fg=b.look[0][1]), add="+")
         b.look, b.themed = (normal, hover), True
 
-    def make_primary(self, b, on=True):
-        b.primary = on; self.style_button(b)
 
     def footer(self, d, side="top", gap=16):
         """The strip at the bottom of a pop-up that holds its buttons (main button and Cancel on the right).
@@ -4529,7 +4466,7 @@ class App(tk.Tk):
                                    "The next Save writes the PDF without any protection.\nYou can still Undo until you save.", parent=self):
             return
         pos = self.cv.yview()[0]
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)   # same content, no encryption
         self.doc.close(); self.doc = pymupdf.open("pdf", plain); self.password = None
         reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
@@ -4548,7 +4485,7 @@ class App(tk.Tk):
                                       "\n\u2022 File ID (replaced by a random one, so copies can't be matched)") +
                                    "\n\nThe next Save writes the PDF without it.\nYou can still Undo until you save.", parent=self):
             return
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         sanitize(self.doc)
         self.say("Sanitized: Save to write the PDF without metadata   (Undo to revert)")
 
@@ -4576,7 +4513,7 @@ class App(tk.Tk):
         bf = self.footer(d, gap=14)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Open", width=10, font=self.ui_font, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        d.bind("<Return>", ok)
         center_on_screen(d, self); d.lift(); d.attributes("-topmost", True)    # in front, middle of the screen
         d.after(300, lambda: d.winfo_exists() and d.attributes("-topmost", False))
         en.focus_force(); d.grab_set(); owner.wait_window(d)
@@ -4624,7 +4561,7 @@ class App(tk.Tk):
 
     def scrolled(self, *a):
         self.sb.set(*a)
-        if not self._render_job: self.after_idle(self.show)            # while zooming, _render_now does it
+        self.after_idle(self.show)
 
     def current(self):
         return self.page_at(self.cv.canvasy(self.cv.winfo_height() / 2))
@@ -4671,7 +4608,6 @@ class App(tk.Tk):
         mx, my = self.cv.canvasx(cw / 2), self.cv.canvasy(ch / 2)
         i = self.page_at(my)
         anchor = (i, (mx - self.lefts[i]) / self.zoom, (my - self.tops[i]) / self.zoom)   # that spot, in page units
-        if self._render_job: self.after_cancel(self._render_job); self._render_job = None
         self.cv.delete("zoomprev")
         self.cv.create_image(self.cv.canvasx(0), self.cv.canvasy(0), anchor="nw", tags="zoomprev")
         self._anim = dict(anchor=anchor, z_from=self.zoom, z_now=self.zoom, target=target, t0=time.time(),
@@ -4754,9 +4690,6 @@ class App(tk.Tk):
         self.cv.delete("zoomprev")
         self._anim = None; self._anim_job = None
 
-    def _render_now(self):
-        self._render_job = None; self.show()
-
     # --- editing ---
 
     def span_box(self, i, s):
@@ -4767,7 +4700,7 @@ class App(tk.Tk):
 
     def span_at(self, e):
         if not self.tops: return None, None
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        cx, cy, i = self.mouse_page(e)
         if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
         for s in self.spans[i]:
             x0, y0, x1, y1 = self.span_box(i, s)
@@ -4778,8 +4711,19 @@ class App(tk.Tk):
     SNAP = 7                                              # pixels: closer than this to another item's edge = aligned
     GUIDE = "#e0218a"                                     # colour of the alignment lines
 
-    def page_items(self, i):
-        """The texts and (movable) pictures of page i."""
+    def page_changed(self, i):
+        """Page i was edited: forget what was found on it and draw it again."""
+        reset_cache()
+        for found in (self.imgs, self.spans, getattr(self, "pics", {}), getattr(self, "tables", {})): found.pop(i, None)
+        self.cv.delete(f"img{i}"); self.show()
+
+    def mouse_page(self, e):
+        """Where the mouse is on the page view (canvas coordinates), and the page under it."""
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        return cx, cy, self.page_at(cy)
+
+    def load_items(self, i):
+        """Find page i's text runs and movable pictures, once (scans and page backgrounds can't be moved)."""
         if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
         if not hasattr(self, "pics"): self.pics = {}
         if i not in self.pics:
@@ -4788,6 +4732,10 @@ class App(tk.Tk):
                 self.pics[i] = [q for q in page_pictures(self.doc[i]) if abs(q["bbox"] & self.doc[i].rect) < 0.85 * area]
             except Exception:
                 self.pics[i] = []
+
+    def page_items(self, i):
+        """The texts and (movable) pictures of page i."""
+        self.load_items(i)
         return [s for s in self.spans[i] if s["text"].strip()] + self.pics[i]
 
     def span_base(self, i, s):
@@ -4865,15 +4813,8 @@ class App(tk.Tk):
         """(page, text run or picture) whose blue box border is under the mouse (within BORDER_GRIP pixels),
         or (None, None). Text comes first; a picture is a dict with "xref"."""
         if not self.tops: return None, None
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
-        if i not in self.spans: self.spans[i] = list(spans(self.doc[i]))
-        if not hasattr(self, "pics"): self.pics = {}
-        if i not in self.pics:
-            try:
-                area = abs(self.doc[i].rect)              # scans and page backgrounds can't be grabbed
-                self.pics[i] = [q for q in page_pictures(self.doc[i]) if abs(q["bbox"] & self.doc[i].rect) < 0.85 * area]
-            except Exception:
-                self.pics[i] = []
+        cx, cy, i = self.mouse_page(e)
+        self.load_items(i)
         g = self.BORDER_GRIP
         for s in self.spans[i] + list(reversed(self.pics[i])):  # (the picture drawn last is on top)
             x0, y0, x1, y1 = self.span_box(i, s)
@@ -4886,9 +4827,9 @@ class App(tk.Tk):
         """(page, picture) the mouse is over (the one drawn last when they overlap), or (None, None).
         Scans and page backgrounds (BORDER_GRIP's 85% rule) don't count."""
         if not self.tops: return None, None
-        self.border_at(e)                                  # (loads the page's texts and pictures)
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
-        for q in reversed(self.pics.get(i, [])):
+        cx, cy, i = self.mouse_page(e)
+        self.load_items(i)
+        for q in reversed(self.pics[i]):
             x0, y0, x1, y1 = self.span_box(i, q)
             if x0 <= cx <= x1 and y0 <= cy <= y1: return i, q
         return None, None
@@ -4920,7 +4861,7 @@ class App(tk.Tk):
     def table_at(self, e):
         """(page, table) whose area is under the mouse, or (None, None). Found once per page, when first needed."""
         if not self.tops: return None, None
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        cx, cy, i = self.mouse_page(e)
         if not hasattr(self, "tables"): self.tables = {}
         if i not in self.tables: self.tables[i] = page_tables(self.doc[i])
         for t in self.tables[i]:
@@ -4988,7 +4929,7 @@ class App(tk.Tk):
         """The trash bin on a blue frame: delete that text run, picture or table (Undo brings it back)."""
         if "table" in s:
             self.cv.delete("hl"); self.hl_item = None
-            self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+            self.checkpoint()
             self.config(cursor="watch"); self.update_idletasks()
             try:
                 delete_table(self.doc, i, s)
@@ -4996,13 +4937,11 @@ class App(tk.Tk):
                 if self.undo: self.undo.pop()
                 self.config(cursor="")
                 return self.error("Delete", f"Could not delete the table:\n{ex}")
-            self.config(cursor=""); reset_cache()
-            self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
-            self.cv.delete(f"img{i}"); self.show()
+            self.config(cursor=""); self.page_changed(i)
             return self.say("Deleted the table frame: its lines and shading are gone, the text stays.   (Undo to bring it back)")
         picture = "xref" in s
         self.cv.delete("hl"); self.hl_item = None
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         try:
             if picture:
@@ -5015,8 +4954,7 @@ class App(tk.Tk):
             self.config(cursor="")
             return self.error("Delete", f"Could not delete the {'picture' if picture else 'text'}:\n{ex}")
         self.config(cursor="")
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         if picture: return self.say("Deleted the picture.   (Undo to bring it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "\u2026"
         self.say(f"Deleted \u201c{t}\u201d.   (Undo to bring it back)")
@@ -5075,7 +5013,7 @@ class App(tk.Tk):
         dx, dy = m["d"]; self.cv.delete("guide")
         if abs(dx) < 2 and abs(dy) < 2: return self.move_cancel("Not moved")
         i, s = m["page"], m["span"]
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         picture = "xref" in s
         try:
@@ -5090,8 +5028,7 @@ class App(tk.Tk):
             return self.error("Move", f"Could not move the {'picture' if picture else 'text'}:\n{ex}")
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self._note_until = 0
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         if picture:
             return self.say("Moved the picture.   (Undo to move it back)")
         t = s["text"].strip(); t = t if len(t) <= 30 else t[:28] + "…"
@@ -5159,7 +5096,7 @@ class App(tk.Tk):
         lined up with nearby items' edges and text baselines when close; and the lines it lines up with."""
         P = self.pasting
         if P["zoom"] != self.zoom: self.paste_start(); P = self.pasting       # zoom changed: new size
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); i = self.page_at(cy)
+        cx, cy, i = self.mouse_page(e)
         r = self.doc[i].rect; L, T = self.lefts[i], self.tops[i]
         x = min(max(cx - P["w"] / 2, L), L + r.width * self.zoom - P["w"])
         y = min(max(cy - P["h"] / 2, T), T + r.height * self.zoom - P["h"])
@@ -5180,16 +5117,14 @@ class App(tk.Tk):
         i, x, y, _, _ = self.paste_spot(e)
         at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)
         self.paste_off()
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         try:
             if self.copied.get("text"): paste_text_run(self.doc, i, self.copied["text"], at)   # real text
             else: paste_area(self.doc, i, self.copied, at)
         except Exception as ex:
             if self.undo: self.undo.pop()
             return self.error("Copy Area", f"Could not put the copy here:\n{ex}")
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
-        self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         self.say(("Text pasted. Click it to edit, drag its frame border to move it" if self.copied.get("text") else
                   "Copy placed. Drag its frame border to move it") + "; Ctrl+V pastes it again.   (Undo to remove it)")
         self._note_until = time.time() + 10
@@ -5324,7 +5259,7 @@ class App(tk.Tk):
             if k not in self.tool_icons: self.tool_icons[k] = tk.PhotoImage(data=tool_icon(name, px, rgb))
             return self.tool_icons[k]
         # the edge strip: always there, the mouse on it opens the panel
-        edge = self.tools_edge = tk.Frame(self, bg=DIALOG_COLOR, width=TOOLS_EDGE, cursor="hand2")
+        edge = tk.Frame(self, bg=DIALOG_COLOR, width=TOOLS_EDGE, cursor="hand2")
         edge.place(in_=self.cv, x=0, y=0, width=TOOLS_EDGE, relheight=1)
         edge.bind("<Enter>", lambda e: self.show_tools())
         edge.bind("<Button-1>", lambda e: self.show_tools())
@@ -5349,7 +5284,7 @@ class App(tk.Tk):
             hdr = tk.Label(hf, text="\u25be", bg=PANEL_BG, fg="#6E6A6B", font=small); hdr.pack(side="right")
             for w in (hf, *hf.winfo_children()): w.bind("<Button-1>", lambda e, n=name: self.toggle_section(n))
             rows = tk.Frame(sec, bg=PANEL_BG); rows.pack(fill="x")
-            self.add_tip(hf, TIPS.get("tab " + name, ""))
+            self.add_tip(hf, TIPS.get("section " + name, ""))
             self.tool_sections[name] = (hdr, rows, True)
             for t in tools:
                 b = tk.Button(rows, text="  " + t, anchor="w", compound="left", relief="flat", bd=0, padx=10, pady=4,
@@ -5543,7 +5478,7 @@ class App(tk.Tk):
         z, ox, oy = self.zoom, self.lefts[i], self.tops[i]
         rect = pymupdf.Rect((min(x0, x1) - ox) / z, (min(y0, y1) - oy) / z, (max(x0, x1) - ox) / z, (max(y0, y1) - oy) / z)
         if self.erase_kind == "Copy Area": return self.copy_area_done(i, rect)
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         try:
             kind = self.erase_kind
@@ -5551,8 +5486,7 @@ class App(tk.Tk):
         finally:
             self.config(cursor="")
         self.erase_off()
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         self.say(f"{'Erased' if kind == 'Erase' else 'Smart-erased'} on page {i + 1}: {what}   (Undo to bring it back)")
 
     def click(self, e):
@@ -5560,7 +5494,7 @@ class App(tk.Tk):
         if not s: return
         got = self.ask_text(s, i)
         if got is None or (not got["restyled"] and got["text"] == s["text"]): return
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         try:
             if got["restyled"]:
                 note = restyle_span(self.doc, i, s, got["lines"], got["size"], got["rgb"], got.get("family"))
@@ -5569,8 +5503,7 @@ class App(tk.Tk):
         except Exception as ex:
             if self.undo: self.undo.pop()
             return self.error("Edit text", f"Could not change the text:\n{ex}")
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None); self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         self.say("Edited using " + note)
 
     def ask_text(self, s, i):
@@ -5584,7 +5517,7 @@ class App(tk.Tk):
         size0, _, _, rgb0 = text_style(s, orig) if hasattr(orig, "text_length") else (s["size"], 1, 0, (0, 0, 0))
         size0 = round(size0, 1)
         ob, oi = span_style(s)
-        ul = underlined_chars(page, s); ou = all(ul) and bool(ul)
+        ul = underlined_chars(page, s)
         start_runs = []                                     # the text as it is, with its underlined letters
         for c, u in zip(s["chars"], ul):
             if start_runs and start_runs[-1][3] == u: start_runs[-1] = (start_runs[-1][0] + c["c"], ob, oi, u, rgb0)
@@ -5665,7 +5598,7 @@ class App(tk.Tk):
             flat, used = flatten_doc(self.doc, mode, progress=progress, password=self.password)
         finally:
             self.config(cursor="")
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.doc = pymupdf.open("pdf", flat.tobytes(garbage=3, deflate=True, no_new_id=True))
         reset_cache(); self.reset(); self.cv.yview_moveto(pos)
         dpis = sorted({d for d, _ in used})
@@ -5719,15 +5652,15 @@ class App(tk.Tk):
         bf = self.footer(d, gap=10)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Flatten", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
-        center_on_screen(d, self); d.grab_set(); self.wait_window(d)
+        d.bind("<Return>", ok)
+        d.show()
         return res[0]
 
     def flatten_to_size(self, limit):
         """Flatten so the file is at most limit bytes, keeping text readable (at least READABLE_DPI) unless
         the user agrees to go below that. Every page is rendered once, straight at the quality that fits."""
         pos = self.cv.yview()[0]
-        def progress(text): self.status.config(text="Flatten: " + text); self.update()
+        progress = self.progress_to("Flatten")
         self.config(cursor="watch"); self.update_idletasks()
         try:
             doc, after, what, ok = flatten_to_size_doc(self.doc, limit, progress, min_dpi=READABLE_DPI, password=self.password)
@@ -5751,11 +5684,26 @@ class App(tk.Tk):
                 if not ok: note = "   (the smallest possible)"
             else:
                 note = "   (smallest with readable text)"
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.doc = doc; self.compact = True
         reset_cache(); self.reset(); self.cv.yview_moveto(pos)
         self.say(f"Flattened {len(self.doc)} page(s) to about {nice_mb(after)}{note}: {what}.   (Undo to revert, Save to keep)")
         self._note_until = time.time() + 12
+
+    def tool_ready(self):
+        """A tool starts: it needs an open PDF, and Erase mode ends first."""
+        if not self.doc: return False
+        if self.erasing: self.erase_off()
+        return True
+
+    def checkpoint(self, snap=None):
+        """Remember the document as it is now (or snap, taken earlier) for Undo; a new change clears Redo."""
+        self.undo = (self.undo + [snap or self.snapshot()])[-HISTORY:]; self.redo = []
+
+    def progress_to(self, title):
+        """A progress(text) function that shows "title: text" in the top bar while a long job runs."""
+        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        return progress
 
     def snapshot(self):
         """In-memory copy for Undo/Redo: (PDF bytes, password to protect it with on Save).
@@ -5837,7 +5785,7 @@ class App(tk.Tk):
             self.clipboard_clear(); self.clipboard_append("\n".join(plain).strip()); self.say("Info copied to the clipboard")
         tk.Button(bf, text="Copy all", width=10, font=self.ui_font, command=copy).pack(side="left")
         b = tk.Button(bf, text="Close", width=10, font=self.ui_font, command=d.destroy); b.primary = True; b.pack(side="right")
-        d.bind("<Escape>", lambda e: d.destroy()); t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta // 120, "units"))
+        t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta // 120, "units"))
         sh = screen_area(self)[3]
         center_on_screen(d, self, width=min(self.ui_font.measure("0") * 95, screen_area(self)[2] - 80),
                          height=min(round(900 * self.winfo_fpixels("1i") / 96), sh - 80))
@@ -5869,8 +5817,7 @@ class App(tk.Tk):
     def shrink(self):
         """Shrink: ask for the largest file size wanted and colour/greyscale/black and white, then make the PDF
         as close to that size as possible (fonts and structure first, pictures only as much as needed)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        if not self.tool_ready(): return
         self.config(cursor="watch"); self.update_idletasks()
         try: now = pdf_size(self.doc)
         finally: self.config(cursor="")
@@ -5904,13 +5851,13 @@ class App(tk.Tk):
         bf = self.footer(d, gap=8)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
-        center_on_screen(d, self); en.focus_set(); en.selection_range(0, "end"); d.grab_set(); self.wait_window(d)
+        d.bind("<Return>", ok)
+        d.show(en)
         if not res[0]: return
         target, colour = res[0]
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text="Shrink: " + text); self.update()
+        progress = self.progress_to("Shrink")
         try:
             self.doc, before, after, what = shrink_doc(self.doc, target, colour, progress, password=self.password)
         except Exception as e:
@@ -5928,8 +5875,7 @@ class App(tk.Tk):
     def downsample(self):
         """Downsample: pictures to a chosen resolution (dpi) and JPEG quality, on the current page (or the pages
         typed, or all pages), with an estimate of the new file size before anything changes."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        if not self.tool_ready(): return
         doc, n, cur = self.doc, len(self.doc), self.current() + 1
         self.config(cursor="watch"); self.update_idletasks()
         try: now = pdf_size(doc)
@@ -6113,16 +6059,15 @@ class App(tk.Tk):
             if state["pages"] != pages: state["items"], state["shared"] = downsample_items(doc, pages)
             res[0] = (dpi, q_v.get(), pages, state["items"]); d.destroy()
         go_btn.config(command=ok)
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
+        d.bind("<Return>", ok)
         paint_chips(); changed()
-        center_on_screen(d, self); pages_en.focus_set(); pages_en.selection_range(0, "end"); d.grab_set()
-        self.wait_window(d)
+        d.show(pages_en)
         state["cache"].clear()
         if not res[0]: return
         dpi, q, pages, items = res[0]
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text="Downsample: " + text); self.update()
+        progress = self.progress_to("Downsample")
         try:
             done = downsample_doc(self.doc, items, dpi, q, progress, password=self.password)
         except Exception as e:
@@ -6179,14 +6124,13 @@ class App(tk.Tk):
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         ok_btn = tk.Button(bf, font=self.ui_bold, padx=12, command=ok); ok_btn.primary = True; ok_btn.pack(side="right")
         v.trace_add("write", check); check()
-        d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
-        center_on_screen(d, self); en.focus_set(); en.select_range(0, "end"); d.grab_set(); self.wait_window(d)
+        d.bind("<Return>", ok)
+        d.show(en)
         return res[0]
 
     def delete_pages(self):
-        """Page > Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        """Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
+        if not self.tool_ready(): return
         n = len(self.doc)
         if n == 1: return self.info("Delete pages", "This PDF has only one page: a PDF needs at least one page.")
         def action(k, every, pages):
@@ -6194,18 +6138,17 @@ class App(tk.Tk):
         pages = self.ask_pages("Delete pages", "Which pages do you want to delete?", action,
                                "The pages are removed from the PDF. You can Undo until you save.", plain="Delete")
         if not pages: return
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         self.doc.delete_pages([p - 1 for p in pages])
         reset_cache(); self.reset()
         self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def convert_colour(self, mode):
-        """Quality > Greyscale / Black & White: the pages are chosen like in Delete (current page,
+        """Greyscale / Black & White: the pages are chosen like in Delete (current page,
         several pages or ranges, or all of them)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
-        cur, n = self.current(), len(self.doc)
+        if not self.tool_ready(): return
+        n = len(self.doc)
         title = "Greyscale" if mode == "gray" else "Black & White"
         what = "greyscale" if mode == "gray" else "black and white"
         if mode == "gray":
@@ -6225,7 +6168,7 @@ class App(tk.Tk):
         pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        progress = self.progress_to(title)
         try:
             convert_colours(self.doc, pages, mode, progress)
         except Exception as e:
@@ -6235,17 +6178,16 @@ class App(tk.Tk):
             reset_cache(); self.reset()
             return self.error(title, f"Could not convert:\n{e}")
         self.config(cursor="")
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         self.reset_keep_view()                              # same page sizes: the view stays put
         self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
                  + f" converted to {what}.   (Undo to revert)")
         self._note_until = time.time() + 8
 
     def clean_background(self):
-        """Page > Clean Background: scanned pages get pure white paper without specks. Pages chosen like in
+        """Clean Background: scanned pages get pure white paper without specks. Pages chosen like in
         Delete (one page, ranges, several, or all)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        if not self.tool_ready(): return
         n, title = len(self.doc), "Clean Background"
         if n == 1:
             chosen = [1]
@@ -6260,7 +6202,7 @@ class App(tk.Tk):
         pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        progress = self.progress_to(title)
         try:
             skipped = clean_background(self.doc, pages, progress)
         except Exception as e:
@@ -6275,7 +6217,7 @@ class App(tk.Tk):
             self.dirty = was_dirty
             return self.say(("This page has" if len(pages) == 1 else "These pages have") +
                             " no scanned background: nothing to clean.")
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         self.reset_keep_view()
         msg = (f"All {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done]).capitalize()) + \
               " cleaned: white background, specks removed."
@@ -6284,10 +6226,9 @@ class App(tk.Tk):
         self.say(msg + "   (Undo to revert)"); self._note_until = time.time() + 10
 
     def auto_contrast(self):
-        """Page > Auto Contrast: one step on the pictures of the chosen pages. Clicking it again right away
+        """Auto Contrast: one step on the pictures of the chosen pages. Clicking it again right away
         (nothing else done in between) does another step on the same pages, without asking again."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        if not self.tool_ready(): return
         n, title = len(self.doc), "Auto Contrast"
         last = getattr(self, "_contrast_last", None)        # (pages, steps, the undo entry it made)
         if last and self.undo and self.undo[-1] is last[2] and not self.redo:
@@ -6307,7 +6248,7 @@ class App(tk.Tk):
             pages, step = [p - 1 for p in chosen], 1
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        progress = self.progress_to(title)
         try:
             skipped = auto_contrast(self.doc, pages, progress)
         except Exception as e:
@@ -6322,7 +6263,7 @@ class App(tk.Tk):
             self.dirty = was_dirty; self._contrast_last = None
             return self.say(("This page has" if len(pages) == 1 else "These pages have") +
                             " no scan or picture: Auto Contrast changes pictures only.")
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         self._contrast_last = (pages, step, snap)
         self.reset_keep_view()
         where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
@@ -6330,10 +6271,9 @@ class App(tk.Tk):
         self._note_until = time.time() + 10
 
     def remove_watermark(self):
-        """Home > Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
-        cur, n = self.current(), len(self.doc)
+        """Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
+        if not self.tool_ready(): return
+        n = len(self.doc)
         if n == 1:
             chosen = [1]
         else:
@@ -6348,7 +6288,7 @@ class App(tk.Tk):
         pages = [p - 1 for p in chosen]
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text="Remove Watermark: " + text); self.update()
+        progress = self.progress_to("Remove Watermark")
         try:
             hit, total = remove_watermarks(self.doc, pages, progress)
         except Exception as e:
@@ -6363,7 +6303,7 @@ class App(tk.Tk):
             where = "this page" if len(pages) == 1 else "these pages"
             self.say(f"No watermark found on {where}. (A watermark that is part of a scanned picture: try Smart Erase)")
             self._note_until = time.time() + 10; return
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         self.reset_keep_view()                              # same page sizes: the view stays put
         self.say(f"Watermark removed from {hit} page{'s' if hit != 1 else ''}"
                  + (f" (no watermark on the other {len(pages) - hit})" if len(pages) > hit else "")
@@ -6373,8 +6313,7 @@ class App(tk.Tk):
     # --- Add Text: click the button, click on the page, type ---
 
     def add_text_mode(self):
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        if not self.tool_ready(): return
         if self.adding: return self.add_text_off("Add Text cancelled")
         self.adding = True; self.cv.delete("hl"); self.hl_item = None; self.cv.config(cursor="crosshair")
         self.set_active(self.add_btn, True)
@@ -6395,15 +6334,13 @@ class App(tk.Tk):
         self.cv.delete("addmark"); self.cv.delete("guide"); self.add_text_off()
         if not choice: return self.say("Add Text cancelled")
         lines, family, size, rgb = choice
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         try:
             name = add_text(self.doc, i, at, lines, family, size, rgb, baseline=True)
         except Exception as ex:
             if self.undo: self.undo.pop()
             return self.error("Add Text", f"Could not add the text:\n{ex}")
-        reset_cache()
-        self.imgs.pop(i, None); self.spans.pop(i, None); self.pics.pop(i, None); self.tables.pop(i, None)
-        self.cv.delete(f"img{i}"); self.show()
+        self.page_changed(i)
         self.say(f"Text added ({name}, {size:g} pt). Click it to edit, drag its frame border to move it.   (Undo to remove it)")
         self._note_until = time.time() + 10
 
@@ -6421,7 +6358,6 @@ class App(tk.Tk):
         tb = tk.Text(d, width=width, height=height, font=self.ui_font, wrap="word", relief="solid", bd=1, undo=True)
         base = self.ui_font.actual(); fam_, size_ = base["family"], base["size"]   # (Font(font=..) ignores weight / slant)
         f_b = tkfont.Font(family=fam_, size=size_, weight="bold"); f_i = tkfont.Font(family=fam_, size=size_, slant="italic")
-        f_bi = tkfont.Font(family=fam_, size=size_, weight="bold", slant="italic")
         f_u = tkfont.Font(family=fam_, size=size_, underline=True)
         t_n, t_b, t_i, t_bi = (tkfont.Font(family=fam_, size=size_, weight=w, slant=sl) for w, sl in
                                (("normal", "roman"), ("bold", "roman"), ("normal", "italic"), ("bold", "italic")))
@@ -6589,7 +6525,6 @@ class App(tk.Tk):
         bf = self.footer(d, gap=14)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text=label, width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Escape>", lambda e: d.destroy())
 
     def ask_add_text(self):
         """The Add Text window: the text (words can be made bold, italic or underlined one by one), font,
@@ -6620,70 +6555,70 @@ class App(tk.Tk):
             d.destroy(); return "break"
         self.text_window_buttons(d, ok, "Add text")
         box.tb.bind("<Control-Return>", ok)
-        center_on_screen(d, self); box.tb.focus_set(); d.grab_set(); self.wait_window(d)
+        d.show(box.tb)
         return res[0]
 
     def rotate(self, angle):
-        """Page > Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
+        """Rotate Left / Right: turn the current page a quarter turn (only how it is shown: no quality lost)."""
+        if not self.tool_ready(): return
         i = self.current()
-        self.undo = (self.undo + [self.snapshot()])[-HISTORY:]; self.redo = []
+        self.checkpoint()
         page = self.doc[i]; page.set_rotation((page.rotation + angle) % 360)
         reset_cache(); self.reset(); self.after_idle(lambda: self.goto(i))
         self.say(f"Page {i + 1} turned {'left' if angle < 0 else 'right'}.   (Undo to turn it back)")
         self._note_until = time.time() + 6
 
-    def auto_rotate(self):
-        """Page > Auto Rotate: turn this page or all pages the right way up."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
-        cur = self.current()
-        which = "this" if len(self.doc) == 1 else self.message(
-            "Auto Rotate", f"Auto rotate only this page (page {cur + 1}), or all {len(self.doc)} pages?\n\n"
-            "Pages that are sideways or upside down are turned the right way up. Pages that are already "
-            "upright, or that can't be judged (no text, pictures), stay as they are. No quality is lost.",
+    def this_or_all(self, title, verb, note):
+        """Ask "verb only this page, or all pages?" (not asked for a one-page PDF). Returns the pages (0-based),
+        or None when cancelled."""
+        cur, n = self.current(), len(self.doc)
+        which = "this" if n == 1 else self.message(
+            title, f"{verb} only this page (page {cur + 1}), or all {n} pages?\n\n{note}",
             "question", (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
-        if not which: return
-        pages = [cur] if which == "this" else list(range(len(self.doc)))
+        return None if not which else [cur] if which == "this" else list(range(n))
+
+    def auto_rotate(self):
+        """Auto Rotate: turn this page or all pages the right way up."""
+        if not self.tool_ready(): return
+        pages = self.this_or_all("Auto Rotate", "Auto rotate",
+            "Pages that are sideways or upside down are turned the right way up. Pages that are already "
+            "upright, or that can't be judged (no text, pictures), stay as they are. No quality is lost.")
+        if not pages: return
+        cur = self.current()
         was_dirty, snap = self.dirty, self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text="Auto Rotate: " + text); self.update()
+        progress = self.progress_to("Auto Rotate")
         try:
-            turned, checked, unsure = auto_rotate_pages(self.doc, pages, progress, self.password)
+            turned, _, unsure = auto_rotate_pages(self.doc, pages, progress, self.password)
         except Exception as e:
             self.config(cursor=""); self.dirty = was_dirty
             return self.error("Auto Rotate", f"Could not rotate:\n{e}")
         self.config(cursor="")
         if not turned:
             self.dirty = was_dirty
-            if which == "this":
+            if len(pages) == 1:
                 return self.say("Couldn't tell which way up this page goes: left as it is" if unsure else
                                 "This page is already the right way up")
             return self.say("All pages are already the right way up" + (f" ({unsure} couldn't be judged)" if unsure else ""))
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         reset_cache(); self.reset(); self.after_idle(lambda: self.goto(cur))
-        self.say(("Page turned the right way up" if which == "this" else
+        self.say(("Page turned the right way up" if len(pages) == 1 else
                   f"Turned {turned} page{'s' if turned != 1 else ''} the right way up"
                   + (f"; {unsure} couldn't be judged and stay as they are" if unsure else ""))
                  + ".   (Undo to revert)")
         self._note_until = time.time() + 10
 
     def deskew(self):
-        """Page > Deskew: straighten this page or all pages (scanned pages only; nothing is re-compressed)."""
-        if not self.doc: return
-        if self.erasing: self.erase_off()
-        cur = self.current()
-        which = "this" if len(self.doc) == 1 else self.message("Deskew", f"Straighten only this page (page {cur + 1}), or all {len(self.doc)} pages?\n\n"
-                             "Scanned pages that are slightly tilted are turned straight. Pages that are already "
-                             "straight, or aren't scans, stay as they are. No quality is lost.",
-                             "question", (("This page", "this"), ("All pages", "all"), ("Cancel", None)))
-        if not which: return
-        pages = [cur] if which == "this" else list(range(len(self.doc)))
+        """Deskew: straighten this page or all pages (scanned pages only; nothing is re-compressed)."""
+        if not self.tool_ready(): return
+        pages = self.this_or_all("Deskew", "Straighten",
+            "Scanned pages that are slightly tilted are turned straight. Pages that are already "
+            "straight, or aren't scans, stay as they are. No quality is lost.")
+        if not pages: return
         was_dirty = self.dirty
         snap = self.snapshot()
         self.config(cursor="watch")
-        def progress(text): self.status.config(text="Deskew: " + text); self.update()
+        progress = self.progress_to("Deskew")
         try:
             done, scans = deskew_pages(self.doc, pages, progress, self.password)
         except Exception as e:
@@ -6693,10 +6628,10 @@ class App(tk.Tk):
             self.dirty = was_dirty                         # nothing changed
             return self.say("No tilted scanned page found: nothing changed" if scans else
                             "This page isn't a scan (or is blank): nothing to straighten")
-        self.undo = (self.undo + [snap])[-HISTORY:]; self.redo = []
+        self.checkpoint(snap)
         reset_cache(); self.reset()
         self.say(f"Straightened {done} page{'s' if done != 1 else ''}"
-                 + (f" (of {scans} scanned)" if which == "all" else "") + ".   (Undo to revert)")
+                 + (f" (of {scans} scanned)" if len(pages) > 1 else "") + ".   (Undo to revert)")
         self._note_until = time.time() + 10
 
     def toggle_context_menu(self):
@@ -6959,7 +6894,7 @@ class App(tk.Tk):
             b.primary = c == "save"; b.pack(side="right", padx=(8, 0))
             if c == "save": b.focus_set()
         d.bind("<Return>", lambda e: pick("save")); d.bind("<Escape>", lambda e: pick("cancel"))
-        center_on_screen(d, self); d.grab_set(); self.wait_window(d)
+        d.show()
         c = choice[0]
         if c == "cancel": return
         try:

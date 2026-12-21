@@ -6,6 +6,11 @@
   changed since the last release, then ask once before pushing.
 - Raise `APP_VERSION` (top of `pdfedit.py`) only as part of an approved release push.
 - Keep the owner signed in to GitHub in the built-in browser; never sign out.
+- **Keep the code lean, clean and accurate.** No duplicate loops or functions, no dead code, unused
+  imports or variables, and no leftovers (old names, stale comments). Reuse an existing helper before
+  writing new code; when two places do the same thing, merge them into one. After every change:
+  `pyflakes pdfedit.py` and `vulture pdfedit.py --min-confidence 60` must be clean (apart from fontTools /
+  ctypes attributes and Tk's `report_callback_exception`), and no block of code may be repeated.
 
 ## How releases work
 - `.github/workflows/release.yml` runs on every push to `main`. When `APP_VERSION` has no
@@ -24,6 +29,12 @@
 - Single file `pdfedit.py` (Tkinter + PyMuPDF), run by `PdfEdit.exe` as
   `runtime\pythonw -I pdfedit.py`. Windows only; licence AGPL-3.0 (MuPDF).
 - Normal saves must never add, remove or change metadata; only Sanitize does.
+- Shared helpers (use them, don't repeat their code): a tool starts with `if not self.tool_ready(): return`;
+  `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
+  `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
+  `self.this_or_all(...)` asks this page / all pages; `drawn_png` / `draw_path` draw icons and shapes;
+  `change_page_pictures` edits page pictures; `set_page_stream` / `stream_use` change a page's drawing;
+  `redact(page)` removes covered lines.
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
   Its look comes from `theme_window` as it opens (white body, warm greys, thin-outlined boxes, maroon ticks):
   put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`.
@@ -32,5 +43,5 @@
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   settings). Sections: Edit (Add Text, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
   Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Contrast, Greyscale, Black & White,
-  Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "tab <name>").
+  Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
