@@ -4056,6 +4056,8 @@ TOOL_ICONS = {
     "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4",
     "Transform": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
     "Crop": "M6 2v16h16M2 6h16v16",
+    "zoom_in": "M12 5v14M5 12h14",
+    "zoom_out": "M5 12h14",
     "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
@@ -6821,25 +6823,23 @@ class App(tk.Tk):
             w.zoom = min(max(1, z), 16); w.pv.config(cursor="fleur" if w.zoom > 1 else w.pv.cursor); redraw()
         def hold(on):                                      # the half circle, held: the original
             w.original = on; orig.config(image=icons[on], bg=HOVER_BG if on else side.cget("bg")); redraw()
-        big = tkfont.Font(family=F.cget("family"), size=round(F.cget("size") * 1.5))
         px = round(F.metrics("linespace") * 1.2)
         icons = [tk.PhotoImage(data=tool_icon("original", px, c, stroke=1.6)) for c in (MUTED, DIALOG_COLOR)]
-        def spot(**look):                                  # a plain + / - / half circle, pink under the mouse
-            b = tk.Label(side, fg=TEXT, padx=8, cursor="hand2", **look)
+        def spot(name, colour=TEXT):                       # + / - / half circle / arrow: the same size, evenly spaced,
+            b = tk.Label(side, padx=8, pady=5, cursor="hand2")   # pink under the mouse
+            b.icon = tk.PhotoImage(data=tool_icon(name, px, colour, stroke=1.6)); b.config(image=b.icon); b.pack(pady=2)
             b.bind("<Enter>", lambda e: b.config(bg=HOVER_BG))
             b.bind("<Leave>", lambda e: (w.original and b is orig) or b.config(bg=side.cget("bg")))
             return b
-        for text, z in (("+", 2), ("\u2212", 0.5)):
-            b = spot(text=text, font=big, pady=2); b.pack()
-            b.bind("<Button-1>", lambda e, z=z: zoom(w.zoom * z))
-        orig = spot(image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
+        for name, z in (("zoom_in", 2), ("zoom_out", 0.5)):
+            spot(name).bind("<Button-1>", lambda e, z=z: zoom(w.zoom * z))
+        orig = spot("original", MUTED)
         orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
         def turn(e):                                       # the preview a quarter to the right
             nonlocal im, alpha
             im = im.transpose(Image.ROTATE_270); alpha = alpha and alpha.transpose(Image.ROTATE_270)
             fit(*w.limits); w.zoom, w.centre[:] = 1, (0.5, 0.5); zoom(1)
-        right = tk.PhotoImage(data=tool_icon("Rotate Right", px, MUTED, stroke=1.6))
-        rot = spot(image=right, pady=5); rot.pack(pady=(6, 0)); rot.icon = right; rot.bind("<Button-1>", turn)
+        spot("Rotate Right", MUTED).bind("<Button-1>", turn)
         w.pv.cursor = ""
         grab = {}
         def press(e): grab.update(x=e.x, y=e.y, start=tuple(w.centre), moved=False)
