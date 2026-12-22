@@ -729,7 +729,8 @@ def write_runs(page, pivot, x0, y0, lines, size, rgb, font_of, morph=None):
     """Write styled text: lines = [[(text, bold, italic, underline[, colour]), ...], ...] (a piece without its
     own colour uses rgb), the first baseline starting
     at (x0, y0), further lines 1.25 x size lower; font_of(bold, italic) -> pymupdf Font. Everything is
-    turned by morph around pivot (page coordinates as stored). Underlines are thin lines below the letters."""
+    turned by morph around pivot (page coordinates as stored), the way TextWriter turns text: Matrix(a) turns it a
+    degrees anticlockwise as shown, which for points (y down) is ~morph. Underlines are thin lines below the letters."""
     writers, underlines = {}, []
     for k, line in enumerate(lines):
         x, y = x0, y0 + k * size * 1.25
@@ -748,7 +749,7 @@ def write_runs(page, pivot, x0, y0, lines, size, rgb, font_of, morph=None):
         sh = page.new_shape()
         for xa, xb, y, col in underlines:                  # one shape per underline: each can go on its own later
             a_, b_ = pymupdf.Point(xa, y), pymupdf.Point(xb, y)
-            if morph: a_, b_ = pivot + (a_ - pivot) * morph, pivot + (b_ - pivot) * morph
+            if morph: a_, b_ = pivot + (a_ - pivot) * ~morph, pivot + (b_ - pivot) * ~morph   # (along the text)
             sh.draw_line(a_, b_); sh.finish(color=col, width=max(0.5, size * 0.06))
         sh.commit()
 
@@ -829,7 +830,7 @@ def restyle_span(doc, pno, span, lines, size, rgb, family=None):
     dx, dy = span.get("dir", (1, 0))
     ang = math.degrees(math.atan2(-dy, dx))                  # a slanted / vertical run keeps its direction
     write_runs(page, o, o.x, o.y, lines, size, rgb, lambda b, i: pick(b, i)[0],
-               pymupdf.Matrix(-ang) if abs(ang) > 0.5 else None)
+               pymupdf.Matrix(ang) if abs(ang) > 0.5 else None)
     return ", ".join(sorted({name for _, name in fonts.values()}))
 
 def move_span(doc, pno, span, dx, dy):
