@@ -45,7 +45,9 @@
   round them, stronger than its patterns), `_rebuild` fills the hole: `_pattern_shifts` finds where the background
   repeats (one copy for the whole hole if one fits, else close-matching pieces only, `COPY_MATCH`), else a smooth fill
   from a narrow band round the hole; then a smooth colour correction. Tested against pages without the text: text on
-  patterns, bars, bands, tabs, gradients, stripes, shading, paper, a photo, and a word between words (PNG and JPEG). `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
+  patterns, bars, bands, tabs, gradients, stripes, shading, paper, a photo, and a word between words (PNG and JPEG):
+  `tests/smart_erase` (make_pages.py, then check.py; the score must not get worse). When the owner sends a real document
+  for Smart Erase, add a look-alike page with invented content; never keep real documents in the project. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
   Tools in the panel: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the panel (35% wide,
   `EDIT_SHARE`, grows with Text Size; Cancel then Apply at the bottom); the page shows the change via `preview_copy`
