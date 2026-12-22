@@ -74,9 +74,8 @@ try:
     try: app.ask_add_text()
     except Exception as e: check(False, f"Add Text window: {e!r}")
     # Text Size, Document Properties
-    def text_size_shot():
-        shot("07_text_size"); [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)]
-    app.after(1500, text_size_shot); app.ask_text_size()
+    app.ask_text_size(); settle(1.5); shot("07_text_size")          # (this window doesn't wait)
+    [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)]
     app.show_info(); settle(1.5); shot("08_properties"); [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)]
     # Downsample and Clean Background panels
     app.downsample(); settle(2.5); shot("09_downsample"); app.end_edit(); settle(0.5)
