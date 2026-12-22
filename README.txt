@@ -54,7 +54,7 @@ USING IT
     Downsample: the Downsample window for just this picture (resolution and quality, with the new
     file size shown first). A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
-    scanned signature. A preview shows the result (see-through parts as squares; Before / After to
+    scanned signature. A preview shows the result (see-through parts as squares; hold the half circle to
     compare). Strength (Gentle - Strong) sets how much is removed; click the preview on the
     background to remove a particular colour instead (a logo on a coloured box). Soft edges keeps
     ink smooth; "Also inside closed shapes" clears the middle of letters like o, a, e. The picture's
@@ -68,8 +68,9 @@ USING IT
     black-and-white and grey pictures always use it, e.g. Black & White, then Hue to make a
     signature's lines blue.
     These change only that picture on that page; Undo brings it back.
-    The previews show the picture as it is now (parts already see-through as squares) and have
-    + and - beside them to zoom in (up to 16x); drag the zoomed preview to look at any part.
+    The previews show the change on the picture as it is now (parts see-through as squares). Beside
+    them: + and - zoom in (up to 16x; drag the zoomed preview to look at any part), and holding the
+    half circle shows the original until you let go.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
   - Edit text: click any text on the page to change it: the words, font, size, colour and bold /

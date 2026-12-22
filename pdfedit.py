@@ -3998,7 +3998,8 @@ TOOL_ICONS = {
     "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1",
     "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4",
     "Transform": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
-    "Crop": "M6 2v16h16M2 6h16v16", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "Crop": "M6 2v16h16M2 6h16v16",
+    "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
@@ -6703,28 +6704,24 @@ class App(tk.Tk):
 
     def picture_window(self, title, heading, note, im, alpha, render=None, mask=None):
         """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
-        picture_pixels): its size, Before / After and a preview (enlarged or reduced to fit, see-through parts as
-        squares; - / + beside it zoom in, and dragging moves round the zoomed picture). render(view) gives the After
-        pixels (RGB) of what is in view, mask(view) the parts it makes see-through. Returns w with w.d (the window),
-        w.top (the Before / After row), w.pv (the preview), w.view (the part of the picture in view, preview size),
-        w.redraw(), w.show_after(on) and w.on_click (set it to get clicks on the preview, x, y in w.view); the caller
-        adds its controls and buttons."""
+        picture_pixels): its size and a preview of the change (enlarged or reduced to fit, see-through parts as
+        squares). Beside it: + / - zoom in (dragging moves round the zoomed picture), and holding the half circle
+        shows the original. render(view) gives the changed pixels (RGB) of what is in view, mask(view) the parts it
+        makes see-through. Returns w with w.d (the window), w.pv (the preview), w.view (the part of the picture in
+        view, preview size), w.redraw() and w.on_click (set it to get clicks on the preview, x, y in w.view); the
+        caller adds its controls and buttons."""
         from PIL import Image, ImageChops, ImageDraw
         F = self.ui_font
         d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
         tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text=f"This picture: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
                  anchor="w").pack(fill="x", padx=24)
-        w = types.SimpleNamespace(d=d, after=True)
-        w.top = tk.Frame(d); w.top.pack(fill="x", padx=24, pady=(14, 6))
-        def show_after(on): w.after = on; self.paint_chip(before_b, not on); self.paint_chip(after_b, on); redraw()
-        before_b = self.chip(w.top, "Before", lambda: show_after(False), width=7)
-        after_b = self.chip(w.top, "After", lambda: show_after(True), width=7)
+        w = types.SimpleNamespace(d=d, original=False)
         im = im.convert("RGB")
         room = F.measure("0") * 62 - 2 * (F.measure("0") * 5 + 8)          # (the zoom buttons sit right of it)
-        f = min(room / im.width, F.metrics("linespace") * 16 / im.height)   # (small ones enlarged)
+        f = min(room / im.width, F.metrics("linespace") * 20 / im.height)   # (small ones enlarged)
         size = (max(1, round(im.width * f)), max(1, round(im.height * f)))
-        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24)
+        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24, pady=(16, 0))
         w.zoom, w.centre, w.on_click = 1, [0.5, 0.5], None
         sq = max(6, round(F.metrics("linespace") * 0.55)); checker = Image.new("RGB", size, "white")
         for y in range(0, size[1], sq):                    # see-through parts show as squares
@@ -6738,21 +6735,30 @@ class App(tk.Tk):
             part = lambda p: p.resize(size, Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
             w.view = part(im); see = alpha and part(alpha)
             view = w.view
-            if w.after:
+            if not w.original:
                 if render: view = render(view)
                 if mask: see = ImageChops.darker(see, mask(w.view)) if see else mask(w.view)
             if see: shown_view = checker.copy(); shown_view.paste(view, mask=see); view = shown_view
             w.pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); w.pv.config(image=w.pv.photo)
-        w.redraw, w.show_after = redraw, show_after
-        bar = tk.Frame(d, bg="white", highlightthickness=1, highlightbackground=BORDER)
-        bar.place(in_=w.pv, relx=1, x=8, y=-1, anchor="nw")
-        shown = tk.Label(bar, text="1\u00d7", bg="white", fg=MUTED, font=F, width=4)
+        w.redraw = redraw
+        side = tk.Frame(d); side.place(in_=w.pv, relx=1, x=8, y=-1, anchor="nw")
         def zoom(z):                                       # 1x (all of it) to 16x
-            w.zoom = min(max(1, z), 16); shown.config(text=f"{w.zoom}\u00d7")
-            w.pv.config(cursor="fleur" if w.zoom > 1 else w.pv.cursor); redraw()
-        step = lambda text, f: tk.Button(bar, text=text, command=lambda: zoom(f(w.zoom)), font=self.ui_bold, relief="flat",
-                                         bd=0, bg="white", fg=TEXT, padx=8, pady=0, cursor="hand2", activebackground=HOVER_BG)
-        step("+", lambda z: z * 2).pack(fill="x"); shown.pack(fill="x"); step("\u2212", lambda z: z // 2).pack(fill="x")
+            w.zoom = min(max(1, z), 16); w.pv.config(cursor="fleur" if w.zoom > 1 else w.pv.cursor); redraw()
+        def hold(on):                                      # the half circle, held: the original
+            w.original = on; orig.config(image=icons[on], bg=HOVER_BG if on else side.cget("bg")); redraw()
+        big = tkfont.Font(family=F.cget("family"), size=round(F.cget("size") * 1.5))
+        px = round(F.metrics("linespace") * 1.2)
+        icons = [tk.PhotoImage(data=tool_icon("original", px, c, stroke=1.6)) for c in (MUTED, DIALOG_COLOR)]
+        def spot(tip, **look):                             # a plain + / - / half circle, pink under the mouse
+            b = tk.Label(side, fg=TEXT, padx=8, cursor="hand2", **look); self.add_tip(b, tip)
+            b.bind("<Enter>", lambda e: b.config(bg=HOVER_BG))
+            b.bind("<Leave>", lambda e: (w.original and b is orig) or b.config(bg=side.cget("bg")))
+            return b
+        for text, z, tip in (("+", 2, "Zoom in"), ("\u2212", 0.5, "Zoom out")):
+            b = spot(tip, text=text, font=big, pady=2); b.pack()
+            b.bind("<Button-1>", lambda e, z=z: zoom(int(w.zoom * z)))
+        orig = spot("Hold to see the original", image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
+        orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
         w.pv.cursor = ""
         grab = {}
         def press(e): grab.update(x=e.x, y=e.y, start=tuple(w.centre), moved=False)
@@ -6782,7 +6788,7 @@ class App(tk.Tk):
                                                                                          inside.get(), state["pick"]))
         d = w.d
         PICK_NOTE = "Click the preview on the background to choose what to remove"
-        hint = tk.Label(w.top, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(side="right")
+        hint = tk.Label(d, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(pady=(6, 0))
         w.pv.cursor = "crosshair"; w.pv.config(cursor="crosshair")
         self.section(d, "Strength")
         strength = Slider(d, F, B, 45, ((0, "Gentle"), (50, "Medium"), (100, "Strong")), w.redraw, lo=0, chars=62)
@@ -6796,11 +6802,11 @@ class App(tk.Tk):
                        anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(4, 0))
         def pick(x, y):
             state["pick"] = w.view.getpixel((x, y)); hint.config(text="Background colour picked \u2014 Reset goes back to the paper")
-            w.show_after(True)
+            w.redraw()
         w.on_click = pick
         def reset():
             state["pick"] = None; hint.config(text=PICK_NOTE); soft.set(True); inside.set(True)
-            strength.value = 45; strength.draw(); w.show_after(True)
+            strength.value = 45; strength.draw(); w.redraw()
         res = self.picture_window_buttons(w, "Remove Background", reset,
                                           lambda: (strength.value, soft.get(), inside.get(), state["pick"]), strength)
         if res: self.change_one_picture(i, "Remove Background", "Background removed: those parts of the picture are now "
@@ -6831,7 +6837,7 @@ class App(tk.Tk):
                            "colour, the paper stays white." if grey else "The colours turn round the colour wheel; the name is what red "
                            "becomes (Green: red turns green, green blue, blue red). Greys, black and white stay as they are.",
                  font=F, fg="#777", anchor="w", justify="left", wraplength=F.measure("0") * 66).pack(fill="x", padx=24, pady=(4, 0))
-        def reset(): turn.value = 0; turn.draw(); tint.set(grey); w.show_after(True)
+        def reset(): turn.value = 0; turn.draw(); tint.set(grey); w.redraw()
         res = self.picture_window_buttons(w, "Apply", reset, lambda: (turn.value, tint.get()), turn)
         if res: self.change_one_picture(i, "Hue", "Colours of the picture changed.", lambda: change_picture(
             self.doc, self.doc[i], pic["xref"], lambda p, dpi: colorize(p, res[0]) if res[1] else hue_shift(p.convert("RGB"), res[0]), 92))
@@ -6845,7 +6851,7 @@ class App(tk.Tk):
         tk.Button(bf, text="Cancel", width=10, font=F, command=w.d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text=label, font=self.ui_bold, padx=14, command=ok); b.primary = True; b.pack(side="right")
         w.d.bind("<Return>", ok)
-        w.show_after(True); w.d.show(focus)
+        w.redraw(); w.d.show(focus)
         return res[0]
 
     def change_one_picture(self, i, title, done, change):
