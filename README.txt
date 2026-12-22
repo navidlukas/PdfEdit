@@ -52,8 +52,8 @@ USING IT
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
-    Downsample: the Downsample window for just this picture (resolution and quality, with the new
-    file size shown first), with a live preview made the way Downsample will make it: zoom in to see
+    Downsample: the Downsample window for just this picture (by size, or resolution and quality,
+    with the new file size shown first), with a live preview made the way Downsample will make it: zoom in to see
     the detail that would be lost. A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature. A preview shows the result (see-through parts as squares; hold the half circle to
@@ -151,9 +151,11 @@ USING IT
     like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
-  - Downsample: choose the resolution of the pictures yourself (300, 200, 150, 96, 72 or any
-    number of dpi) and their quality (slider: Low, Medium, High, Maximum), for the current page,
-    the pages you type, or all pages. The window shows the new file size before you apply it.
+  - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
+    picks the sharpest resolution and best quality that fit it (shown under the slider). Or click
+    "Set resolution and quality myself" to choose them yourself (300, 200, 150, 96, 72 or any
+    number of dpi; quality slider: Low, Medium, High, Maximum). For the current page, the pages
+    you type, or all pages. The window shows the new file size before you apply it.
     Only pictures sharper than your choice change; text and drawings never do. Black-and-white
     scans stay black and white, transparent pictures stay transparent, small icons and pictures
     shared with pages you didn't choose are left alone. Undo brings the pictures back.
