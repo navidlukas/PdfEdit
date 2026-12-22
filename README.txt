@@ -24,8 +24,9 @@ USING IT
   the page says what to do, with Cancel (or Esc).
   The tools are in a panel that floats over the left side of the page: move the mouse to the thin
   maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
-  Pin (at the top of the panel) keeps it open; then the page can be scrolled further left, out from
-  under the panel, to the same grey margin as at the top. Its sections (Edit, Page, Quality, Security) can be
+  Pin (at the top of the panel) keeps it open; the pages then fit in the space beside it. Every page
+  has 15 px of grey on each side (top, bottom, left, right) when zoomed in, and is centred when it is
+  narrower than the window. Its sections (Edit, Page, Quality, Security) can be
   folded by clicking their names; with a small window the mouse wheel scrolls the panel.
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the

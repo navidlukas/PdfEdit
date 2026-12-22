@@ -44,7 +44,7 @@ LINE = "#ECE8E9"        # thin lines between areas
 PANEL_BG = "#FAF8F8"    # the tool panel
 SCROLL_STEP = 20        # pixels per scroll step (mouse wheel notch = 3 steps, scrollbar arrow = 1)
 HISTORY = 5             # undo / redo steps kept
-M = 16                  # margin around the page (px)
+PAGE_MARGIN = 15        # grey space round every page, on all four sides and between pages (px)
 RASTER_DPI = 300        # Flatten "Standard": resolution of the page images (300 = sharp text, good for OCR later)
 MAX_DPI = 600           # Flatten "As current document" / "Lossless": highest resolution used for detailed images
 JPEG_QUALITY = 95       # Flatten: JPEG quality for pages with photos (95 = visually lossless)
@@ -2808,8 +2808,8 @@ def strip_watermarks(doc, page, shared=()):
     def gs_alpha(name):
         if name not in alpha_cache:
             t = _resource_text(doc, _resource(doc, holder, "ExtGState", name))
-            m = re.search(r"/ca\s+([\d.]+)", t); M = re.search(r"/CA\s+([\d.]+)", t)
-            alpha_cache[name] = (float(m.group(1)) if m else None, float(M.group(1)) if M else None)
+            fill = re.search(r"/ca\s+([\d.]+)", t); line = re.search(r"/CA\s+([\d.]+)", t)
+            alpha_cache[name] = (float(fill.group(1)) if fill else None, float(line.group(1)) if line else None)
         return alpha_cache[name]
     def is_wm_props(text):
         return bool(re.search(r"/Watermark\b|/WM\b|\(Watermark\)", text))
@@ -3036,8 +3036,8 @@ def transform_picture(doc, pno, pic, A):
     T = pic["transform"]                                              # unit square -> page (stored, y down)
     if abs(T.a * T.d - T.b * T.c) < 1e-9: return False
     F = pymupdf.Matrix(1, 0, 0, -1, 0, 1)                            # (the picture's own space runs upwards)
-    M = F * T * page.rotation_matrix * A * page.derotation_matrix * ~T * F   # the same change, in that space
-    cm = b"q %.6f %.6f %.6f %.6f %.4f %.4f cm " % tuple(M)
+    own = F * T * page.rotation_matrix * A * page.derotation_matrix * ~T * F   # the same change, in that space
+    cm = b"q %.6f %.6f %.6f %.6f %.4f %.4f cm " % tuple(own)
     return _edit_picture_drawing(doc, page, pic, lambda data, start, end: data[:start] + cm + data[start:end] + b" Q" + data[end:])
 
 def delete_picture(doc, pno, pic):
@@ -4631,7 +4631,7 @@ class App(tk.Tk):
         self.size_bar()
         if self.tools_shown:                               # the open panel takes its new width
             self.tools_w = self.tools_width(); self.tools.place_configure(width=self.tools_w)
-            self.place_hint(); self.draw()
+            self.place_hint(); self.relayout()
         if remember: save_setting("text_size", n)
 
     def ask_text_size(self):
@@ -4776,14 +4776,14 @@ class App(tk.Tk):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
         new rendering replaces them), so there is no blank flash while zooming."""
         if not self.doc: return
-        self.tops, self.lefts, sizes, x0, w, h = self._layout(self.zoom, self.cv.winfo_width())   # pages centred
+        self.tops, self.lefts, sizes, w, h = self._layout(self.zoom, self.cv.winfo_width())   # pages centred
         self.cv.delete("page"); self.cv.delete("hl")
         for x, y, (pw, ph) in zip(self.lefts, self.tops, sizes):
             self.cv.create_rectangle(x, y, x + pw, y + ph, fill="white", width=0, tags="page")
         for i in self.imgs:
             self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
         self.cv.tag_raise("img")
-        self.cv.configure(scrollregion=(x0, 0, w, h))
+        self.cv.configure(scrollregion=(0, 0, w, h))
         if render: self.show()
 
     def scrolled(self, *a):
@@ -4817,7 +4817,7 @@ class App(tk.Tk):
 
     def goto(self, i):
         i = min(max(i, 0), len(self.tops) - 1)
-        self.cv.yview_moveto((self.tops[i] - M) / float(self.cv.cget("scrollregion").split()[3]))
+        self.cv.yview_moveto((self.tops[i] - PAGE_MARGIN) / float(self.cv.cget("scrollregion").split()[3]))
 
     ZOOM_TIME = 0.18                                      # seconds for one smooth zoom step
 
@@ -4842,16 +4842,17 @@ class App(tk.Tk):
         self._zoom_step()
 
     def _layout(self, z, W):
-        """Page positions at zoom z for a window W wide: tops, lefts, sizes, the scroll area's left edge,
-        its width and height. The left edge is below 0 while the pinned tool panel covers part of a page:
-        room to scroll the page out from under the panel, to the same grey margin as at the top."""
-        y, tops, lefts, sizes, maxw = M, [], [], [], 0
+        """Page positions at zoom z for a window W wide: tops, lefts, sizes, the scroll area's width and
+        height. The pages are laid out in the space right of the panel's edge strip, or of the pinned panel:
+        a page has PAGE_MARGIN of grey on every side where it reaches the edge of that space, and is centred
+        when it is narrower."""
+        m, e = PAGE_MARGIN, self.tools_w if self.tools_pinned else TOOLS_EDGE
+        y, tops, lefts, sizes, maxw = m, [], [], [], 0
         for p in self.doc:
-            w, h = p.rect.width * z, p.rect.height * z
-            tops.append(y); lefts.append(max(M, (W - w) // 2)); sizes.append((w, h))
-            y += h + M; maxw = max(maxw, w)
-        x0 = min(0, min(lefts) - self.tools_w - M) if lefts and self.tools_pinned else 0   # (the same grey margin as above)
-        return tops, lefts, sizes, x0, max(W, maxw + 2 * M), y
+            w, h = math.ceil(p.rect.width * z), math.ceil(p.rect.height * z)     # whole pixels, as pages are drawn
+            tops.append(y); lefts.append(e + max(m, (W - e - w) // 2)); sizes.append((w, h))
+            y += h + m; maxw = max(maxw, w)
+        return tops, lefts, sizes, max(W, e + maxw + 2 * m), y
 
     def view_to(self, x, y):
         """Scroll the view so that canvas point (x, y) is at its top-left (wherever the scroll area starts)."""
@@ -4863,9 +4864,9 @@ class App(tk.Tk):
         """Layout at zoom z and the top-left of the view that keeps the anchor in the middle (kept inside
         the pages, as scrolling would)."""
         a = self._anim; cw, ch = a["size"]
-        tops, lefts, sizes, X0, TW, TH = self._layout(z, cw)
+        tops, lefts, sizes, TW, TH = self._layout(z, cw)
         i, px, py = a["anchor"]
-        vx = min(max(X0, lefts[i] + px * z - cw / 2), max(X0, TW - cw))
+        vx = min(max(0, lefts[i] + px * z - cw / 2), max(0, TW - cw))
         vy = min(max(0, tops[i] + py * z - ch / 2), max(0, TH - ch))
         return tops, lefts, sizes, vx, vy
 
@@ -5821,7 +5822,15 @@ class App(tk.Tk):
         self.paint_pin(); self.place_hint()
         if self.tools_pinned: self.show_tools()
         else: self.watch_tools()
-        self.draw()                                        # (room to scroll the page out from under the panel)
+        self.relayout()                                    # (the pages now fit beside the pinned panel, or the window)
+
+    def relayout(self):
+        """Lay the pages out again (the space for them changed): what is on screen stays where it is when the
+        page is wider than the view; a narrower page is centred again."""
+        if not self.doc: return
+        x, y, before = self.cv.canvasx(0), self.cv.canvasy(0), self.lefts[0] if self.lefts else 0
+        self.draw(render=False)
+        self.view_to(x + (self.lefts[0] - before), y); self.show()
 
     def paint_pin(self):
         on = self.tools_pinned

@@ -39,8 +39,9 @@
   `redact(page)` removes covered lines.
   Windows: `Slider` (marked slider, any range), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.picture_window` + `picture_window_buttons` (a picture change with preview), `self.change_one_picture` (apply + Undo).
-  Page layout: `_layout` (used by `draw` and the smooth zoom); while the panel is pinned the scroll area starts
-  left of 0 (`tools_w`), so scroll with `view_to(x, y)`, never with fractions of a region assumed to start at 0.
+  Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
+  where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
+  `relayout()` when that space changes (pin, Text Size); `view_to(x, y)` scrolls to a point.
   `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
   measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
