@@ -7544,14 +7544,14 @@ class App(tk.Tk):
         self.withdraw()
         w = Dialog(self); w.title("Convert to PDF - PdfEdit"); w.resizable(True, True)
         tk.Label(w, text="Converting to PDF", font=self.ui_title, anchor="w").pack(fill="x", padx=16, pady=(14, 6))
+        bf = self.footer(w, side="bottom")                 # (the buttons first: the list gets the room that is left)
+        info = tk.Label(w, text="", font=self.ui_font, fg="#555", anchor="w"); info.pack(fill="x", padx=16, side="bottom")
         tv = ttk.Treeview(w, columns=("file", "result"), show="headings", height=8, selectmode="browse")
         tv.heading("file", text="File"); tv.heading("result", text="Result")
         tv.column("file", width=280); tv.column("result", width=360)
         ttk.Style(w).configure("Treeview", font=self.ui_font, rowheight=self.ui_font.metrics("linespace") + 8)
         ttk.Style(w).configure("Treeview.Heading", font=self.ui_bold)
         tv.pack(fill="both", expand=True, padx=16, side="top")
-        info = tk.Label(w, text="", font=self.ui_font, fg="#555", anchor="w"); info.pack(fill="x", padx=16, pady=(6, 0), side="bottom")
-        bf = self.footer(w, side="bottom")
         import tempfile, shutil
         tmp = tempfile.mkdtemp(prefix="pdfedit_convert_")  # PDFs are made here first
         rows, results, events, state = {}, {}, [], {"busy": True, "seen": 0}
@@ -7561,7 +7561,7 @@ class App(tk.Tk):
             cancel.set(); cancel_btn.config(state="disabled", text="Cancelling\u2026")
             if not state["busy"]: self.destroy()
         cancel_btn = tk.Button(bf, text="Cancel", font=self.ui_font, width=10, command=do_cancel)
-        cancel_btn.pack(side="right", padx=4)
+        self.style_button(cancel_btn); cancel_btn.pack(side="right")
         def worker():
             while True:
                 time.sleep(0.6)                            # let the other selected files arrive
