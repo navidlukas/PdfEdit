@@ -45,7 +45,7 @@
   `self.picture_window` + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) the held half circle shows the original, the arrow turns the preview; the preview is `as_shown` (turned as on the page); `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
   where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
-  The scroll area is at least the window (a short page stays put). `relayout()` when that space changes (pin, Text Size);
+  The scroll area is at least the window (a short page stays put); while the hint bar shows, the pages start below it. `relayout()` when that space changes (pin, Text Size);
   `view_to(x, y)` scrolls to a point; `reset_keep_view()` redraws (also Undo / Redo) with the view kept to the pixel.
   `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
   measure it (that renumbers its objects, and found pictures keep the old numbers).

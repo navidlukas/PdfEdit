@@ -5009,9 +5009,11 @@ class App(tk.Tk):
         height. The pages are laid out in the space right of the panel's edge strip, or of the pinned panel:
         a page has PAGE_MARGIN of grey on every side where it reaches the edge of that space, and is centred
         when it is narrower. The scroll area is at least the window (pages shorter than it stay at the top:
-        nothing to scroll, so Undo, the mouse wheel and redraws never move them)."""
+        nothing to scroll, so Undo, the mouse wheel and redraws never move them). While the hint bar shows, the
+        pages start below it (it covers nothing)."""
         m, e = PAGE_MARGIN, self.tools_w if self.tools_pinned else TOOLS_EDGE
-        y, tops, lefts, sizes, maxw = m, [], [], [], 0
+        y = m + (self.hint.winfo_reqheight() if getattr(self, "hint_on", False) else 0)
+        tops, lefts, sizes, maxw = [], [], [], 0
         for p in self.doc:
             w, h = math.ceil(p.rect.width * z), math.ceil(p.rect.height * z)     # whole pixels, as pages are drawn
             tops.append(y); lefts.append(e + max(m, (W - e - w) // 2)); sizes.append((w, h))
@@ -5945,7 +5947,8 @@ class App(tk.Tk):
         self.hint_cancel.config(text=cancel)
         if ok: self.hint_ok.config(text=ok[0], command=ok[1]); self.hint_ok.pack(side="right", padx=(0, 10), pady=5, before=self.hint_cancel)
         else: self.hint_ok.pack_forget()
-        self.hint_on = True; self.place_hint()
+        was, self.hint_on = getattr(self, "hint_on", False), True; self.place_hint()
+        if not was: self.relayout()                        # the pages move down below the bar
 
     def place_hint(self):
         """The hint bar starts right of the tool panel when that is pinned open, else right of the edge strip."""
@@ -5955,7 +5958,8 @@ class App(tk.Tk):
         self.hint.lift(); self.tools.lift()
 
     def hide_hint(self):
-        self.hint_on = False; self.hint.place_forget()
+        if not getattr(self, "hint_on", False): return
+        self.hint_on = False; self.hint.place_forget(); self.relayout()   # (and back up)
 
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
