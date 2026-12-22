@@ -76,11 +76,16 @@ jobs:
           pgrep -fl "PdfEdit.app/Contents/MacOS/PdfEdit" && echo "APP RUNNING" | tee -a shots/results.txt || echo "FAIL app not running" | tee -a shots/results.txt
           osascript -e 'tell application "PdfEdit" to quit' || true
           sleep 3; pkill -f "PdfEdit.app/Contents/MacOS/PdfEdit" || true
-          open -a dist/PdfEdit.app /tmp/sample.pdf
+          open -a "$PWD/dist/PdfEdit.app" /tmp/sample.pdf
           sleep 20
           screencapture -x shots/21_opened_from_finder.png
           pkill -f "PdfEdit.app/Contents/MacOS/PdfEdit" || true
           ls ~/Library/Application\ Support/PdfEdit || true
+          # a newer pdfedit.py from the silent update is the one that runs
+          up=~/Library/Application\ Support/PdfEdit/pdfedit.py
+          printf 'APP_VERSION = "99.0.0"\nopen("/tmp/update_ran", "w").write("yes")\n' > "$up"
+          rm -f /tmp/update_ran; dist/PdfEdit.app/Contents/MacOS/PdfEdit; rm -f "$up"
+          test -f /tmp/update_ran && echo "ok   update runs" | tee -a shots/results.txt || echo "FAIL update not run" | tee -a shots/results.txt
 
       - name: Zip the app
         run: |

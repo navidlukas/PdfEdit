@@ -23,7 +23,7 @@ doc.new_page(width=595, height=842).insert_text((72, 90), "Page two", fontsize=1
 check(P.MAC, "runs as Mac")
 check(P.DATA_DIR.endswith("Library/Application Support/PdfEdit") and os.path.isdir(P.DATA_DIR), f"data folder {P.DATA_DIR}")
 check(P.tk.Button is P.MacButton, "buttons are the Mac stand-in")
-app = P.App(); app.geometry("1280x800+0+30")
+app = P.App(); app.geometry("1000x690+0+30")
 def settle(t=0.5):
     end = time.time() + t
     while time.time() < end: app.update(); time.sleep(0.03)
@@ -52,7 +52,7 @@ try:
     check("<Mod1-Key-s>" in seen or "<Command-Key-s>" in seen or any("s>" in k and ("Mod1" in k or "Command" in k) for k in seen),
           "\u2318S bound: " + ", ".join(k for k in seen if "Mod1" in k or "Command" in k)[:200])
     cvb = app.cv.bind(); check(any("Button-2" in k for k in cvb) and any("Control-Button-1" in k for k in cvb), "right-click bound")
-    check(P.TIPS["Undo"].endswith("(\u2318Z)."), "tips show \u2318: " + P.TIPS["Undo"])
+    check("(\u2318Z)" in P.TIPS["Undo"] and "(\u21e7\u2318Z)" in P.TIPS["Redo"], "tips show \u2318: " + P.TIPS["Redo"])
     # clipboard
     seq = P.clipboard_seq(); check(isinstance(seq, int), f"clipboard change count {seq}")
     pic = {"data": b.getvalue(), "w": 200.0, "h": 125.0}
@@ -74,10 +74,10 @@ try:
     try: app.ask_add_text()
     except Exception as e: check(False, f"Add Text window: {e!r}")
     # Text Size, Document Properties
-    app.after(1500, lambda: shot("07_text_size")); app.after(2200, lambda: [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)])
-    app.ask_text_size()
-    app.after(1500, lambda: shot("08_properties")); app.after(2200, lambda: [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)])
-    app.show_info()
+    def text_size_shot():
+        shot("07_text_size"); [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)]
+    app.after(1500, text_size_shot); app.ask_text_size()
+    app.show_info(); settle(1.5); shot("08_properties"); [w.destroy() for w in app.winfo_children() if isinstance(w, P.Dialog)]
     # Downsample and Clean Background panels
     app.downsample(); settle(2.5); shot("09_downsample"); app.end_edit(); settle(0.5)
     # save to a new file

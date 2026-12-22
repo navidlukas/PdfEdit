@@ -4965,6 +4965,8 @@ class App(tk.Tk):
             elif fg.lower() in GREYS: w.config(fg=GREYS[fg.lower()])
         elif cls == "Button":
             if not getattr(w, "no_style", False): self.style_button(w, surface)
+        elif cls in ("Checkbutton", "Radiobutton") and MAC:        # (a Mac draws ticks its own way: grey bars here)
+            w.config(bg=surface, activebackground=surface, fg=TEXT, highlightthickness=0, cursor="hand2")
         elif cls in ("Checkbutton", "Radiobutton"):
             off, on = self.mark_images("check" if cls == "Checkbutton" else "radio")
             w.config(indicatoron=False, image=off, selectimage=on, tristateimage=off, compound="left", relief="flat",
