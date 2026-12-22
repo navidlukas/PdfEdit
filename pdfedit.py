@@ -4106,6 +4106,7 @@ TOOL_ICONS = {
     "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4",
     "Transform": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
     "Crop": "M6 2v16h16M2 6h16v16",
+    "pick": "M15 4.5l4.5 4.5M17 6.5l-9 9-3.5 1 1-3.5 9-9M4 20l1.5-1.5",
     "zoom_in": "M12 5v14M5 12h14",
     "zoom_out": "M5 12h14",
     "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
@@ -5287,6 +5288,7 @@ class App(tk.Tk):
         return None, None
 
     def hover(self, e):
+        if getattr(self, "picking", None): return self.picking["move"](e)
         if getattr(self, "pasting", None) and self.tops: return self.paste_move(e)
         if self.adding and self.tops:                      # Add Text: show where the text will start
             i, x, y, gx, gy = self.add_point(e)
@@ -5488,6 +5490,9 @@ class App(tk.Tk):
     def press(self, e):
         """Mouse down: on a text box's or picture's frame, start moving it; on text, edit it; a picture being
         transformed or cropped: its handles; anywhere else, start moving the view (drag to pan)."""
+        if getattr(self, "picking", None):                  # the eyedropper (first: a text window is waiting)
+            return self.picking["click"](e) if 0 <= e.x < self.cv.winfo_width() and 0 <= e.y < self.cv.winfo_height() \
+                else self.picking["cancel"]()
         if getattr(self, "pasting", None): return self.paste_place(e)
         if self.erasing: return self.erase_press(e)
         if self.adding: return self.add_text_at(e)
@@ -5981,9 +5986,40 @@ class App(tk.Tk):
         if not getattr(self, "hint_on", False): return
         self.hint_on = False; self.hint.place_forget(); self.relayout()   # (and back up)
 
+    def pick_colour(self, d, done, preview):
+        """The eyedropper of a text window d: the next click on the page picks its colour, done(rgb); preview(rgb)
+        shows the colour under the mouse as it moves. The window waits meanwhile; Esc or a click off the page cancels."""
+        if not self.doc: return
+        d.grab_release(); self.cv.grab_set(); self.cv.focus_set(); self.cv.config(cursor="crosshair")
+        self.cv.delete("hl"); self.hl_item = None
+        def finish(c):
+            self.picking = None; self.cv.grab_release(); self.cv.config(cursor=""); preview(None)
+            d.grab_set(); d.focus_force()
+            if c: done(c)
+            self.say("Colour picked from the page" if c else "Colour pick cancelled")
+            return True
+        self.picking = dict(move=lambda e: preview(self.ink_at(e)), click=lambda e: finish(self.ink_at(e)), cancel=lambda: finish(None))
+        self.say("Click the colour on the page.   (Esc to cancel)")
+
+    def ink_at(self, e):
+        """The colour on the page under the mouse (0..1 RGB), or None off the pages: of the few pixels round it,
+        the one least like the lightest (on thin text: the letters' own colour, not their edge on the paper)."""
+        cx, cy, i = self.mouse_page(e)
+        x, y = (cx - self.lefts[i]) / self.zoom, (cy - self.tops[i]) / self.zoom
+        page = self.doc[i]
+        if not (0 <= x <= page.rect.width and 0 <= y <= page.rect.height): return None
+        r = 2 / self.zoom                                  # (2 screen pixels round it)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), clip=pymupdf.Rect(x - r, y - r, x + r, y + r),
+                              alpha=False, colorspace=pymupdf.csRGB)
+        px = [tuple(pix.samples[k:k + 3]) for k in range(0, len(pix.samples), 3)] or [(255, 255, 255)]
+        light = max(px, key=sum)
+        ink = max(px, key=lambda c: sum((a - b) ** 2 for a, b in zip(c, light)))
+        return tuple(v / 255 for v in ink)
+
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
         if not self.doc: return
+        if getattr(self, "picking", None): return self.picking["cancel"]()
         (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
             (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or \
             (getattr(self, "moving", None) and self.move_cancel()) or \
@@ -7437,6 +7473,11 @@ class App(tk.Tk):
                 got = colorchooser.askcolor(color=hexof(cur), parent=d, title="Text colour")
                 if got and got[0]: set_colour(tuple(v / 255 for v in got[0]))
             more = tk.Button(crow, text="More\u2026", font=app.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
+            px = round(app.ui_font.metrics("linespace") * 0.95)          # the eyedropper: a colour from the page
+            drop = tk.Button(crow, command=lambda: app.pick_colour(d, set_colour, lambda c: drop.config(bg=hexof(c) if c else BUTTON_BG)))
+            drop.icon = tk.PhotoImage(data=tool_icon("pick", px, TEXT)); drop.pack(side="left")
+            drop.config(image=drop.icon, width=px + 20, height=app.ui_font.metrics("linespace") + 10)   # (as tall as More)
+            app.add_tip(drop, "Pick a colour from the page: click here, then click the colour in the PDF")
             paints.append(paint); paint(current_colour())
             return crow
         def lines():

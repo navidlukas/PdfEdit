@@ -93,6 +93,8 @@ USING IT
     at the top of the font list. Weights other than Regular and Bold have their own entry, as in
     Word (Suisse Int'l Medium, Inter Light); B gives that family's Bold. To make single words bold, italic, underlined or coloured, select
     them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
+    The eyedropper next to More... takes a colour from the PDF: click it, then click the colour on the
+    page (the button shows the colour under the mouse; Esc cancels).
     The text box shows the text in the chosen font and at the size it will have on the page at the
     current zoom. The up and down arrow keys change the font one by one and the text shows each one at
     once: on the font box (after choosing a font, or Tab to it: it then has a maroon outline) or in
