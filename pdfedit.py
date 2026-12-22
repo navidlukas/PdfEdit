@@ -3840,8 +3840,10 @@ class FontPicker(tk.Frame):
     def __init__(self, parent, var, values, ui_font, first=None, width=26):
         super().__init__(parent, bd=1, relief="solid", bg="white", cursor="hand2")
         self.var, self.values, self.ui_font, self.first = var, list(values), ui_font, first or {}
-        self.lab = tk.Label(self, textvariable=var, font=ui_font, bg="white", anchor="w", width=width, padx=4)
+        self.lab = tk.Label(self, textvariable=var, font=ui_font, bg="white", anchor="w", width=width, padx=4, takefocus=1)
         self.lab.pack(side="left", fill="x", expand=True)
+        for key, step in (("<Up>", -1), ("<Down>", 1)):    # closed too: the arrow keys go to the next font
+            self.lab.bind(key, lambda e, step=step: self.step(step))
         self.arrow = tk.Label(self, text="\u25be", font=ui_font, bg="white", padx=4)
         self.arrow.pack(side="right")
         for w in (self, self.lab, self.arrow): w.bind("<Button-1>", lambda e: self.open_safely())
@@ -3971,6 +3973,14 @@ class FontPicker(tk.Frame):
             if k * rh < top_: self.cv.yview_moveto(k * rh / (rh * len(self.values)))
             elif (k + 1) * rh > top_ + h: self.cv.yview_moveto(((k + 1) * rh - h) / (rh * len(self.values)))
         self.draw(); self.paint_hot()
+
+    def step(self, step):
+        """The previous / next font (the separator line skipped), chosen at once: the text shows it."""
+        k = self.values.index(self.var.get()) if self.var.get() in self.values else 0
+        k = max(0, min(len(self.values) - 1, k + step))
+        if self.values[k] is None: k = max(0, min(len(self.values) - 1, k + step))
+        if self.values[k] is not None: self.var.set(self.values[k])
+        return "break"
 
     def key_to(self, k, step=1):
         """The keys move through the list and the font is chosen as they go (the text shows it at once)."""
@@ -4659,7 +4669,8 @@ class App(tk.Tk):
         except tk.TclError: default = False
         inside = surface
         if isinstance(w, FontPicker):
-            w.config(bd=0, relief="flat", highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
+            w.config(bd=0, relief="flat", highlightthickness=1, highlightbackground=BORDER,
+                     highlightcolor=DIALOG_COLOR)          # (maroon while the arrow keys go to it)
             w.arrow.config(fg=MUTED); return
         if cls in ("Frame", "Toplevel", "Labelframe"):
             relief, bd = str(w.cget("relief")), int(float(w.cget("bd") or 0))

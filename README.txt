@@ -93,8 +93,9 @@ USING IT
     at the top of the font list. To make single words bold, italic, underlined or coloured, select
     them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
     The text box shows the text in the chosen font and at the size it will have on the page at the
-    current zoom. In the open font list, the up and down arrow keys show each font in the text as you
-    go (Enter keeps it, Esc goes back).
+    current zoom. The up and down arrow keys change the font one by one and the text shows each one at
+    once: on the font box (after choosing a font, or Tab to it: it then has a maroon outline) or in
+    the open list (there Enter keeps it, Esc goes back).
   - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
     size (at most half the page wide); scroll to make it bigger or smaller, click where it should
     go. Transparent backgrounds stay transparent. A picture up to 600 dpi where it is placed is
