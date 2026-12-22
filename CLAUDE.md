@@ -39,7 +39,7 @@
   (`item_quad`: its outline on the view, turned with it);
   `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
-  `redact(page)` removes covered lines. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
+  `redact(page)` removes covered lines. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.picture_window` + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) the held half circle shows the original, the arrow turns the preview; the preview is `as_shown` (turned as on the page); `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).

@@ -1484,6 +1484,14 @@ def point_in(pts, x, y):
     side = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in zip(pts, pts[1:] + pts[:1])]
     return all(v >= 0 for v in side) or all(v <= 0 for v in side)
 
+def near_outline(pts, x, y, g):
+    """Is (x, y) within g of the outline pts (a turned frame's corners)?"""
+    for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+        dx, dy = bx - ax, by - ay
+        t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy or 1)))
+        if math.hypot(x - ax - t * dx, y - ay - t * dy) <= g: return True
+    return False
+
 def as_shown(im, quad):
     """A picture turned (and mirrored) the way it shows on the page; quad: its corners on the view (item_quad)."""
     from PIL import Image
@@ -5184,12 +5192,8 @@ class App(tk.Tk):
         if not self.tops: return None, None
         cx, cy, i = self.mouse_page(e)
         self.load_items(i)
-        g = self.BORDER_GRIP
         for s in self.spans[i] + list(reversed(self.pics[i])):  # (the picture drawn last is on top)
-            x0, y0, x1, y1 = self.span_box(i, s)
-            inside_outer = x0 - g <= cx <= x1 + g and y0 - g <= cy <= y1 + g
-            inside_inner = x0 + g < cx < x1 - g and y0 + g < cy < y1 - g
-            if inside_outer and not inside_inner: return i, s
+            if near_outline(self.item_quad(i, s), cx, cy, self.BORDER_GRIP): return i, s   # (turned frames too)
         return None, None
 
     def picture_at(self, e, scans=False):
@@ -5199,8 +5203,7 @@ class App(tk.Tk):
         cx, cy, i = self.mouse_page(e)
         self.load_items(i)
         for q in reversed(page_pictures(self.doc[i]) if scans else self.pics[i]):
-            x0, y0, x1, y1 = self.span_box(i, q)
-            if x0 <= cx <= x1 and y0 <= cy <= y1: return i, q
+            if point_in(self.item_quad(i, q), cx, cy): return i, q      # (inside its own outline, turned too)
         return None, None
 
     TRASH = 20                                            # size of the trash-bin button on a blue frame (pixels)
