@@ -77,7 +77,8 @@ USING IT
     The picture windows grow with the screen (up to 90% of it). The previews show the change on
     the picture as it is now (parts see-through as squares). Beside them: + and - zoom in (up to
     16x; or the mouse wheel over the picture; drag the zoomed preview to look at any part), and holding the half circle shows the
-    original until you let go.
+    original until you let go. The preview shows the picture the way it shows on the page; the
+    arrow under the half circle turns the preview a quarter to the right (the preview only).
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
   - Edit text: click any text on the page to change it: the words, font, size, colour and bold /

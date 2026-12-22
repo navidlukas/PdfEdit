@@ -1484,6 +1484,15 @@ def point_in(pts, x, y):
     side = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in zip(pts, pts[1:] + pts[:1])]
     return all(v >= 0 for v in side) or all(v <= 0 for v in side)
 
+def as_shown(im, quad):
+    """A picture turned (and mirrored) the way it shows on the page; quad: its corners on the view (item_quad)."""
+    from PIL import Image
+    (x0, y0), (x1, y1), _, (x3, y3) = quad
+    ax, ay, bx, by = x1 - x0, y1 - y0, x3 - x0, y3 - y0
+    if ax * by - ay * bx < 0: im = im.transpose(Image.FLIP_LEFT_RIGHT); ax, ay = -ax, -ay
+    k = round(math.degrees(math.atan2(ay, ax)) / 90) % 4
+    return im.transpose((None, Image.ROTATE_270, Image.ROTATE_180, Image.ROTATE_90)[k]) if k else im
+
 def turn_points(pts, centre, degrees):
     """Points turned by degrees (clockwise on screen) round centre."""
     (cx, cy), a = centre, math.radians(degrees)
@@ -6762,11 +6771,12 @@ class App(tk.Tk):
                  f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
         self._note_until = time.time() + 12
 
-    def picture_window(self, title, heading, note, im, alpha, render=None, mask=None, source=None):
+    def picture_window(self, title, heading, note, quad, im, alpha, render=None, mask=None, source=None):
         """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
-        picture_pixels): its size and a preview of the change (enlarged or reduced to fit, see-through parts as
-        squares). Beside it: + / - zoom in (dragging moves round the zoomed picture), and holding the half circle
-        shows the original. render(view) gives the changed pixels (RGB) of what is in view, mask(view) the parts it
+        picture_pixels): its size and a preview of the change, turned the way the picture shows on the page (quad:
+        item_quad), enlarged or reduced to fit, see-through parts as squares. Beside it: + / - zoom in (dragging
+        moves round the zoomed picture), holding the half circle shows the original, and the arrow turns the
+        preview a quarter to the right (only the preview: the change is the same whichever way it is shown). render(view) gives the changed pixels (RGB) of what is in view, mask(view) the parts it
         makes see-through. Returns w with w.d (the window), w.pv (the preview), w.view (the part of the picture in
         view, preview size), w.redraw() and w.on_click (set it to get clicks on the preview, x, y in w.view); the
         caller adds its controls and buttons."""
@@ -6777,11 +6787,11 @@ class App(tk.Tk):
         tk.Label(d, text=f"{source or 'This picture'}: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
                  anchor="w").pack(fill="x", padx=24)
         w = types.SimpleNamespace(d=d, original=False)
-        im = im.convert("RGB")
+        im = as_shown(im.convert("RGB"), quad); alpha = alpha and as_shown(alpha, quad)
         side_w = F.measure("0") * 5 + 8                    # (the zoom buttons sit right of the preview)
         size = []
         def fit(wide, high):                               # the preview at most this big (small ones enlarged)
-            f = min(wide / im.width, high / im.height)
+            w.limits = wide, high; f = min(wide / im.width, high / im.height)
             size[:] = max(1, round(im.width * f)), max(1, round(im.height * f))
             w.checker = Image.new("RGB", size, "white")
             for y in range(0, size[1], sq):                # see-through parts show as squares
@@ -6824,6 +6834,12 @@ class App(tk.Tk):
             b.bind("<Button-1>", lambda e, z=z: zoom(w.zoom * z))
         orig = spot(image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
         orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
+        def turn(e):                                       # the preview a quarter to the right
+            nonlocal im, alpha
+            im = im.transpose(Image.ROTATE_270); alpha = alpha and alpha.transpose(Image.ROTATE_270)
+            fit(*w.limits); w.zoom, w.centre[:] = 1, (0.5, 0.5); zoom(1)
+        right = tk.PhotoImage(data=tool_icon("Rotate Right", px, MUTED, stroke=1.6))
+        rot = spot(image=right, pady=5); rot.pack(pady=(6, 0)); rot.icon = right; rot.bind("<Button-1>", turn)
         w.pv.cursor = ""
         grab = {}
         def press(e): grab.update(x=e.x, y=e.y, start=tuple(w.centre), moved=False)
@@ -6856,7 +6872,7 @@ class App(tk.Tk):
         F, B = self.ui_font, self.ui_bold
         state = dict(pick=None)
         w = self.picture_window("Remove Background", "Remove background", "the parts that become see-through show as "
-                                "squares", *got[:2], mask=lambda view: background_alpha(view, strength.value, soft.get(),
+                                "squares", self.item_quad(i, pic), *got[:2], mask=lambda view: background_alpha(view, strength.value, soft.get(),
                                                                                          inside.get(), state["pick"]))
         d = w.d
         PICK_NOTE = "Click the preview on the background to choose what to remove"
@@ -6897,7 +6913,7 @@ class App(tk.Tk):
         tint = tk.BooleanVar(value=grey)
         change = lambda p: colorize(p, turn.value) if tint.get() else hue_shift(p, turn.value)
         w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel, or gives it one colour",
-                                *got[:2], change)
+                                self.item_quad(i, pic), *got[:2], change)
         self.section(w.d, "Hue")
         turn = Slider(w.d, F, B, 0, self.COLOUR_MARKS, w.redraw, lo=-180, hi=180, origin=0,
                       unit="\u00b0", chars=62)
@@ -7080,7 +7096,7 @@ class App(tk.Tk):
     TONE_MARKS = {"Contrast": ((-100, "Less"), (0, "As it is"), (100, "More")),
                   "Brightness": ((-100, "Darker"), (0, "As it is"), (100, "Lighter"))}
 
-    def tone_window(self, kind, source, im, alpha):
+    def tone_window(self, kind, source, quad, im, alpha):
         """The Contrast or Brightness window: a preview, the slider and Auto. Returns (amount, auto) or None."""
         F, B = self.ui_font, self.ui_bold
         levels = tone_levels(im)                           # (Auto from the whole picture, also when zoomed in)
@@ -7089,7 +7105,7 @@ class App(tk.Tk):
             amount.on = not auto.get(); amount.draw(); w.redraw()
         note = {"Contrast": "faded text darker and colours stronger, or softer",
                 "Brightness": "lighter or darker"}[kind]
-        w = self.picture_window(kind, kind, note, im, alpha, render, source=source)
+        w = self.picture_window(kind, kind, note, quad, im, alpha, render, source=source)
         auto = tk.BooleanVar(w.d, value=True)
         self.section(w.d, kind)
         amount = Slider(w.d, F, B, 0, self.TONE_MARKS[kind], w.redraw, lo=-100, hi=100, origin=0, chars=62)
@@ -7114,7 +7130,7 @@ class App(tk.Tk):
         if not self.tool_ready(): return
         got = picture_pixels(self.doc, pic["xref"])
         if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
-        res = kind == "Auto Enhance" or self.tone_window(kind, None, *got[:2])
+        res = kind == "Auto Enhance" or self.tone_window(kind, None, self.item_quad(i, pic), *got[:2])
         if res: self.change_one_picture(i, kind, "Picture enhanced." if kind == "Auto Enhance" else f"{kind} of the "
                                         "picture changed.", lambda: change_picture(self.doc, self.doc[i], pic["xref"],
                                                                                    self.tone_change(kind, res), 88))
@@ -7127,9 +7143,10 @@ class App(tk.Tk):
         if kind == "Auto Enhance": res = None
         else:
             pics = [q for q in page_pictures(page) if abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect)]
-            got = pics and picture_pixels(self.doc, max(pics, key=lambda q: abs(q["bbox"] & page.rect))["xref"])
+            big = pics and max(pics, key=lambda q: abs(q["bbox"] & page.rect))
+            got = big and picture_pixels(self.doc, big["xref"])
             if not got: return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
-            res = self.tone_window(kind, f"Page {cur + 1}", *got[:2])
+            res = self.tone_window(kind, f"Page {cur + 1}", self.item_quad(cur, big), *got[:2])
             if not res: return
         if n == 1:
             chosen = [1]
