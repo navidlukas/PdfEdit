@@ -53,7 +53,8 @@ USING IT
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
     Downsample: the Downsample window for just this picture (resolution and quality, with the new
-    file size shown first). A picture shown on several pages changes on all of them.
+    file size shown first), with a live preview made the way Downsample will make it: zoom in to see
+    the detail that would be lost. A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature. A preview shows the result (see-through parts as squares; hold the half circle to
     compare). Strength (Gentle - Strong) sets how much is removed; click the preview on the

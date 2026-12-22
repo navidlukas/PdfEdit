@@ -6760,6 +6760,20 @@ class App(tk.Tk):
         tk.Label(d, text="Downsample picture" if one else "Downsample pictures", font=self.ui_title,
                  anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         summary = tk.Label(d, text="", font=F, fg="#555", anchor="w"); summary.pack(fill="x", padx=24)
+        w = None
+        if one:                                            # one picture: a live preview, made the way Downsample will
+            got = picture_pixels(doc, one[0])
+            def render(view):
+                dpi = chosen_dpi()
+                if not dpi or one[1] <= dpi * 1.05: return view
+                x0, y0, x1, y1 = (round(v) for v in w.box)
+                data, pw, ph, *_ = encode_image(w.full.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))), one[1], dpi,
+                                                q_v.value, "bw" if one[3] else "color")
+                import io, zlib
+                from PIL import Image
+                out = Image.frombytes("1", (pw, ph), zlib.decompress(data)) if one[3] else Image.open(io.BytesIO(data))
+                return out.convert("RGB").resize(view.size, Image.LANCZOS)
+            if got: w = self.picture_preview(d, self.item_quad(*picture), *got[:2], render=render)
         # resolution: quick choices, or a number typed in
         self.section(d, "Resolution")
         dpi_v, own = tk.IntVar(d, value=DOWNSAMPLE_DPI), tk.StringVar(d)
@@ -6817,6 +6831,9 @@ class App(tk.Tk):
             except ValueError as e: return str(e)
         def changed(*_):
             paint_chips()
+            if w:                                          # the preview, a moment after the last change
+                if state.get("pv"): d.after_cancel(state["pv"])
+                state["pv"] = d.after(80, w.redraw)
             if state["job"]: d.after_cancel(state["job"])
             state["run"] += 1
             est_lbl.config(text="\u2026"); gain_lbl.config(text="")
@@ -6908,6 +6925,7 @@ class App(tk.Tk):
         go_btn.config(command=ok)
         d.bind("<Return>", ok)
         paint_chips(); changed()
+        if w: self.fit_preview(w)
         d.show(pages_en or q_v)
         state["cache"].clear()
         if not res[0]: return
@@ -6940,15 +6958,20 @@ class App(tk.Tk):
         item_quad), enlarged or reduced to fit, see-through parts as squares. Beside it: + / - zoom in (dragging
         moves round the zoomed picture), holding the half circle shows the original, and the arrow turns the
         preview a quarter to the right (only the preview: the change is the same whichever way it is shown). render(view) gives the changed pixels (RGB) of what is in view, mask(view) the parts it
-        makes see-through. Returns w with w.d (the window), w.pv (the preview), w.view (the part of the picture in
-        view, preview size), w.redraw() and w.on_click (set it to get clicks on the preview, x, y in w.view); the
-        caller adds its controls and buttons."""
-        from PIL import Image, ImageChops, ImageDraw
-        F = self.ui_font
+        makes see-through. Returns w (see picture_preview) with w.d, the window; the caller adds its controls and
+        buttons."""
         d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
         tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
-        tk.Label(d, text=f"{source or 'This picture'}: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
-                 anchor="w").pack(fill="x", padx=24)
+        tk.Label(d, text=f"{source or 'This picture'}: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=self.ui_font,
+                 fg="#555", anchor="w").pack(fill="x", padx=24)
+        return self.picture_preview(d, quad, im, alpha, render, mask)
+
+    def picture_preview(self, d, quad, im, alpha, render=None, mask=None):
+        """The preview part of picture_window, in window d. Returns w with w.d, w.pv (the preview), w.view (the part of
+        the picture in view, preview size; w.full is the whole picture as shown and w.box that part's place in it),
+        w.redraw() and w.on_click (set it to get clicks on the preview, x, y in w.view)."""
+        from PIL import Image, ImageChops, ImageDraw
+        F = self.ui_font
         w = types.SimpleNamespace(d=d, original=False)
         im = as_shown(im.convert("RGB"), quad); alpha = alpha and as_shown(alpha, quad)
         side_w = F.measure("0") * 5 + 8                    # (the zoom buttons sit right of the preview)
@@ -6970,7 +6993,8 @@ class App(tk.Tk):
             x0 = min(max(0, w.centre[0] * im.width - cw / 2), im.width - cw)
             y0 = min(max(0, w.centre[1] * im.height - ch / 2), im.height - ch)
             w.centre[:] = (x0 + cw / 2) / im.width, (y0 + ch / 2) / im.height
-            part = lambda p: p.resize(tuple(size), Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+            w.full, w.box = im, (x0, y0, x0 + cw, y0 + ch)
+            part = lambda p: p.resize(tuple(size), Image.LANCZOS, box=w.box)
             w.view = part(im); see = alpha and part(alpha)
             view = w.view
             if not w.original:
@@ -7102,12 +7126,16 @@ class App(tk.Tk):
         tk.Button(bf, text="Cancel", width=10, font=F, command=w.d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text=label, font=self.ui_bold, padx=14, command=ok); b.primary = True; b.pack(side="right")
         w.d.bind("<Return>", ok)
-        w.d.update_idletasks()                             # the preview as big as fits in 90% of the screen
+        self.fit_preview(w); w.d.show(focus)
+        return res[0]
+
+    def fit_preview(self, w):
+        """The preview as big as fits with the window in 90% of the screen, drawn (once the window is complete)."""
+        w.d.update_idletasks()
         w.fit(w.d.winfo_screenwidth() * 0.9 - 2 * (24 + w.side_w),
               w.d.winfo_screenheight() * 0.9 - self.ui_font.metrics("linespace") * 2 -   # (the title bar)
               (w.d.winfo_reqheight() - w.pv.winfo_reqheight()))
-        w.redraw(); w.d.show(focus)
-        return res[0]
+        w.redraw()
 
     def change_one_picture(self, i, title, done, change):
         """Run change() on page i (for Undo), redraw it and say done; on failure undo it and say why."""

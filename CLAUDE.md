@@ -43,7 +43,7 @@
   `redact(page)` removes covered lines. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
-  `self.picture_window` + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) the held half circle shows the original, the arrow turns the preview; the preview is `as_shown` (turned as on the page); `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).
+  `self.picture_window` (= header + `picture_preview(d, ...)`, also in the one-picture Downsample window; `fit_preview(w)` sizes it) + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) the held half circle shows the original, the arrow turns the preview; the preview is `as_shown` (turned as on the page); `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
   where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
   The scroll area is at least the window (a short page stays put); while the hint bar shows, the pages start below it. `relayout()` when that space changes (pin, Text Size);
