@@ -11,13 +11,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mac-build
+  cancel-in-progress: true
+
 jobs:
   mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ macos-15, macos-15-intel ]          # Apple silicon and Intel Macs
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15                         # Apple silicon (PyMuPDF 2 has no Intel Mac build)
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +29,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pymupdf pillow fonttools pyinstaller
+          python -m pip install pymupdf==2.2 pillow==13.0.0 fonttools==4.69.1 pyinstaller   # (as in the Windows version)
           python -c "import tkinter, pymupdf, PIL; print('Tk', tkinter.TkVersion, 'PyMuPDF', pymupdf.VersionBind, 'Pillow', PIL.__version__)"
           sw_vers; system_profiler SPDisplaysDataType | grep -i resolution || true
 
@@ -85,10 +86,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-${{ matrix.os }}
+          name: mac-shots
           path: shots/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-${{ matrix.os }}
+          name: mac-app
           path: PdfEdit-*-mac.zip
