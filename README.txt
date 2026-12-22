@@ -61,7 +61,8 @@ USING IT
     pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
     Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
     uneven light, like a photographed signature, is evened out first so the paper stays clean).
-    Auto Contrast: one step stronger each time.
+    Contrast, Brightness: a slider (Less - More, Darker - Lighter) with a preview. Auto first
+    stretches the picture: Contrast from black ink to white paper, Brightness the paper to white.
     Hue: turns the picture's colours round the colour wheel, with a preview; the slider is marked
     with colour names (the colour red becomes).
     Colorize gives the whole picture one colour instead (Red, Yellow, Green, Cyan, Blue, Purple);
@@ -119,8 +120,10 @@ USING IT
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay. Pages chosen like in Delete.
-  - Auto Contrast: faded text becomes darker and faded colours stronger (scans and pictures).
-    Click it again for more: each click is one step stronger, and Undo takes one step back.
+  - Contrast: more or less contrast in scans and pictures (faded text darker, colours stronger),
+    with a slider, a preview of this page's scan and Auto (the full range, black ink to white paper),
+    then which pages. Each picture gets its own Auto.
+  - Brightness: scans and pictures lighter or darker, the same way; Auto first makes the paper white.
   - Greyscale: text, drawings and pictures become shades of grey (pages chosen like in Delete).
   - Black & White: text and lines become pure black on white, pictures black and white - scans
     like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.

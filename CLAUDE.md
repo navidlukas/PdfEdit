@@ -34,10 +34,10 @@
 - Shared helpers (use them, don't repeat their code): a tool starts with `if not self.tool_ready(): return`;
   `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
   `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
-  `self.this_or_all(...)` asks this page / all pages; `drawn_png` / `draw_path` draw icons and shapes;
+  `self.this_or_all(...)` asks this page / all pages; `self.page_job(title, fail, job)` runs a page tool (puts the document back on an error); `drawn_png` / `draw_path` draw icons and shapes;
   `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture and `crop_picture` crops one (both through `wrap_drawing`)
   (`item_quad`: its outline on the view, turned with it);
-  `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue);
+  `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `tone_levels` / `adjust_tones` (Contrast, Brightness);
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
@@ -56,6 +56,6 @@
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   settings). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
-  Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Contrast, Greyscale, Black & White,
+  Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Contrast, Brightness, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.

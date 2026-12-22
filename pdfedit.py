@@ -2786,38 +2786,44 @@ def clean_background(doc, pages, progress=lambda text: None):
     paper and no specks. Returns the pages that had no scan (left alone)."""
     return change_page_pictures(doc, pages, CLEAN_SCAN, _clean_scan, 85, progress)
 
-# ---------- Auto Contrast: one step per click; clicking again makes it stronger ----------
-CONTRAST_GAMMA = 1.7    # each step: middle and dark tones darker (text towards black); white stays white
-CONTRAST_COLOUR = 1.3   # each step: colours this much stronger
+# ---------- Contrast and Brightness: a slider, and Auto from the picture's own darkest and lightest tones ----------
 CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
 
-def _contrast_step(im):
-    """One Auto Contrast step: the full range used (darkest ink to black, paper to white), then dark and
-    middle tones darker and colours stronger. Applying it again goes further."""
-    from PIL import ImageEnhance
-    lum = im.convert("L"); hist = lum.histogram(); total = lum.width * lum.height
-    def pct(p):                                             # the tone below which p of the pixels are
+def tone_levels(im):
+    """Auto: the picture's darkest ink and its paper (the tones 0.5% of it is darker / lighter than), kept from
+    a wild stretch on a nearly flat picture."""
+    hist = im.convert("L").histogram(); total = sum(hist)
+    def at(p):
         acc = 0
         for v, n in enumerate(hist):
             acc += n
             if acc >= total * p: return v
         return 255
-    lo, hi = pct(0.005), pct(0.995)
-    lo = min(lo, 60); hi = max(hi, 200)                     # (never a wild stretch on a nearly flat picture)
-    span = max(1, hi - lo)
-    k = 0.85; kg = k ** CONTRAST_GAMMA                      # near-white (above k) eases into white: paper stays white
-    def f(t): return t ** CONTRAST_GAMMA if t < k else kg + (t - k) * (1 - kg) / (1 - k)
-    curve = [0 if v <= lo else 255 if v >= hi else round(255 * f((v - lo) / span)) for v in range(256)]
-    out = im.point(curve * len(im.getbands()))
-    if im.mode == "RGB":                                    # stronger colours, but not on near-white paper
-        from PIL import Image                               # (that would only make its tint stronger)
-        keep = out.convert("L").point(lambda v: 0 if v < 200 else 255 if v > 235 else (v - 200) * 255 // 35)
-        out = Image.composite(out, ImageEnhance.Color(out).enhance(CONTRAST_COLOUR), keep)
-    return out
+    return min(at(0.005), 60), max(at(0.995), 200)
 
-def auto_contrast(doc, pages, progress=lambda text: None):
-    """Auto Contrast on the pictures of these pages (scans included). Returns the pages without pictures."""
-    return change_page_pictures(doc, pages, CONTRAST_MIN, lambda pic, dpi: _contrast_step(pic), 88, progress)
+def adjust_tones(im, kind, amount, levels=None):
+    """Contrast or Brightness (amount -100 to +100) on a picture (RGB or L); levels (tone_levels, for Auto) first
+    stretches it: Contrast from the darkest ink to black and the paper to white, Brightness only the paper to
+    white. More contrast darkens dark and middle tones (text towards black; near-white paper stays white) and
+    makes colours stronger; less brings the tones together. Brightness lightens or darkens the middle tones."""
+    from PIL import Image, ImageEnhance
+    lo, hi = levels or (0, 255)
+    if kind == "Brightness": lo = 0
+    a = amount / 100
+    if kind == "Contrast" and a > 0:
+        g = 1 + 0.7 * a; k = 0.85; kg = k ** g              # near-white (above k) eases into white: paper stays white
+        f = lambda t: t ** g if t < k else kg + (t - k) * (1 - kg) / (1 - k)
+    elif kind == "Contrast":
+        f = lambda t: 0.5 + (t - 0.5) * (1 + a / 2)
+    else:
+        f = lambda t: t ** (2 ** -a)
+    span = max(1, hi - lo)
+    curve = [round(255 * f(min(1, max(0, (v - lo) / span)))) for v in range(256)]
+    out = im.point(curve * len(im.getbands()))
+    if kind == "Contrast" and a > 0 and im.mode == "RGB":   # stronger colours, but not on near-white paper
+        keep = out.convert("L").point(lambda v: 0 if v < 200 else 255 if v > 235 else (v - 200) * 255 // 35)
+        out = Image.composite(out, ImageEnhance.Color(out).enhance(1 + 0.3 * a), keep)
+    return out
 
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
@@ -3992,7 +3998,8 @@ TOOL_ICONS = {
     "Auto Rotate": "M4 12a8 8 0 0 1 14-5l2 2M20 12a8 8 0 0 1-14 5l-2-2M20 4v5h-5M4 20v-5h5",
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
-    "Auto Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
+    "Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
+    "Brightness": "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12",
@@ -4219,7 +4226,7 @@ def badge_icon(kind, px):
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
-    ("Quality", ("Clean Background", "Auto Contrast", "Greyscale", "Black & White", "Shrink", "Downsample")),
+    ("Quality", ("Clean Background", "Contrast", "Brightness", "Greyscale", "Black & White", "Shrink", "Downsample")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
@@ -4235,7 +4242,7 @@ TIPS = {
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
-    "section Quality": "How it looks and how big the file is: Clean Background, Auto Contrast, Greyscale, Black & White, Shrink and Downsample.",
+    "section Quality": "How it looks and how big the file is: Clean Background, Contrast, Brightness, Greyscale, Black & White, Shrink and Downsample.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
@@ -4244,8 +4251,9 @@ TIPS = {
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
-    "Auto Contrast": "Make faded text black and faded colours stronger (scans and pictures). Click again for "
-                     "more: each click is one step stronger, and Undo takes one step back.",
+    "Contrast": "More or less contrast in scans and pictures, with a preview: faded text darker and colours "
+                "stronger. Auto first uses the full range, from black ink to white paper.",
+    "Brightness": "Make scans and pictures lighter or darker, with a preview. Auto first makes the paper white.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
@@ -5765,8 +5773,10 @@ class App(tk.Tk):
             menu.add_command(label="Downsample", command=lambda: self.downsample((i, s)))
             menu.add_command(label="Remove Background", command=lambda: self.remove_background(i, s))
             menu.add_separator()
-            for kind in ("Greyscale", "Black & White", "Auto Contrast"):
+            for kind in ("Greyscale", "Black & White"):
                 menu.add_command(label=kind, command=lambda k=kind: self.picture_colour(i, s, k))
+            for kind in ("Contrast", "Brightness"):
+                menu.add_command(label=kind, command=lambda k=kind: self.picture_tones(i, s, k))
             menu.add_command(label="Hue", command=lambda: self.hue(i, s))
         if s:
             menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
@@ -5876,7 +5886,8 @@ class App(tk.Tk):
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
-                "Clean Background": self.clean_background, "Auto Contrast": self.auto_contrast,
+                "Clean Background": self.clean_background, "Contrast": lambda: self.page_tones("Contrast"),
+                "Brightness": lambda: self.page_tones("Brightness"),
                 "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
                 "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
@@ -6703,7 +6714,7 @@ class App(tk.Tk):
                  f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
         self._note_until = time.time() + 12
 
-    def picture_window(self, title, heading, note, im, alpha, render=None, mask=None):
+    def picture_window(self, title, heading, note, im, alpha, render=None, mask=None, source=None):
         """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
         picture_pixels): its size and a preview of the change (enlarged or reduced to fit, see-through parts as
         squares). Beside it: + / - zoom in (dragging moves round the zoomed picture), and holding the half circle
@@ -6715,7 +6726,7 @@ class App(tk.Tk):
         F = self.ui_font
         d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
         tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
-        tk.Label(d, text=f"This picture: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
+        tk.Label(d, text=f"{source or 'This picture'}: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
                  anchor="w").pack(fill="x", padx=24)
         w = types.SimpleNamespace(d=d, original=False)
         im = im.convert("RGB")
@@ -6730,7 +6741,8 @@ class App(tk.Tk):
                     ImageDraw.Draw(w.checker).rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
         sq = max(6, round(F.metrics("linespace") * 0.55)); fit(F.measure("0") * 62 - 2 * side_w, F.metrics("linespace") * 20)
         w.fit, w.side_w = fit, side_w
-        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24, pady=(16, 0))
+        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER)
+        w.pv.pack(padx=24 + side_w + 8, pady=(16, 0))             # (room for the column beside it, kept centred)
         w.zoom, w.centre, w.on_click = 1, [0.5, 0.5], None
         def redraw():
             cw, ch = im.width / w.zoom, im.height / w.zoom  # the part in view, from the picture itself
@@ -6878,7 +6890,7 @@ class App(tk.Tk):
         self.say(done + "   (Undo to bring it back)"); self._note_until = time.time() + 10
 
     def picture_colour(self, i, pic, kind):
-        """Greyscale, Black & White or Auto Contrast (one step stronger each time) on one picture."""
+        """Greyscale or Black & White on one picture."""
         if not self.tool_ready(): return
         doc, page = self.doc, self.doc[i]
         def bw():
@@ -6886,10 +6898,8 @@ class App(tk.Tk):
             T = pic["transform"]; inch = math.hypot(T.a, T.b) / 72
             _bw_image(doc, x, int(doc.xref_get_key(x, "Width")[1]) / inch if inch else 0)
         change = {"Greyscale": lambda: change_picture(doc, page, pic["xref"], lambda p, dpi: p.convert("L"), 92),
-                  "Black & White": bw,
-                  "Auto Contrast": lambda: change_picture(doc, page, pic["xref"], lambda p, dpi: _contrast_step(p), 88)}[kind]
-        done = {"Greyscale": "Picture changed to shades of grey.", "Black & White": "Picture changed to black and white.",
-                "Auto Contrast": "Contrast of the picture raised (again for more)."}[kind]
+                  "Black & White": bw}[kind]
+        done = {"Greyscale": "Picture changed to shades of grey.", "Black & White": "Picture changed to black and white."}[kind]
         self.change_one_picture(i, kind, done, change)
 
     def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
@@ -6971,19 +6981,9 @@ class App(tk.Tk):
             chosen = self.ask_pages(title, question, action, note, allow_all=True, verb="convert", plain="Convert")
             if not chosen: return
         pages = [p - 1 for p in chosen]
-        was_dirty, snap = self.dirty, self.snapshot()
-        self.config(cursor="watch")
-        progress = self.progress_to(title)
-        try:
-            convert_colours(self.doc, pages, mode, progress)
-        except Exception as e:
-            self.config(cursor=""); self.dirty = was_dirty
-            try: self.doc = pymupdf.open("pdf", snap[0])      # put the document back as it was
-            except Exception: pass
-            reset_cache(); self.reset()
-            return self.error(title, f"Could not convert:\n{e}")
-        self.config(cursor="")
-        self.checkpoint(snap)
+        got = self.page_job(title, "Could not convert", lambda progress: convert_colours(self.doc, pages, mode, progress))
+        if not got: return
+        self.checkpoint(got[1])
         self.reset_keep_view()                              # same page sizes: the view stays put
         self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
                  + f" converted to {what}.   (Undo to revert)")
@@ -7005,18 +7005,10 @@ class App(tk.Tk):
                                     allow_all=True, verb="clean", plain="Clean")
             if not chosen: return
         pages = [p - 1 for p in chosen]
-        was_dirty, snap = self.dirty, self.snapshot()
-        self.config(cursor="watch")
-        progress = self.progress_to(title)
-        try:
-            skipped = clean_background(self.doc, pages, progress)
-        except Exception as e:
-            self.config(cursor=""); self.dirty = was_dirty
-            try: self.doc = pymupdf.open("pdf", snap[0])
-            except Exception: pass
-            reset_cache(); self.reset()
-            return self.error(title, f"Could not clean the background:\n{e}")
-        self.config(cursor="")
+        got = self.page_job(title, "Could not clean the background",
+                            lambda progress: clean_background(self.doc, pages, progress))
+        if not got: return
+        skipped, snap, was_dirty = got
         done = [p for p in pages if p not in skipped]
         if not done:
             self.dirty = was_dirty
@@ -7030,50 +7022,86 @@ class App(tk.Tk):
                             + ("it was.)" if len(skipped) == 1 else "they were.)"))
         self.say(msg + "   (Undo to revert)"); self._note_until = time.time() + 10
 
-    def auto_contrast(self):
-        """Auto Contrast: one step on the pictures of the chosen pages. Clicking it again right away
-        (nothing else done in between) does another step on the same pages, without asking again."""
+    TONE_MARKS = {"Contrast": ((-100, "Less"), (0, "As it is"), (100, "More")),
+                  "Brightness": ((-100, "Darker"), (0, "As it is"), (100, "Lighter"))}
+
+    def tone_window(self, kind, source, im, alpha):
+        """The Contrast or Brightness window: a preview, the slider and Auto. Returns (amount, auto) or None."""
+        F, B = self.ui_font, self.ui_bold
+        levels = tone_levels(im)                           # (Auto from the whole picture, also when zoomed in)
+        render = lambda view: adjust_tones(view, kind, amount.value, levels if auto.get() else None)
+        note = {"Contrast": "faded text darker and colours stronger, or softer",
+                "Brightness": "lighter or darker"}[kind]
+        w = self.picture_window(kind, kind, note, im, alpha, render, source=source)
+        auto = tk.BooleanVar(w.d, value=True)
+        self.section(w.d, kind)
+        amount = Slider(w.d, F, B, 0, self.TONE_MARKS[kind], w.redraw, lo=-100, hi=100, origin=0, chars=62)
+        amount.pack(anchor="w", padx=24)
+        tk.Checkbutton(w.d, text={"Contrast": "Auto: first use the full range, from black ink to white paper",
+                                  "Brightness": "Auto: first make the paper white"}[kind],
+                       variable=auto, font=F, anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(10, 0))
+        def reset(): amount.value = 0; amount.draw(); auto.set(True); w.redraw()
+        return self.picture_window_buttons(w, "Apply", reset, lambda: (amount.value, auto.get()), amount)
+
+    def picture_tones(self, i, pic, kind):
+        """Contrast or Brightness (right-click on a picture)."""
         if not self.tool_ready(): return
-        n, title = len(self.doc), "Auto Contrast"
-        last = getattr(self, "_contrast_last", None)        # (pages, steps, the undo entry it made)
-        if last and self.undo and self.undo[-1] is last[2] and not self.redo:
-            pages, step = last[0], last[1] + 1              # clicked again: one step stronger, same pages
+        got = picture_pixels(self.doc, pic["xref"])
+        if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
+        res = self.tone_window(kind, None, *got[:2])
+        if res: self.change_one_picture(i, kind, f"{kind} of the picture changed.", lambda: change_picture(
+            self.doc, self.doc[i], pic["xref"], lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p)), 88))
+
+    def page_tones(self, kind):
+        """Contrast or Brightness (tool panel): the window shows the biggest picture (the scan) of this page; then
+        which pages. Each picture gets its own Auto."""
+        if not self.tool_ready(): return
+        n, cur = len(self.doc), self.current(); page = self.doc[cur]
+        pics = [q for q in page_pictures(page) if abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect)]
+        got = pics and picture_pixels(self.doc, max(pics, key=lambda q: abs(q["bbox"] & page.rect))["xref"])
+        if not got: return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
+        res = self.tone_window(kind, f"Page {cur + 1}", *got[:2])
+        if not res: return
+        if n == 1:
+            chosen = [1]
         else:
-            if n == 1:
-                chosen = [1]
-            else:
-                def action(k, every, pages):
-                    return (f"Improve all {k} pages" if every else f"Improve page {pages[0]}" if k == 1
-                            else f"Improve {k} pages")
-                chosen = self.ask_pages(title, "Which pages should get more contrast?", action,
-                                        "Faded text becomes black and faded colours stronger, in scans and pictures. "
-                                        "Click Auto Contrast again for more (it won't ask again). Undo takes one "
-                                        "step back.", allow_all=True, verb="improve", plain="Improve")
-                if not chosen: return
-            pages, step = [p - 1 for p in chosen], 1
-        was_dirty, snap = self.dirty, self.snapshot()
-        self.config(cursor="watch")
-        progress = self.progress_to(title)
-        try:
-            skipped = auto_contrast(self.doc, pages, progress)
-        except Exception as e:
-            self.config(cursor=""); self.dirty = was_dirty
-            try: self.doc = pymupdf.open("pdf", snap[0])
-            except Exception: pass
-            reset_cache(); self.reset()
-            return self.error(title, f"Could not change the contrast:\n{e}")
-        self.config(cursor="")
+            def action(k, every, pages):
+                return f"Change all {k} pages" if every else f"Change page {pages[0]}" if k == 1 else f"Change {k} pages"
+            chosen = self.ask_pages(kind, f"Which pages should get this {kind.lower()}?", action,
+                                    "Scans and pictures change; text stays as it is. Undo brings them back.",
+                                    allow_all=True, verb="change", plain="Change")
+            if not chosen: return
+        pages = [p - 1 for p in chosen]
+        change = lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p))
+        got = self.page_job(kind, f"Could not change the {kind.lower()}",
+                            lambda progress: change_page_pictures(self.doc, pages, CONTRAST_MIN, change, 88, progress))
+        if not got: return
+        skipped, snap, was_dirty = got
         done = [p for p in pages if p not in skipped]
         if not done:
-            self.dirty = was_dirty; self._contrast_last = None
+            self.dirty = was_dirty
             return self.say(("This page has" if len(pages) == 1 else "These pages have") +
-                            " no scan or picture: Auto Contrast changes pictures only.")
-        self.checkpoint(snap)
-        self._contrast_last = (pages, step, snap)
-        self.reset_keep_view()
+                            f" no scan or picture: {kind} changes pictures only.")
+        self.checkpoint(snap); self.reset_keep_view()
         where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
-        self.say(f"Auto Contrast step {step} on {where}. Click again for stronger; Undo for one step back.")
-        self._note_until = time.time() + 10
+        self.say(f"{kind} changed on {where}.   (Undo to bring it back)"); self._note_until = time.time() + 10
+
+    def page_job(self, title, fail, job):
+        """Run job(progress) on the open document (a page tool). Returns (its result, the copy before it for
+        Undo, whether there were unsaved changes before), or None after an error: the document is put back as it
+        was and fail is shown with the error."""
+        was_dirty, snap = self.dirty, self.snapshot()
+        self.config(cursor="watch")
+        try:
+            result = job(self.progress_to(title))
+        except Exception as e:
+            self.config(cursor=""); self.dirty = was_dirty
+            try: self.doc = pymupdf.open("pdf", snap[0])  # put the document back as it was
+            except Exception: pass
+            reset_cache(); self.reset()
+            self.error(title, f"{fail}:\n{e}"); return None
+        self.config(cursor="")
+        return result, snap, was_dirty
 
     def remove_watermark(self):
         """Remove Watermark: pages chosen like in Delete (one page, ranges, several, or all)."""
@@ -7091,18 +7119,10 @@ class App(tk.Tk):
                                     allow_all=True, verb="remove watermarks from", plain="Remove")
             if not chosen: return
         pages = [p - 1 for p in chosen]
-        was_dirty, snap = self.dirty, self.snapshot()
-        self.config(cursor="watch")
-        progress = self.progress_to("Remove Watermark")
-        try:
-            hit, total = remove_watermarks(self.doc, pages, progress)
-        except Exception as e:
-            self.config(cursor=""); self.dirty = was_dirty
-            try: self.doc = pymupdf.open("pdf", snap[0])
-            except Exception: pass
-            reset_cache(); self.reset()
-            return self.error("Remove Watermark", f"Could not remove the watermark:\n{e}")
-        self.config(cursor="")
+        got = self.page_job("Remove Watermark", "Could not remove the watermark",
+                            lambda progress: remove_watermarks(self.doc, pages, progress))
+        if not got: return
+        (hit, total), snap, was_dirty = got
         if not hit:
             self.dirty = was_dirty
             where = "this page" if len(pages) == 1 else "these pages"
