@@ -4562,7 +4562,7 @@ class App(tk.Tk):
                          lightcolor="#DDD7D8", darkcolor="#DDD7D8", arrowcolor=MUTED, gripcount=0, arrowsize=14, relief="flat")
             st.map(f"{o}.TScrollbar", background=[("pressed", "#B5AEAF"), ("active", "#C9C2C3")])
             st.configure(f"View.{o}.TScrollbar", background="#5C5758", troughcolor="#2F2B2C", bordercolor="#2F2B2C",
-                         lightcolor="#5C5758", darkcolor="#5C5758", arrowcolor="#B5AEAF", gripcount=0, arrowsize=22,
+                         lightcolor="#5C5758", darkcolor="#5C5758", arrowcolor="#B5AEAF", gripcount=0, arrowsize=16,
                          relief="flat")                    # ... and dark ones beside the page view
             st.map(f"View.{o}.TScrollbar", background=[("pressed", "#8A8485"), ("active", "#736D6E")])
 
