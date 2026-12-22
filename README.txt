@@ -90,7 +90,8 @@ USING IT
   EDIT
   - Add Text: click the button, click on the page where the text should sit (the lines snap to
     nearby text), type it and choose font, size and colour. The fonts the document uses most are
-    at the top of the font list. To make single words bold, italic, underlined or coloured, select
+    at the top of the font list. Weights other than Regular and Bold have their own entry, as in
+    Word (Suisse Int'l Medium, Inter Light); B gives that family's Bold. To make single words bold, italic, underlined or coloured, select
     them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
     The text box shows the text in the chosen font and at the size it will have on the page at the
     current zoom. The up and down arrow keys change the font one by one and the text shows each one at

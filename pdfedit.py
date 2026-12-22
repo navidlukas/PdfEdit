@@ -148,6 +148,10 @@ def build_index():
                                 variable="fvar" in tt))
                         except Exception:
                             pass
+    plain = {e["famname"] for e in found if weight_step(e["weight"]) in (400, 700) or e["variable"]}
+    for e in found:                                        # the font list's names: a family with Regular or Bold
+        fam = e["famname"]                                 # gives its other weights their own entry
+        e["listname"] = fam and (list_name(fam, e["weight"]) if fam in plain and not e["variable"] else fam)
     return found
 
 def readable_name(get, filename, os2, tt):
@@ -434,8 +438,18 @@ def pick_font(doc, page, span, text):
 WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium",
                 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black"}
 
+def weight_step(weight):
+    """A font weight rounded to its step: 100 (Thin) ... 400 (Regular) ... 900 (Black)."""
+    return min(900, max(100, int(round(weight / 100.0)) * 100))
+
+def list_name(family, weight):
+    """The font list's name for a family at a weight: Regular and Bold under the family name (B switches between
+    them); other weights get their own entry, as in Word ('Suisse Int'l Medium'), unless the name has one."""
+    w = weight_step(weight)
+    return family if w in (400, 700) or family_of(family) != norm(family) else f"{family} {WEIGHT_NAMES[w]}"
+
 def style_name(weight, italic):
-    w = WEIGHT_NAMES[min(900, max(100, int(round(weight / 100.0)) * 100))]
+    w = WEIGHT_NAMES[weight_step(weight)]
     return (w + " Italic").replace("Regular Italic", "Italic") if italic else w
 
 def wanted_label(span):
@@ -570,7 +584,7 @@ def edit_span(doc, pno, span, text, shift=None):
 
 def font_families():
     """Names of the font families in the fonts folder and installed on the computer, sorted."""
-    return sorted({e.get("famname") or e["display"] for e in font_index() if e.get("famname")}, key=str.lower)
+    return sorted({e["listname"] for e in font_index() if e.get("listname")}, key=str.lower)
 
 DOC_FONTS = {}       # font list names of fonts found only inside the open PDF -> dict(doc, styles {(bold, italic): (xref, name)})
 _extra_previews = {} # such a font, made usable by the window (Windows) -> (family name for Tk, False)
@@ -584,11 +598,12 @@ def stored_font_name(doc, xref):
         if not buf: return None
         if ext in ("ttf", "otf"):
             from fontTools.ttLib import TTFont
-            tt = TTFont(BytesIO(buf), lazy=True); get = lambda k: tt["name"].getDebugName(k) or ""
-            fam = get(16) or get(1)
+            tt = TTFont(BytesIO(buf), lazy=True); get = lambda k: re.sub(r"^[A-Z]{6}\+", "", tt["name"].getDebugName(k) or "")
+            fam = get(16) or get(1)                        # (a subset's names can carry its 'ABCDEF+' tag too)
             os2 = tt["OS/2"] if "OS/2" in tt else None
             sub = (get(17) or get(2)).lower()
-            bold = (os2.usWeightClass >= 600) if os2 else "bold" in sub
+            if os2 and fam: fam = list_name(fam, os2.usWeightClass)   # Medium, Light...: as in the font list
+            bold = weight_step(os2.usWeightClass) == 700 if os2 else "bold" in sub
             italic = bool(os2 and os2.fsSelection & 1) or "italic" in sub or "oblique" in sub
             return (fam, bold, italic) if fam else None
         if ext == "cff":
@@ -627,7 +642,9 @@ def doc_fonts(doc, top=3, max_pages=40):
                     k = len(sp["text"].replace(" ", ""))
                     if not k: continue
                     name = re.sub(r"^[A-Z]{6}\+", "", sp["font"])
-                    got = real.get(norm(name)) or by_family.get(family_of(name))   # (written with or without - and spaces)
+                    short = min((k for k in real if same_name(k, name)), key=lambda k: abs(len(k) - len(norm(name))), default=None)
+                    got = real.get(norm(name)) or real.get(short) or by_family.get(family_of(name))   # (written with or
+                                                    # without - and spaces, or shortened: 'Medium Regu', the closest)
                     if got:
                         fam, bo, it, xref = got
                         if xref != real.get(norm(name), (0, 0, 0, None))[3]:    # found by family: style from the name
@@ -640,7 +657,7 @@ def doc_fonts(doc, top=3, max_pages=40):
                     sample.setdefault(fam, (name, sp.get("flags", 0)))
     installed = {}
     for e in font_index():
-        if e.get("famname"): installed.setdefault(norm(e["famname"]), e["famname"])
+        if e.get("listname"): installed.setdefault(norm(e["listname"]), e["listname"])
     out, seen = [], set()
     for fam in sorted(count, key=lambda f: -count[f]):
         if norm(fam) in installed:                       # on this computer: its installed name
@@ -648,7 +665,7 @@ def doc_fonts(doc, top=3, max_pages=40):
         else:
             f, e = find_font(*sample[fam])
             if f and e and e.get("famname") and family_of(e["famname"]) == family_of(fam):
-                label, kind = e["famname"], "pc"
+                label, kind = e["listname"], "pc"
             elif fam in styles:                          # only stored in the PDF
                 label, kind = f"{fam}  (in this PDF)", "pdf"
                 DOC_FONTS[label] = dict(doc=doc, styles=styles[fam])
@@ -698,8 +715,10 @@ def font_for(family, bold, italic):
         got = pdf_font_for(family, bold, italic)
         if got: return got
         family = family.split("  (")[0]
-    want_w = 700 if bold else 400
-    cands = [e for e in font_index() if (e.get("famname") or "") == family]
+    named = [e for e in font_index() if e.get("listname") == family]   # 'Suisse Int'l' or 'Suisse Int'l Medium'
+    base = min((e["weight"] for e in named if not e["italic"]), key=lambda w: abs(w - 400), default=400)
+    want_w = 700 if bold and base < 600 else base                   # (B: Medium -> Bold too)
+    cands = [e for e in font_index() if named and e.get("famname") == named[0]["famname"]]
     for e in sorted(cands, key=lambda e: (abs(e["weight"] - want_w) + 300 * (e["italic"] != italic), e["variable"], e["rank"])):
         f = load_font(e)
         if f: return f, e["display"]
@@ -789,7 +808,7 @@ def restyle_span(doc, pno, span, lines, size, rgb, family=None):
     text = "".join(t for line in lines for t, *_ in line)
     found = find_font(span["font"], span.get("flags", 0))[1]           # (a piece's own colour wins over rgb)
     own = not family
-    family = family or (found.get("famname") if found else None) or span["font"]
+    family = family or (found.get("listname") if found else None) or span["font"]
     fonts = {}
     def pick(bo, it):
         if (bo, it) not in fonts:
@@ -3808,8 +3827,8 @@ def style_window(win, remove_icon=True):
 def family_previews():
     """For each font family: (name Tk can draw it with, symbol font?) - from the first font file of the family."""
     out = {}
-    for e in font_index():
-        f = e.get("famname")
+    for e in sorted(font_index(), key=lambda e: e["italic"]):   # (an upright face of each entry first)
+        f = e.get("listname")
         if f and f not in out: out[f] = (e.get("gdi") or f, e.get("symbol", False))
     out.update(_extra_previews)
     return out
@@ -6264,7 +6283,7 @@ class App(tk.Tk):
                             colour=rgb0)
         box.frame.pack(fill="x", padx=20)
         found = find_font(s["font"], s.get("flags", 0))[1]
-        cur_name = (found.get("famname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
+        cur_name = (found.get("listname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
         current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
         top = [f for f, _ in self.document_fonts() if f != cur_name]   # then the fonts this document uses most
         families = [current] + top + [None] + [f for f in (font_families() or []) if f != cur_name and f not in top]
