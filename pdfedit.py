@@ -2828,6 +2828,22 @@ def adjust_tones(im, kind, amount, levels=None):
         out = Image.composite(out, ImageEnhance.Color(out).enhance(1 + 0.3 * a), keep)
     return out
 
+def auto_enhance(im):
+    """Auto Enhance: a colour cast taken out (the light parts, like paper, made neutral: a yellow indoor or blue
+    shade tint), then Auto Contrast and Auto Brightness."""
+    from PIL import ImageStat
+    if im.mode == "RGB":
+        lum = im.convert("L"); hist = lum.histogram(); total, acc, cut = sum(hist), 0, 255
+        for v in range(255, -1, -1):                       # the lightest tenth of the picture
+            acc += hist[v]
+            if acc >= total * 0.1: cut = v; break
+        light = ImageStat.Stat(im, lum.point(lambda v: 255 if v >= cut else 0)).mean
+        if min(light) > 0 and max(light) / min(light) < 1.6:   # (a strongly coloured picture has no cast to take out)
+            gain = [min(1.4, max(light) / c) for c in light]
+            im = im.point([min(255, round(v * g)) for g in gain for v in range(256)])
+    im = adjust_tones(im, "Contrast", 0, tone_levels(im))
+    return adjust_tones(im, "Brightness", 0, tone_levels(im))
+
 # ---------- Remove Watermark ----------
 WM_BIG_TEXT = 36        # pt: slanted text at least this big, and pale, counts as a watermark (e.g. a grey "DRAFT")
 WM_SHAPES = 5           # see-through shapes in at most 2 colours, at least this many: lettering turned into outlines
@@ -4001,6 +4017,7 @@ TOOL_ICONS = {
     "Auto Rotate": "M4 12a8 8 0 0 1 14-5l2 2M20 12a8 8 0 0 1-14 5l-2-2M20 4v5h-5M4 20v-5h5",
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
+    "Auto Enhance": "M4 20L14 10M16 3v4M14 5h4M20 9v3M18.5 10.5h3M9.5 3v2M8.5 4h2",
     "Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
     "Brightness": "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
@@ -4232,7 +4249,7 @@ def badge_icon(kind, px):
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
-    ("Quality", ("Clean Background", "Contrast", "Brightness", "Greyscale", "Black & White", "Shrink", "Downsample")),
+    ("Quality", ("Clean Background", "Auto Enhance", "Contrast", "Brightness", "Greyscale", "Black & White", "Shrink", "Downsample")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
@@ -4248,7 +4265,7 @@ TIPS = {
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
-    "section Quality": "How it looks and how big the file is: Clean Background, Contrast, Brightness, Greyscale, Black & White, Shrink and Downsample.",
+    "section Quality": "How it looks and how big the file is: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White, Shrink and Downsample.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
@@ -4257,6 +4274,8 @@ TIPS = {
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
+    "Auto Enhance": "Make photos and pictures look better in one click: a colour cast taken out, then the best "
+                    "contrast and brightness. Undo brings them back.",
     "Contrast": "More or less contrast in scans and pictures, with a preview: faded text darker and colours "
                 "stronger. Auto first uses the full range, from black ink to white paper.",
     "Brightness": "Make scans and pictures lighter or darker, with a preview. Auto first makes the paper white.",
@@ -5781,7 +5800,7 @@ class App(tk.Tk):
             menu.add_separator()
             for kind in ("Greyscale", "Black & White"):
                 menu.add_command(label=kind, command=lambda k=kind: self.picture_colour(i, s, k))
-            for kind in ("Contrast", "Brightness"):
+            for kind in ("Auto Enhance", "Contrast", "Brightness"):
                 menu.add_command(label=kind, command=lambda k=kind: self.picture_tones(i, s, k))
             menu.add_command(label="Hue", command=lambda: self.hue(i, s))
         if s:
@@ -5892,7 +5911,8 @@ class App(tk.Tk):
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
-                "Clean Background": self.clean_background, "Contrast": lambda: self.page_tones("Contrast"),
+                "Clean Background": self.clean_background, "Auto Enhance": lambda: self.page_tones("Auto Enhance"),
+                "Contrast": lambda: self.page_tones("Contrast"),
                 "Brightness": lambda: self.page_tones("Brightness"),
                 "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
                 "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
@@ -7055,37 +7075,47 @@ class App(tk.Tk):
         def reset(): amount.value = 0; auto.set(True); auto_changed()
         return self.picture_window_buttons(w, "Apply", reset, lambda: (amount.value, auto.get()), amount)
 
+    def tone_change(self, kind, res):
+        """change(picture, dpi) for Auto Enhance, or Contrast / Brightness as set in tone_window (res)."""
+        if kind == "Auto Enhance": return lambda p, dpi: auto_enhance(p)
+        return lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p))
+
     def picture_tones(self, i, pic, kind):
-        """Contrast or Brightness (right-click on a picture)."""
+        """Auto Enhance (at once), or Contrast or Brightness (a window first), on one picture (right-click)."""
         if not self.tool_ready(): return
         got = picture_pixels(self.doc, pic["xref"])
         if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
-        res = self.tone_window(kind, None, *got[:2])
-        if res: self.change_one_picture(i, kind, f"{kind} of the picture changed.", lambda: change_picture(
-            self.doc, self.doc[i], pic["xref"], lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p)), 88))
+        res = kind == "Auto Enhance" or self.tone_window(kind, None, *got[:2])
+        if res: self.change_one_picture(i, kind, "Picture enhanced." if kind == "Auto Enhance" else f"{kind} of the "
+                                        "picture changed.", lambda: change_picture(self.doc, self.doc[i], pic["xref"],
+                                                                                   self.tone_change(kind, res), 88))
 
     def page_tones(self, kind):
-        """Contrast or Brightness (tool panel): the window shows the biggest picture (the scan) of this page; then
-        which pages. Each picture gets its own Auto."""
+        """Auto Enhance, Contrast or Brightness (tool panel): for Contrast and Brightness, a window first that shows the
+        biggest picture (the scan) of this page; then which pages. Each picture gets its own Auto."""
         if not self.tool_ready(): return
         n, cur = len(self.doc), self.current(); page = self.doc[cur]
-        pics = [q for q in page_pictures(page) if abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect)]
-        got = pics and picture_pixels(self.doc, max(pics, key=lambda q: abs(q["bbox"] & page.rect))["xref"])
-        if not got: return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
-        res = self.tone_window(kind, f"Page {cur + 1}", *got[:2])
-        if not res: return
+        if kind == "Auto Enhance": res = None
+        else:
+            pics = [q for q in page_pictures(page) if abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect)]
+            got = pics and picture_pixels(self.doc, max(pics, key=lambda q: abs(q["bbox"] & page.rect))["xref"])
+            if not got: return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
+            res = self.tone_window(kind, f"Page {cur + 1}", *got[:2])
+            if not res: return
         if n == 1:
             chosen = [1]
         else:
             def action(k, every, pages):
                 return f"Change all {k} pages" if every else f"Change page {pages[0]}" if k == 1 else f"Change {k} pages"
-            chosen = self.ask_pages(kind, f"Which pages should get this {kind.lower()}?", action,
+            chosen = self.ask_pages(kind, "Which pages should be enhanced?" if kind == "Auto Enhance" else
+                                    f"Which pages should get this {kind.lower()}?", action,
                                     "Scans and pictures change; text stays as it is. Undo brings them back.",
                                     allow_all=True, verb="change", plain="Change")
             if not chosen: return
         pages = [p - 1 for p in chosen]
-        change = lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p))
-        got = self.page_job(kind, f"Could not change the {kind.lower()}",
+        change = self.tone_change(kind, res)
+        got = self.page_job(kind, "Could not enhance the pictures" if kind == "Auto Enhance" else
+                            f"Could not change the {kind.lower()}",
                             lambda progress: change_page_pictures(self.doc, pages, CONTRAST_MIN, change, 88, progress))
         if not got: return
         skipped, snap, was_dirty = got
@@ -7096,7 +7126,7 @@ class App(tk.Tk):
                             f" no scan or picture: {kind} changes pictures only.")
         self.checkpoint(snap); self.reset_keep_view()
         where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
-        self.say(f"{kind} changed on {where}.   (Undo to bring it back)"); self._note_until = time.time() + 10
+        self.say(f"{'Pictures enhanced' if kind == 'Auto Enhance' else kind + ' changed'} on {where}.   (Undo to bring it back)"); self._note_until = time.time() + 10
 
     def page_job(self, title, fail, job):
         """Run job(progress) on the open document (a page tool). Returns (its result, the copy before it for
