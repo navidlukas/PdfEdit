@@ -168,6 +168,9 @@ FILE MENU
       Convert to PDF     - Word documents (needs Microsoft Word), text files and images
       Combine PDF files  - select several PDFs; put them in order, then Combine
     The results open in PdfEdit unsaved; save them only if you want to keep them.
+    Images keep their full quality (a JPG is placed byte for byte). The page has the size the
+    image's dpi gives it; when that dpi is missing or wrong (a page under 2 or over 17 inches) the
+    image is fitted on A4 / Letter instead.
   - Text Size: the size of all text in PdfEdit (6 to 40, default 11).
 
 PASSWORD-PROTECTED PDFS

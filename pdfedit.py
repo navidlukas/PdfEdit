@@ -1947,9 +1947,18 @@ def text_to_pdf(src, out):
     clean_new_pdf(buf.getvalue(), out)
 
 def image_to_pdf(src, out):
-    """An image (every frame of a multi-page TIFF) as PDF pages, at the image's own size and quality."""
-    with pymupdf.open(src) as img:
-        clean_new_pdf(img.convert_to_pdf(), out)
+    """An image (every frame of a multi-page TIFF) as PDF pages, its pixels exactly as they are (a JPEG byte for
+    byte). The page has the size the image's dpi gives it; where that is no real size (a page under 2 or over 17
+    inches long, from a missing or wrong dpi) the page is the image fitted on A4 / Letter instead."""
+    with pymupdf.open(src) as img, pymupdf.open("pdf", img.convert_to_pdf()) as pdf:
+        doc, paper_rect = pymupdf.open(), paper()
+        for i, page in enumerate(pdf):
+            w, h = page.rect.width, page.rect.height
+            if 2 * 72 <= max(w, h) <= 17 * 72: doc.insert_pdf(pdf, from_page=i, to_page=i); continue
+            a, b = sorted((paper_rect.width, paper_rect.height))[::1 if w <= h else -1]
+            f = min(a / w, b / h)
+            doc.new_page(width=w * f, height=h * f).show_pdf_page(pymupdf.Rect(0, 0, w * f, h * f), pdf, i)
+        clean_new_pdf(doc.tobytes(), out)
 
 def word_installed():
     if sys.platform != "win32": return False
