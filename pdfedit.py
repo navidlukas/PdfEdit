@@ -3917,9 +3917,10 @@ class FontPicker(tk.Frame):
             wdg.bind("<MouseWheel>", lambda e: self.scroll("scroll", -1 if e.delta > 0 else 1, "units"))
             wdg.bind("<Button-4>", lambda e: self.scroll("scroll", -1, "units"))
             wdg.bind("<Button-5>", lambda e: self.scroll("scroll", 1, "units"))
-        p.bind("<Up>", lambda e: self.set_hot(self.hot - 1, step=-1)); p.bind("<Down>", lambda e: self.set_hot(self.hot + 1, step=1))
-        p.bind("<Prior>", lambda e: self.set_hot(self.hot - self.rows)); p.bind("<Next>", lambda e: self.set_hot(self.hot + self.rows))
-        p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: self.close())
+        self.was = self.var.get()                          # (Esc goes back to it)
+        p.bind("<Up>", lambda e: self.key_to(self.hot - 1, -1)); p.bind("<Down>", lambda e: self.key_to(self.hot + 1, 1))
+        p.bind("<Prior>", lambda e: self.key_to(self.hot - self.rows)); p.bind("<Next>", lambda e: self.key_to(self.hot + self.rows))
+        p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: (self.var.set(self.was), self.close()))
         p.bind("<Key>", self.jump)
         p.bind("<Button-1>", lambda e: self.close() if e.widget is p else None)    # a click outside the list
         self.old_grab = top.grab_current()
@@ -3971,6 +3972,10 @@ class FontPicker(tk.Frame):
             elif (k + 1) * rh > top_ + h: self.cv.yview_moveto(((k + 1) * rh - h) / (rh * len(self.values)))
         self.draw(); self.paint_hot()
 
+    def key_to(self, k, step=1):
+        """The keys move through the list and the font is chosen as they go (the text shows it at once)."""
+        self.set_hot(k, step=step); self.var.set(self.values[self.hot])
+
     def jump(self, e):
         """Typing a letter goes to the next font starting with it."""
         c = (e.char or "").lower()
@@ -3978,7 +3983,7 @@ class FontPicker(tk.Frame):
         n = len(self.values)
         for d in range(1, n + 1):
             k = (self.hot + d) % n
-            if self.values[k] and self.values[k].lower().startswith(c): return self.set_hot(k)
+            if self.values[k] and self.values[k].lower().startswith(c): return self.key_to(k)
 
     def choose(self, k):
         if 0 <= k < len(self.values):
@@ -6235,7 +6240,7 @@ class App(tk.Tk):
         self.text_window_top(d, "Edit the text")
         box = self.rich_box(d, start_runs or [(s["text"], ob, oi, False, rgb0)], height=4, width=max(46, len(s["text"]) + 5),
                             colour=rgb0)
-        box.tb.pack(fill="x", padx=20)
+        box.frame.pack(fill="x", padx=20)
         found = find_font(s["font"], s.get("flags", 0))[1]
         cur_name = (found.get("famname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
         current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
@@ -7271,15 +7276,17 @@ class App(tk.Tk):
         pieces (text, bold, italic, underline, colour), line by line)."""
         from tkinter import colorchooser
         app = self
-        tb = tk.Text(d, width=width, height=height, font=self.ui_font, wrap="word", relief="solid", bd=1, undo=True)
+        frame = tk.Frame(d, width=self.ui_font.measure("0") * width + 12,     # a fixed size: big letters scroll in it
+                         height=self.ui_font.metrics("linespace") * height + 12)
+        frame.pack_propagate(False)
+        tb = tk.Text(frame, font=self.ui_font, wrap="word", relief="solid", bd=1, undo=True); tb.pack(fill="both", expand=True)
         base = self.ui_font.actual(); fam_, size_ = base["family"], base["size"]   # (Font(font=..) ignores weight / slant)
         f_b = tkfont.Font(family=fam_, size=size_, weight="bold"); f_i = tkfont.Font(family=fam_, size=size_, slant="italic")
         f_u = tkfont.Font(family=fam_, size=size_, underline=True)
         t_n, t_b, t_i, t_bi = (tkfont.Font(family=fam_, size=size_, weight=w, slant=sl) for w, sl in
                                (("normal", "roman"), ("bold", "roman"), ("normal", "italic"), ("bold", "italic")))
-        tb.config(font=t_n)                                # the text box shows the chosen font (set_family)
+        tb.config(font=t_n)                                # the text box shows the chosen font (set_look)
         tb.tag_config("show_b", font=t_b); tb.tag_config("show_i", font=t_i); tb.tag_config("show_bi", font=t_bi)
-        tb.tag_config("u", underline=True)
         def hexof(c): return "#%02x%02x%02x" % tuple(round(v * 255) for v in c)
         def same(a, b): return all(abs(x - y) < 0.01 for x, y in zip(a, b))
         def ctag(c):                                       # one tag per colour, showing it in the box
@@ -7297,7 +7304,7 @@ class App(tk.Tk):
                 if on: tb.tag_add(k, start, "end-1c")
             tb.tag_add(ctag(col), start, "end-1c")
         class Box: pass
-        box = Box(); box.tb = tb; box.on_colour = None           # on_colour: called after a colour is chosen
+        box = Box(); box.tb = tb; box.frame = frame; box.on_colour = None           # on_colour: called after a colour is chosen
         typing = {"b": False, "i": False, "u": False, "colour": tuple(colour)}; btns = {}; paints = []
         def sel_chars():
             a_, b_ = tb.index("sel.first"), tb.index("sel.last"); out = []
@@ -7309,11 +7316,14 @@ class App(tk.Tk):
                 return next(iter(cols)) if len(cols) == 1 else None
             return typing["colour"]
         def refresh(*_):
-            for t in ("show_b", "show_i", "show_bi"): tb.tag_remove(t, "1.0", "end")
+            for t in ("show_b", "show_i", "show_bi") + tuple(t for t in tb.tag_names() if t.startswith("show_u")):
+                tb.tag_remove(t, "1.0", "end")
             idx = "1.0"
             while tb.compare(idx, "<", "end-1c"):
                 tags = tb.tag_names(idx); bo, it = "b" in tags, "i" in tags
                 if bo or it: tb.tag_add("show_bi" if bo and it else "show_b" if bo else "show_i", idx)
+                if "u" in tags:                            # underlined in the letters' own colour
+                    hx = hexof(colour_at(idx)); tb.tag_config("show_u" + hx, underline=True, underlinefg=hx); tb.tag_add("show_u" + hx, idx)
                 idx = tb.index(f"{idx}+1c")
             for k, w in btns.items():                      # a button looks pressed while its style is on
                 on = all(k in tb.tag_names(i) for i in sel_chars()) if tb.tag_ranges("sel") else typing[k]
@@ -7399,10 +7409,13 @@ class App(tk.Tk):
             out.append(line)
             while out and not any(t.strip() for t, *_ in out[-1]): out.pop()       # no empty lines at the end
             return out
-        def set_family(tk_family):
-            """Show the text in this font (a family Tk knows; None = the normal window font)."""
-            for f in (t_n, t_b, t_i, t_bi): f.config(family=tk_family or fam_, size=size_ + (2 if tk_family else 0))
-        box.buttons, box.colours, box.lines, box.refresh, box.set_family = buttons, colours, lines, refresh, set_family
+        look = {"family": None, "pt": None}
+        def set_look(**k):
+            """Show the text in this font (family: one Tk knows; None = the normal window font) and at this size
+            (pt: as big as it will be on the page at the current zoom)."""
+            look.update(k); px = -max(5, round(look["pt"] * app.zoom)) if look["pt"] else size_ + 2
+            for f in (t_n, t_b, t_i, t_bi): f.config(family=look["family"] or fam_, size=px)
+        box.buttons, box.colours, box.lines, box.refresh, box.set_look = buttons, colours, lines, refresh, set_look
         box.typing_colour = lambda: typing["colour"]
         return box
 
@@ -7414,10 +7427,15 @@ class App(tk.Tk):
         fam = tk.StringVar(d, value=family)
         cb = FontPicker(row, fam, families, self.ui_font, first or {}, width=min(32, max(22, len(family) + 1)))
         cb.pack(side="left", padx=(6, 14))
-        show = lambda *a: box.set_family(cb.tk_family(fam.get()))   # the text box shows the chosen font
+        show = lambda *a: box.set_look(family=cb.tk_family(fam.get()))   # the text box shows the chosen font
         fam.trace_add("write", show); show()
         tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
         size = tk.StringVar(d, value=size_value)
+        def show_size(*_):                                 # ... and its size, as on the page at this zoom
+            try: n = float(size.get().replace(",", "."))
+            except ValueError: return
+            if 4 <= n <= 200: box.set_look(pt=n)
+        size.trace_add("write", show_size); show_size()
         tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
         sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
         crow = box.colours(d); crow.pack(fill="x", padx=20, pady=(12, 0))
@@ -7448,7 +7466,7 @@ class App(tk.Tk):
         prev = getattr(self, "add_prefs", None) or {}
         d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
         self.text_window_top(d, "What should the text say?")
-        box = self.rich_box(d, colour=prev.get("rgb", (0, 0, 0))); box.tb.pack(fill="x", padx=20)
+        box = self.rich_box(d, colour=prev.get("rgb", (0, 0, 0))); box.frame.pack(fill="x", padx=20)
         everything = font_families() or ["Helvetica", "Times", "Courier"]
         top = [f for f, _ in self.document_fonts()]           # the fonts this document uses most, then a line
         families = top + [None] + [f for f in everything if f not in top] if top else everything
