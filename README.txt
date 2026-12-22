@@ -61,12 +61,14 @@ USING IT
     background to remove a particular colour instead (a logo on a coloured box). Soft edges keeps
     ink smooth; "Also inside closed shapes" clears the middle of letters like o, a, e. The picture's
     pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
+    Greyscale, Black & White, Auto Enhance, Contrast and Brightness open in the tool panel (see
+    "Tools in the panel" below): the picture shows the change on the page before you apply it.
     Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
     uneven light, like a photographed signature, is evened out first so the paper stays clean).
-    Auto Enhance: in one click, uneven light evened out on a photographed page or signature, a
+    Auto Enhance: uneven light evened out on a photographed page or signature, a
     colour cast taken out (yellow indoor light, blue shade), then the best contrast and brightness,
     keeping each colour natural (a real photo keeps its light and shadows). Undo brings it back.
-    Contrast, Brightness: with a preview, either Auto (the app decides: Contrast stretches the
+    Contrast, Brightness: either Auto (the app decides: Contrast stretches the
     picture from black ink to white paper; Brightness makes the paper white and lifts a dark
     picture) or the slider (Less - More, Darker - Lighter) to set it yourself.
     Hue: turns the picture's colours round the colour wheel, with a preview; the slider is marked
@@ -138,17 +140,21 @@ USING IT
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay. Pages chosen like in Delete.
-  - Auto Enhance: photos and pictures made to look better in one click (uneven light evened out on
-    photographed pages, colour cast taken out, then the best contrast and brightness); pages chosen
-    like in Delete.
-  - Contrast: more or less contrast in scans and pictures (faded text darker, colours stronger),
-    with a preview of this page's scan: Auto (the full range, black ink to white paper) or the
-    slider; then which pages. With Auto each picture gets its own.
+  - Tools in the panel: Auto Enhance, Contrast, Brightness, Greyscale and Black & White open in
+    the tool panel, which widens to about a third of the window (more with a larger File > Text
+    Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
+    usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
+    with the original" to see it as it was. Pages: this page, all pages, or the pages you type.
+    Apply (or Enter) makes the change; Cancel, Esc or "< Tools" closes it with nothing changed.
+  - Auto Enhance: photos and pictures made to look better (uneven light evened out on
+    photographed pages, colour cast taken out, then the best contrast and brightness).
+  - Contrast: more or less contrast in scans and pictures (faded text darker, colours stronger):
+    Auto (the full range, black ink to white paper) or the slider. With Auto each picture gets its own.
   - Brightness: scans and pictures lighter or darker, the same way; Auto makes the paper white and
     lifts dark pictures.
-  - Greyscale: text, drawings and pictures become shades of grey (pages chosen like in Delete).
+  - Greyscale: text, drawings and pictures become shades of grey.
   - Black & White: text and lines become pure black on white, pictures black and white - scans
-    like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.
+    like a crisp photocopy, photos as fine dots. Files get much smaller.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
   - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit

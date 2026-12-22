@@ -2796,6 +2796,28 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress):
         progress(f"Page {k} / {len(pages)}\u2026")
     return skipped
 
+def preview_copy(doc, i, xref, zoom):
+    """A one-page copy of page i, to show a change on quickly: its pictures that are bigger than they show at zoom
+    are made that size. Returns (the copy, as bytes; its xref of picture xref, or None; zoom)."""
+    from PIL import Image
+    tmp = pymupdf.open(); tmp.insert_pdf(doc, from_page=i, to_page=i)
+    page = tmp[0]
+    olds, news = doc[i].get_images(full=True), page.get_images(full=True)
+    x = next((n[0] for o, n in zip(olds, news) if o[0] == xref and o[7] == n[7]), None)   # (copied in the same order)
+    for im in news:
+        try:
+            rects = page.get_image_rects(im[0])
+            need = max((max(r.width, r.height) for r in rects), default=0) * zoom
+            if not need or max(im[2], im[3]) <= need * 1.25: continue
+            got = picture_pixels(tmp, im[0])
+            if not got: continue
+            pic, _, jpeg = got; f = need / max(pic.size)
+            _set_image_pixels(tmp, im[0], pic.resize((max(1, round(pic.width * f)), max(1, round(pic.height * f))),
+                                                     Image.LANCZOS), jpeg, False, quality=90)
+        except Exception:
+            continue                                      # (shown as it is)
+    return tmp.tobytes(), x, zoom
+
 def change_picture(doc, page, xref, change, quality):
     """change(picture, dpi) -> new picture (RGB or L) for one picture of this page (a picture shared with other
     pages gets its own copy first: they keep theirs). Returns False for pictures that can't be changed."""
@@ -4386,6 +4408,8 @@ TOOL_SECTIONS = (                                          # the floating tool p
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
 TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
+EDIT_SHARE, EDIT_MAX = 0.35, 0.5   # a tool open in the panel: this share of the window (at the default text size; it
+                                   # grows with File > Text Size), at most EDIT_MAX
 
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
@@ -4395,8 +4419,8 @@ TIPS = {
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
-    "Greyscale": "Turn text, drawings and pictures into shades of grey: this page or all pages.",
-    "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: this page or all pages.",
+    "Greyscale": "Turn text, drawings and pictures into shades of grey: see it on the page first, then this page or all pages.",
+    "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: see it on the page first, then this page or all pages.",
     "section Quality": "How it looks and how big the file is: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White, Shrink and Downsample.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
@@ -4406,11 +4430,11 @@ TIPS = {
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
-    "Auto Enhance": "Make photos and pictures look better in one click: a colour cast taken out, then the best "
-                    "contrast and brightness. Undo brings them back.",
-    "Contrast": "More or less contrast in scans and pictures, with a preview: faded text darker and colours "
-                "stronger. Auto first uses the full range, from black ink to white paper.",
-    "Brightness": "Make scans and pictures lighter or darker, with a preview. Auto first makes the paper white.",
+    "Auto Enhance": "Make photos and pictures look better: a colour cast taken out, then the best contrast and "
+                    "brightness. You see it on the page before you apply it.",
+    "Contrast": "More or less contrast in scans and pictures, shown on the page as you set it: faded text darker "
+                "and colours stronger. Auto first uses the full range, from black ink to white paper.",
+    "Brightness": "Make scans and pictures lighter or darker, shown on the page as you set it. Auto first makes the paper white.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
@@ -4573,7 +4597,7 @@ class App(tk.Tk):
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
         self.build_hint()
         self.build_tools()
-        self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: self.draw()); self.cv.bind("<Button-1>", self.press)
+        self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: (self.edit and self.resize_tools(), self.draw())); self.cv.bind("<Button-1>", self.press)
         self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
         self.cv.bind("<MouseWheel>", self.wheel)
@@ -4606,6 +4630,7 @@ class App(tk.Tk):
         reset_cache()
         if self.erasing: self.erase_off()
         if not keep_zoom: self.zoom = self.actual; self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
+        self.end_edit()
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
@@ -4862,8 +4887,7 @@ class App(tk.Tk):
         self.ui_mono.configure(size=n); self.set_tk_fonts(n)
         self.size_bar()
         if self.tools_shown:                               # the open panel takes its new width
-            self.tools_w = self.tools_width(); self.tools.place_configure(width=self.tools_w)
-            self.place_hint(); self.relayout()
+            self.resize_tools(); self.place_hint(); self.relayout()
         if remember: save_setting("text_size", n)
 
     def ask_text_size(self):
@@ -5037,13 +5061,14 @@ class App(tk.Tk):
             if i < a - 2 or i > b + 2: del self.imgs[i]; self.cv.delete(f"img{i}")
         for i in range(a, b + 1):
             if i not in self.imgs or self.imgs[i][1] != self.zoom:
-                pix = self.doc[i].get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False)
+                pix = self.page_shown(i).get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False)
                 # PPM = raw pixels: Tk shows it almost instantly (PNG took 30-180 ms to pack and unpack per page)
                 self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), self.zoom, pix)   # pix: for smooth zooming
             if self.cv.find_withtag(f"img{i}"):
                 self.cv.itemconfigure(f"img{i}", image=self.imgs[i][0]); self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
             else:
                 self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
+        if self.edit: self.edit_follow()
         self.page_lbl.config(text=f"Page {self.current() + 1} / {len(self.doc)}")
         self.draw_zoom(f"{round(self.zoom / self.actual * 100)}%")
         if time.time() > self._note_until:               # don't hide a message that was just shown
@@ -5082,7 +5107,7 @@ class App(tk.Tk):
         when it is narrower. The scroll area is at least the window (pages shorter than it stay at the top:
         nothing to scroll, so Undo, the mouse wheel and redraws never move them). While the hint bar shows, the
         pages start below it (it covers nothing)."""
-        m, e = PAGE_MARGIN, self.tools_w if self.tools_pinned else TOOLS_EDGE
+        m, e = PAGE_MARGIN, self.tools_w if self.panel_held() else TOOLS_EDGE
         y = m + (self.hint.winfo_reqheight() if getattr(self, "hint_on", False) else 0)
         tops, lefts, sizes, maxw = [], [], [], 0
         for p in self.doc:
@@ -5496,6 +5521,7 @@ class App(tk.Tk):
         self.draw_locked()
 
     def apply_crop(self):
+        if self.edit: return self.edit.ok()               # (Enter: Apply of the tool open in the panel)
         L = self.locked
         if not L or not L["crop"]: return
         box = tuple(L["crop"])
@@ -5936,10 +5962,8 @@ class App(tk.Tk):
             menu.add_command(label="Downsample", command=lambda: self.downsample((i, s)))
             menu.add_command(label="Remove Background", command=lambda: self.remove_background(i, s))
             menu.add_separator()
-            for kind in ("Greyscale", "Black & White"):
-                menu.add_command(label=kind, command=lambda k=kind: self.picture_colour(i, s, k))
-            for kind in ("Auto Enhance", "Contrast", "Brightness"):
-                menu.add_command(label=kind, command=lambda k=kind: self.picture_tones(i, s, k))
+            for kind in ("Greyscale", "Black & White", "Auto Enhance", "Contrast", "Brightness"):
+                menu.add_command(label=kind, command=lambda k=kind: self.picture_tool(k, i, s))
             menu.add_command(label="Hue", command=lambda: self.hue(i, s))
         if s:
             menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
@@ -6031,7 +6055,7 @@ class App(tk.Tk):
     def place_hint(self):
         """The hint bar starts right of the tool panel when that is pinned open, else right of the edge strip."""
         if not getattr(self, "hint_on", False): return
-        x = self.tools_width() if getattr(self, "tools_pinned", False) else TOOLS_EDGE
+        x = self.tools_width() if self.panel_held() else TOOLS_EDGE
         self.hint.place(in_=self.cv, x=x, y=0, relwidth=1, width=-x)
         self.hint.lift(); self.tools.lift()
 
@@ -6097,6 +6121,7 @@ class App(tk.Tk):
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
         if not self.doc: return
+        if self.edit: return self.end_edit()
         if getattr(self, "picking", None): return self.picking["cancel"]()
         (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
             (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or \
@@ -6109,10 +6134,9 @@ class App(tk.Tk):
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
-                "Clean Background": self.clean_background, "Auto Enhance": lambda: self.page_tones("Auto Enhance"),
-                "Contrast": lambda: self.page_tones("Contrast"),
-                "Brightness": lambda: self.page_tones("Brightness"),
-                "Greyscale": lambda: self.convert_colour("gray"), "Black & White": lambda: self.convert_colour("bw"),
+                "Clean Background": self.clean_background, "Auto Enhance": lambda: self.picture_tool("Auto Enhance"),
+                "Contrast": lambda: self.picture_tool("Contrast"), "Brightness": lambda: self.picture_tool("Brightness"),
+                "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
         self.tool_icons = {}
@@ -6173,14 +6197,25 @@ class App(tk.Tk):
             w.bind("<Button-5>", lambda e: wheel(type("E", (), {"delta": -120})()))
             for c in w.winfo_children(): bind_wheel(c)
         bind_wheel(self.tools)
-        self.tools_shown, self.tools_x, self._tools_job, self.tools_w = False, None, None, 0
+        self.tools_shown, self.tools_x, self._tools_job, self.tools_w, self.edit = False, None, None, 0, None
         self.tools_pinned = bool(load_settings().get("tools_pinned"))
         self.paint_pin()
         if self.tools_pinned: self.after(50, lambda: self.show_tools(slide=False))
 
     def tools_width(self):
+        if self.edit:                                      # a tool open in the panel: a share of the window
+            k = self.ui_font.cget("size") / self.default_text_size
+            return round(self.winfo_width() * min(EDIT_MAX, EDIT_SHARE * k))
         self.tools_inner.update_idletasks()
         return self.tools_inner.winfo_reqwidth() + 24
+
+    def panel_held(self):
+        """The panel stays open (and the pages are laid out beside it): pinned, or a tool is open in it."""
+        return self.tools_pinned or bool(getattr(self, "edit", None))
+
+    def resize_tools(self):
+        """The open panel takes its width again (Text Size, the window's size, a tool opened or closed in it)."""
+        self.tools_w = self.tools_width(); self.tools.place_configure(width=self.tools_w)
 
     def show_tools(self, slide=True):
         """Slide the panel in over the page (the page stays exactly where it is)."""
@@ -6192,7 +6227,7 @@ class App(tk.Tk):
         self.watch_tools()
 
     def hide_tools(self, slide=True):
-        if not self.tools_shown or self.tools_pinned: return
+        if not self.tools_shown or self.panel_held(): return
         self.tools_shown = False
         w = self.tools_width()
         self.slide_tools(self.tools_x if self.tools_x is not None else 0, -w, w, slide)
@@ -6215,7 +6250,7 @@ class App(tk.Tk):
         if getattr(self, "_tools_watch", None): return
         def check():
             self._tools_watch = None
-            if not self.tools_shown or self.tools_pinned: return
+            if not self.tools_shown or self.panel_held(): return
             try:
                 mx, my = self.winfo_pointerxy()
                 x0, y0 = self.tools.winfo_rootx(), self.tools.winfo_rooty()
@@ -6564,12 +6599,15 @@ class App(tk.Tk):
     def tool_ready(self):
         """A tool starts: it needs an open PDF, and Erase mode and Transform / Crop end first."""
         if not self.doc: return False
+        self.end_edit()                                    # (another tool: the one open in the panel is cancelled)
         if self.erasing: self.erase_off()
         if self.locked: self.unlock()
         return True
 
     def checkpoint(self, snap=None):
-        """Remember the document as it is now (or snap, taken earlier) for Undo; a new change clears Redo."""
+        """Remember the document as it is now (or snap, taken earlier) for Undo; a new change clears Redo. (Any
+        change closes a tool open in the panel: what it shows would be out of date.)"""
+        self.end_edit()
         self.undo = (self.undo + [snap or self.snapshot()])[-HISTORY:]; self.redo = []
 
     def progress_to(self, title):
@@ -6590,6 +6628,7 @@ class App(tk.Tk):
     def step(self, src, dst, name):
         """Undo/Redo: swap the current document with a saved copy (up to HISTORY steps each way)."""
         if not src: return self.say(f"Nothing to {name.lower()}")
+        self.end_edit()
         dst.append(self.snapshot()); del dst[:-HISTORY]
         data, self.password = src.pop()                     # each copy remembers its own protection
         self.doc = pymupdf.open("pdf", data)
@@ -7023,6 +7062,233 @@ class App(tk.Tk):
                  f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
         self._note_until = time.time() + 12
 
+    # ---------- a tool open in the panel: its settings beside the page, the change shown on the page ----------
+    def edit_panel(self, title, sub, i, build, run, apply, pic=None, pages=False, main="Apply"):
+        """Open a tool in the panel (wider while it is open), for one picture (pic, on page i) or for pages (pages:
+        a Pages choice; the page in the middle of the view shows the change). build(body, changed) adds the tool's
+        settings to body, calls changed() after each change and returns the widget for the keyboard. run(doc, k, x)
+        makes the change on doc's page k (x: the picture's xref there); the page shown is a one-page copy with its
+        pictures at screen size, so it is quick. apply(pages) makes it for real (pages: 0-based; [i] for one picture).
+        Cancel, Esc, another tool, Undo or another document close it unchanged."""
+        self.end_edit()
+        n = len(self.doc)
+        e = self.edit = types.SimpleNamespace(i=i, pic=pic, run=run, follow=pages, base=None, shown=None, compare=False,
+                                              job=None, frame=tk.Frame(self.tools))
+        f = e.frame
+        back = tk.Label(f, text="\u2039  Tools", fg=MUTED, cursor="hand2", anchor="w")
+        back.pack(fill="x", padx=24, pady=(14, 0)); back.bind("<Button-1>", lambda ev: self.end_edit())
+        tk.Label(f, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(10, 0))
+        e.sub = tk.Label(f, text=sub, fg=MUTED, anchor="w", justify="left"); e.sub.pack(fill="x", padx=24, pady=(2, 0))
+        def changed():                                     # the page again, a moment after the last change
+            if e.job: self.after_cancel(e.job)
+            e.job = self.after(120, self.edit_preview)
+        body = tk.Frame(f); body.pack(fill="x")
+        focus = build(body, changed)
+        if not (pages and n > 1):
+            def chosen(): return [e.i]
+        else:                                # Pages: this page, all, or the pages typed
+            self.section(f, "Pages")
+            which, typed = tk.StringVar(f, value="this"), tk.StringVar(f)
+            for value, text in (("this", "This page"), ("all", f"All pages ({n})")):
+                tk.Radiobutton(f, text=text, variable=which, value=value, anchor="w").pack(fill="x", padx=24, pady=(0, 4))
+            row = tk.Frame(f); row.pack(fill="x", padx=24)
+            tk.Radiobutton(row, text="Pages", variable=which, value="some",
+                           command=lambda: entry.focus_set()).pack(side="left")
+            entry = tk.Entry(row, textvariable=typed, width=12); entry.pack(side="left", padx=(8, 0), ipady=1)
+            hint = tk.Label(row, text="e.g. 1-3, 7", fg="#777"); hint.pack(side="left", padx=(8, 0))
+            typed.trace_add("write", lambda *a: (which.set("some"), hint.config(text="e.g. 1-3, 7", fg="#777")))
+            def chosen():
+                if which.get() == "this": return [e.i]
+                if which.get() == "all": return list(range(n))
+                try: return [p - 1 for p in parse_pages(typed.get(), n, allow_all=True, verb="change")]
+                except ValueError as ex:
+                    hint.config(text=str(ex)[0].upper() + str(ex)[1:], fg=ERROR); entry.focus_set(); return None
+        hold = tk.Label(f, text="  Hold to compare with the original", fg=MUTED, anchor="w", compound="left", cursor="hand2",
+                        image=self.icon_image("original", MUTED))
+        hold.pack(fill="x", padx=24, pady=(18, 0))
+        def compare(on): e.compare = on; self.imgs.pop(e.i, None); self.show()
+        hold.bind("<ButtonPress-1>", lambda ev: compare(True)); hold.bind("<ButtonRelease-1>", lambda ev: compare(False))
+        def ok():                                          # (also Enter)
+            chosen_pages = chosen()
+            if chosen_pages: self.end_edit(); apply(chosen_pages)
+        e.ok = ok
+        bf = tk.Frame(f); bf.pack(side="bottom", fill="x", padx=24, pady=20)      # Cancel, then the main button
+        bf.columnconfigure((0, 1), weight=1, uniform="b")                          # (beside the page: nearest the mouse)
+        tk.Button(bf, text="Cancel", command=self.end_edit).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        b = tk.Button(bf, text=main, command=ok); b.primary = True; b.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.tools_inner.place_forget(); f.place(x=0, y=0, relwidth=1, relheight=1)
+        if self.tools_shown: self.resize_tools()
+        else: self.show_tools(slide=False)
+        self.place_hint()
+        wrap = self.tools_w - 48
+        for w in (f, *self.descendants(f)):                # notes wrap to the panel's width
+            if w.winfo_class() in ("Label", "Checkbutton") and w.cget("justify") == "left": w.config(wraplength=wrap)
+        self._theme(f, PANEL_BG)
+        self.relayout(); self.edit_preview()
+        (focus or b).focus_set()
+
+    def descendants(self, w):
+        for c in w.winfo_children(): yield c; yield from self.descendants(c)
+
+    def icon_image(self, name, colour):
+        """A tool icon (text height) as a Tk image, kept."""
+        px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
+        key = (name, colour, px)
+        if key not in self.tool_icons: self.tool_icons[key] = tk.PhotoImage(data=tool_icon(name, px, colour))
+        return self.tool_icons[key]
+
+    def edit_slider(self, parent, value, marks, command, **kw):
+        """A Slider as wide as the open panel allows."""
+        F, B = self.ui_font, self.ui_bold
+        room = B.measure("+100") + round(8 * max(1.0, F.metrics("linespace") / 17)) + 4
+        s = Slider(parent, F, B, value, marks, command, chars=(self.tools_width() - 48 - room) / F.measure("0"), **kw)
+        s.pack(anchor="w", padx=24); return s
+
+    def end_edit(self):
+        """Close the tool open in the panel (nothing changes): the tool list again, the page as it is."""
+        e = getattr(self, "edit", None)
+        if not e: return
+        self.edit = None
+        if e.job: self.after_cancel(e.job)
+        e.frame.destroy(); self.cv.delete("editframe")
+        self.tools_inner.place(x=0, y=self.tools_scroll, relwidth=1)
+        if self.tools_pinned: self.resize_tools()
+        else: self.hide_tools(slide=False)
+        self.place_hint()
+        self.imgs.pop(e.i, None); self.relayout()
+
+    def page_shown(self, i):
+        """Page i as it shows: with the change of the tool open in the panel (unless Hold to compare is held)."""
+        e = self.edit
+        return e.shown[0] if e and e.shown and e.i == i and not e.compare else self.doc[i]
+
+    def edit_follow(self):
+        """(After each redraw) a page tool follows the page in the middle of the view; a sharper copy of the page
+        once zoomed in further; one picture keeps its dashed frame."""
+        e = self.edit
+        if e.follow and self.current() != e.i:
+            self.imgs.pop(e.i, None); e.i, e.base = self.current(), None
+            self.after_idle(self.edit_preview)
+        elif e.base and self.zoom > e.base[2] * 1.01 and not e.job:
+            e.base = None; e.job = self.after(120, self.edit_preview)
+        self.cv.delete("editframe")
+        if e.pic:
+            q = self.item_quad(e.i, e.pic)
+            self.cv.create_polygon(*[v for pt in q for v in pt], outline=FRAME_BLUE, fill="", width=2, dash=(6, 3),
+                                   tags="editframe")
+
+    def edit_preview(self):
+        """Show the open tool's change on its page: made on a one-page copy (its pictures at screen size)."""
+        e = self.edit
+        if not e: return
+        e.job = None
+        if e.follow: e.sub.config(text=f"Page {e.i + 1}")
+        if not e.base: e.base = preview_copy(self.doc, e.i, e.pic and e.pic["xref"], self.zoom)
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            doc = pymupdf.open("pdf", e.base[0])
+            e.run(doc, 0, e.base[1])
+            e.shown = doc
+        except Exception:
+            e.shown = None                                 # (the page as it is)
+        finally:
+            self.config(cursor="")
+        self.imgs.pop(e.i, None); self.show()
+
+    PICTURE_DONE = {"Auto Enhance": "Picture enhanced.", "Greyscale": "Picture changed to shades of grey.",
+                    "Black & White": "Picture changed to black and white."}
+
+    def picture_tool(self, kind, i=None, pic=None):
+        """Auto Enhance, Contrast, Brightness, Greyscale or Black & White, in the panel with the change shown on the
+        page: on one picture (pic on page i, from its right-click menu) or on pages (the tool panel)."""
+        if not self.tool_ready(): return
+        doc, tones = self.doc, kind in ("Contrast", "Brightness")
+        if pic:
+            got = picture_pixels(doc, pic["xref"])
+            if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
+            sub = f"Picture on page {i + 1}  \u00b7  {got[0].width} \u00d7 {got[0].height} px"
+        else:
+            i = self.current(); page = doc[i]; sub = f"Page {i + 1}"
+            if tones and not any(abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect) for q in page_pictures(page)):
+                return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
+        ctl = {}
+        def setting(): return (ctl["amount"].value, ctl["auto"].get()) if tones else None
+        def run(d, k, x):
+            if pic: self.picture_change(kind, setting(), pic)(d, k, x)
+            else: self.pages_change(kind, setting())(d, [k], lambda text: None)
+        def build(body, changed):
+            what = "the picture" if pic else "the pictures"
+            text = {"Auto Enhance": f"PdfEdit improves {what} by itself, like Photoshop's Auto: uneven light is evened "
+                                    "out, a colour cast is taken out, then the contrast and brightness are set.",
+                    "Greyscale": "The picture's colours become shades of grey." if pic else
+                                 "Colours turn into shades of grey: text, drawings and pictures.",
+                    "Black & White": "Dark parts become black and the paper white: best for scanned text, stamps and "
+                                     "signatures." if pic else "Text and lines turn pure black, pictures black and white, "
+                                     "like a crisp photocopy."}
+            if not tones:
+                tk.Label(body, text=text[kind], anchor="w", justify="left").pack(fill="x", padx=24, pady=(16, 0))
+                tk.Label(body, text="The page shows the result. Hold the button below to see it as it was.", fg="#777",
+                         anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
+                return None
+            auto = ctl["auto"] = tk.BooleanVar(body, value=True)
+            def auto_changed():                            # Auto: the app decides, the slider is greyed out
+                amount.on = not auto.get(); amount.draw(); changed()
+            self.section(body, kind)
+            amount = ctl["amount"] = self.edit_slider(body, 0, self.TONE_MARKS[kind], changed, lo=-100, hi=100, origin=0)
+            amount.bind("<Button-1>", lambda ev: auto.get() and (auto.set(False), auto_changed(), amount.drag(ev)), add="+")
+            tk.Checkbutton(body, text={"Contrast": "Auto: the full range, from black ink to white paper",
+                                       "Brightness": "Auto: white paper, and a dark picture lifted"}[kind],
+                           variable=auto, anchor="w", justify="left", command=auto_changed).pack(fill="x", padx=24, pady=(10, 0))
+            tk.Label(body, text="With Auto ticked the app decides; move the slider to set it yourself.", fg="#777",
+                     anchor="w", justify="left").pack(fill="x", padx=24, pady=(4, 0))
+            def reset(): amount.value = 0; auto.set(True); auto_changed()
+            r = tk.Label(body, text="Reset", fg=DIALOG_COLOR, cursor="hand2", anchor="w")
+            r.pack(fill="x", padx=24, pady=(10, 0)); r.bind("<Button-1>", lambda ev: reset())
+            amount.on = False; amount.draw()
+            return amount
+        def apply(pages):
+            change = self.picture_change(kind, setting(), pic) if pic else self.pages_change(kind, setting())
+            if pic:
+                return self.change_one_picture(i, kind, self.PICTURE_DONE.get(kind, f"{kind} of the picture changed."),
+                                               lambda: change(self.doc, i, pic["xref"]))
+            colour = kind in ("Greyscale", "Black & White")
+            got = self.page_job(kind, "Could not convert" if colour else "Could not enhance the pictures"
+                                if kind == "Auto Enhance" else f"Could not change the {kind.lower()}",
+                                lambda progress: change(self.doc, pages, progress))
+            if not got: return
+            skipped, snap, was_dirty = got
+            done = [p for p in pages if p not in skipped]
+            if not done:
+                self.dirty = was_dirty
+                return self.say(("This page has" if len(pages) == 1 else "These pages have") +
+                                f" no scan or picture: {kind} changes pictures only.")
+            self.checkpoint(snap); self.reset_keep_view()
+            n = len(self.doc)
+            where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
+            what = {"Greyscale": "converted to greyscale", "Black & White": "converted to black and white",
+                    "Auto Enhance": "enhanced"}.get(kind, f"{kind.lower()} changed")
+            self.say(f"{where[0].upper() + where[1:]}: {what}.   (Undo to bring it back)"); self._note_until = time.time() + 10
+        self.edit_panel(kind, sub, i, build, run, apply, pic=pic, pages=not pic)
+
+    def picture_change(self, kind, setting, pic):
+        """change(doc, k, xref) for one picture (pic: where it is drawn) on page k of doc: True if it changed."""
+        if kind == "Black & White":
+            def bw(doc, k, xref):
+                x = _private_image(doc, doc[k], xref)
+                T = pic["transform"]; inch = math.hypot(T.a, T.b) / 72
+                _bw_image(doc, x, int(doc.xref_get_key(x, "Width")[1]) / inch if inch else 0)
+                return True
+            return bw
+        change, quality = ((lambda p, dpi: p.convert("L")), 92) if kind == "Greyscale" else (self.tone_change(kind, setting), 88)
+        return lambda doc, k, xref: change_picture(doc, doc[k], xref, change, quality)
+
+    def pages_change(self, kind, setting):
+        """change(doc, pages, progress) for pages of doc (0-based): the pages without a picture to change."""
+        if kind in ("Greyscale", "Black & White"):
+            return lambda doc, pages, progress: convert_colours(doc, pages, "gray" if kind == "Greyscale" else "bw", progress) or []
+        return lambda doc, pages, progress: change_page_pictures(doc, pages, CONTRAST_MIN, self.tone_change(kind, setting),
+                                                                 88, progress)
+
     def picture_window(self, title, heading, note, quad, im, alpha, render=None, mask=None, source=None):
         """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
         picture_pixels): its size and a preview of the change, turned the way the picture shows on the page (quad:
@@ -7221,19 +7487,6 @@ class App(tk.Tk):
         self.config(cursor=""); self.page_changed(i)
         self.say(done + "   (Undo to bring it back)"); self._note_until = time.time() + 10
 
-    def picture_colour(self, i, pic, kind):
-        """Greyscale or Black & White on one picture."""
-        if not self.tool_ready(): return
-        doc, page = self.doc, self.doc[i]
-        def bw():
-            x = _private_image(doc, page, pic["xref"])
-            T = pic["transform"]; inch = math.hypot(T.a, T.b) / 72
-            _bw_image(doc, x, int(doc.xref_get_key(x, "Width")[1]) / inch if inch else 0)
-        change = {"Greyscale": lambda: change_picture(doc, page, pic["xref"], lambda p, dpi: p.convert("L"), 92),
-                  "Black & White": bw}[kind]
-        done = {"Greyscale": "Picture changed to shades of grey.", "Black & White": "Picture changed to black and white."}[kind]
-        self.change_one_picture(i, kind, done, change)
-
     def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
         """The pages window (style B), used by Delete, Greyscale / Black & White, Remove Watermark and others:
         a plain question, one box (current page filled in and selected), an "All pages" button where every page
@@ -7291,36 +7544,6 @@ class App(tk.Tk):
         self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
-    def convert_colour(self, mode):
-        """Greyscale / Black & White: the pages are chosen like in Delete (current page,
-        several pages or ranges, or all of them)."""
-        if not self.tool_ready(): return
-        n = len(self.doc)
-        title = "Greyscale" if mode == "gray" else "Black & White"
-        what = "greyscale" if mode == "gray" else "black and white"
-        if mode == "gray":
-            question = "Which pages should become greyscale?"
-            note = "Colours turn into shades of grey. You can Undo until you save."
-        else:
-            question = "Which pages should become black and white?"
-            note = ("Text and lines turn pure black, pictures black and white, like a crisp photocopy. "
-                    "You can Undo until you save.")
-        if n == 1:
-            chosen = [1]
-        else:
-            def action(k, every, pages):
-                return f"Convert all {k} pages" if every else f"Convert page {pages[0]}" if k == 1 else f"Convert {k} pages"
-            chosen = self.ask_pages(title, question, action, note, allow_all=True, verb="convert", plain="Convert")
-            if not chosen: return
-        pages = [p - 1 for p in chosen]
-        got = self.page_job(title, "Could not convert", lambda progress: convert_colours(self.doc, pages, mode, progress))
-        if not got: return
-        self.checkpoint(got[1])
-        self.reset_keep_view()                              # same page sizes: the view stays put
-        self.say((f"All {n} pages" if len(pages) == n and n > 1 else describe_pages(chosen).capitalize())
-                 + f" converted to {what}.   (Undo to revert)")
-        self._note_until = time.time() + 8
-
     def clean_background(self):
         """Clean Background: scanned pages get pure white paper without specks. Pages chosen like in
         Delete (one page, ranges, several, or all)."""
@@ -7357,83 +7580,10 @@ class App(tk.Tk):
     TONE_MARKS = {"Contrast": ((-100, "Less"), (0, "As it is"), (100, "More")),
                   "Brightness": ((-100, "Darker"), (0, "As it is"), (100, "Lighter"))}
 
-    def tone_window(self, kind, source, quad, im, alpha):
-        """The Contrast or Brightness window: a preview, the slider and Auto. Returns (amount, auto) or None."""
-        F, B = self.ui_font, self.ui_bold
-        levels = tone_levels(im)                           # (Auto from the whole picture, also when zoomed in)
-        render = lambda view: adjust_tones(view, kind, amount.value, levels if auto.get() else None)
-        def auto_changed():                                # Auto: the app decides, the slider is greyed out
-            amount.on = not auto.get(); amount.draw(); w.redraw()
-        note = {"Contrast": "faded text darker and colours stronger, or softer",
-                "Brightness": "lighter or darker"}[kind]
-        w = self.picture_window(kind, kind, note, quad, im, alpha, render, source=source)
-        auto = tk.BooleanVar(w.d, value=True)
-        self.section(w.d, kind)
-        amount = Slider(w.d, F, B, 0, self.TONE_MARKS[kind], w.redraw, lo=-100, hi=100, origin=0, chars=62)
-        amount.pack(anchor="w", padx=24)
-        amount.bind("<Button-1>", lambda e: auto.get() and (auto.set(False), auto_changed(), amount.drag(e)), add="+")
-        tk.Checkbutton(w.d, text={"Contrast": "Auto: the full range, from black ink to white paper",
-                                  "Brightness": "Auto: white paper, and a dark picture lifted"}[kind],
-                       variable=auto, font=F, anchor="w", command=auto_changed).pack(fill="x", padx=24, pady=(10, 0))
-        tk.Label(w.d, text="With Auto ticked the app decides; move the slider to set it yourself.", font=F, fg="#777",
-                 anchor="w").pack(fill="x", padx=24, pady=(4, 0))
-        auto_changed()
-        def reset(): amount.value = 0; auto.set(True); auto_changed()
-        return self.picture_window_buttons(w, "Apply", reset, lambda: (amount.value, auto.get()), amount)
-
     def tone_change(self, kind, res):
-        """change(picture, dpi) for Auto Enhance, or Contrast / Brightness as set in tone_window (res)."""
+        """change(picture, dpi) for Auto Enhance, or Contrast / Brightness as set in the panel (res: amount, Auto)."""
         if kind == "Auto Enhance": return lambda p, dpi: auto_enhance(p)
         return lambda p, dpi: adjust_tones(p, kind, res[0], res[1] and tone_levels(p))
-
-    def picture_tones(self, i, pic, kind):
-        """Auto Enhance (at once), or Contrast or Brightness (a window first), on one picture (right-click)."""
-        if not self.tool_ready(): return
-        got = picture_pixels(self.doc, pic["xref"])
-        if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
-        res = kind == "Auto Enhance" or self.tone_window(kind, None, self.item_quad(i, pic), *got[:2])
-        if res: self.change_one_picture(i, kind, "Picture enhanced." if kind == "Auto Enhance" else f"{kind} of the "
-                                        "picture changed.", lambda: change_picture(self.doc, self.doc[i], pic["xref"],
-                                                                                   self.tone_change(kind, res), 88))
-
-    def page_tones(self, kind):
-        """Auto Enhance, Contrast or Brightness (tool panel): for Contrast and Brightness, a window first that shows the
-        biggest picture (the scan) of this page; then which pages. Each picture gets its own Auto."""
-        if not self.tool_ready(): return
-        n, cur = len(self.doc), self.current(); page = self.doc[cur]
-        if kind == "Auto Enhance": res = None
-        else:
-            pics = [q for q in page_pictures(page) if abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect)]
-            big = pics and max(pics, key=lambda q: abs(q["bbox"] & page.rect))
-            got = big and picture_pixels(self.doc, big["xref"])
-            if not got: return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
-            res = self.tone_window(kind, f"Page {cur + 1}", self.item_quad(cur, big), *got[:2])
-            if not res: return
-        if n == 1:
-            chosen = [1]
-        else:
-            def action(k, every, pages):
-                return f"Change all {k} pages" if every else f"Change page {pages[0]}" if k == 1 else f"Change {k} pages"
-            chosen = self.ask_pages(kind, "Which pages should be enhanced?" if kind == "Auto Enhance" else
-                                    f"Which pages should get this {kind.lower()}?", action,
-                                    "Scans and pictures change; text stays as it is. Undo brings them back.",
-                                    allow_all=True, verb="change", plain="Change")
-            if not chosen: return
-        pages = [p - 1 for p in chosen]
-        change = self.tone_change(kind, res)
-        got = self.page_job(kind, "Could not enhance the pictures" if kind == "Auto Enhance" else
-                            f"Could not change the {kind.lower()}",
-                            lambda progress: change_page_pictures(self.doc, pages, CONTRAST_MIN, change, 88, progress))
-        if not got: return
-        skipped, snap, was_dirty = got
-        done = [p for p in pages if p not in skipped]
-        if not done:
-            self.dirty = was_dirty
-            return self.say(("This page has" if len(pages) == 1 else "These pages have") +
-                            f" no scan or picture: {kind} changes pictures only.")
-        self.checkpoint(snap); self.reset_keep_view()
-        where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
-        self.say(f"{'Pictures enhanced' if kind == 'Auto Enhance' else kind + ' changed'} on {where}.   (Undo to bring it back)"); self._note_until = time.time() + 10
 
     def page_job(self, title, fail, job):
         """Run job(progress) on the open document (a page tool). Returns (its result, the copy before it for
