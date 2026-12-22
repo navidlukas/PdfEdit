@@ -2607,12 +2607,7 @@ def _clean_scan(im, dpi=300):
     s = min(1.0, 120 / max(w, h))
     small = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.BOX)
     bg = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MedianFilter(5))
-    paper = []
-    for band in bg.split():
-        hist, total, acc = band.histogram(), band.width * band.height, 0
-        for v in range(255, -1, -1):                        # the usual paper: half of the page is at least this light
-            acc += hist[v]
-            if acc >= total / 2: paper.append(v); break
+    paper = [255 - hist_at(band.histogram()[::-1], 0.5) for band in bg.split()]   # (half the page at least this light)
     floor = Image.new(bg.mode, bg.size, tuple(round(v * 0.9) for v in paper) if len(paper) > 1 else round(paper[0] * 0.9))
     bg = ImageChops.lighter(bg, floor).filter(ImageFilter.GaussianBlur(2)).resize((w, h), Image.BILINEAR)
     bands = [even_light(a, b) for a, b in zip(im.split(), bg.split())]
@@ -2789,30 +2784,34 @@ def clean_background(doc, pages, progress=lambda text: None):
 # ---------- Contrast and Brightness: a slider, and Auto from the picture's own darkest and lightest tones ----------
 CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
 
+def hist_at(hist, p):
+    """The tone that share p of a picture (its histogram) is darker than or as dark as."""
+    total, acc = sum(hist), 0
+    for v, n in enumerate(hist):
+        acc += n
+        if acc >= total * p: return v
+    return 255
+
 def tone_levels(im):
     """For Auto: the picture's darkest ink and its paper (the tones 0.5% of it is darker / lighter than; kept
-    from a wild stretch on a nearly flat picture), and its middle tone."""
-    hist = im.convert("L").histogram(); total = sum(hist)
-    def at(p):
-        acc = 0
-        for v, n in enumerate(hist):
-            acc += n
-            if acc >= total * p: return v
-        return 255
-    return min(at(0.005), 60), max(at(0.995), 200), at(0.5)
+    from a wild stretch on a nearly flat picture), its middle tone and the tone 90% of it is darker than."""
+    hist = im.convert("L").histogram()
+    return min(hist_at(hist, 0.005), 60), max(hist_at(hist, 0.995), 200), hist_at(hist, 0.5), hist_at(hist, 0.9)
 
 def adjust_tones(im, kind, amount, levels=None):
     """Contrast or Brightness on a picture (RGB or L): by hand (amount -100 to +100), or Auto (levels from
     tone_levels: the app decides). More contrast darkens dark and middle tones (text towards black; near-white
     paper stays white) and makes colours stronger; less brings the tones together; Auto stretches the picture
     from its darkest ink to black and its paper to white. Brightness lightens or darkens the middle tones; Auto
-    makes the paper white and lifts a dark picture until its middle tone is mid-grey (it never darkens)."""
+    makes the paper white and lifts a picture that is dark all over until its middle tone is mid-grey (never
+    darker)."""
     from PIL import Image, ImageEnhance
-    lo, hi, mid = levels or (0, 255, 0)
+    lo, hi, mid, top = levels or (0, 255, 0, 0)
     a = 0 if levels else amount / 100                     # (Auto: the app decides)
     if kind == "Brightness":
         lo = 0
-        if levels and 0 < mid < hi / 2: a = max(-1, min(1, -math.log2(math.log(0.5) / math.log(mid / hi))))
+        if levels and 0 < mid < hi / 2 and top < hi * 0.65:   # (a dark background behind a lit face is no dark picture)
+            a = max(0, min(1, -math.log2(math.log(0.5) / math.log(mid / hi))))
     if kind == "Contrast" and a > 0:
         g = 1 + 0.7 * a; k = 0.85; kg = k ** g              # near-white (above k) eases into white: paper stays white
         f = lambda t: t ** g if t < k else kg + (t - k) * (1 - kg) / (1 - k)
@@ -2822,23 +2821,33 @@ def adjust_tones(im, kind, amount, levels=None):
         f = lambda t: t ** (2 ** -a)
     span = max(1, hi - lo)
     curve = [round(255 * f(min(1, max(0, (v - lo) / span)))) for v in range(256)]
-    out = im.point(curve * len(im.getbands()))
+    if levels and im.mode == "RGB":                       # Auto: the brightness changes, each colour keeps its
+        from PIL import ImageMath                          # balance (a dark background doesn't turn blue)
+        lum = im.convert("L"); new = lum.point(curve)
+        out = Image.merge("RGB", [ImageMath.lambda_eval(lambda x: x["convert"](x["b"] * (x["n"] + 0.5) / (x["l"] + 0.5),
+                                                                                "L"), b=b, n=new, l=lum) for b in im.split()])
+    else: out = im.point(curve * len(im.getbands()))
     if kind == "Contrast" and a > 0 and im.mode == "RGB":   # stronger colours, but not on near-white paper
         keep = out.convert("L").point(lambda v: 0 if v < 200 else 255 if v > 235 else (v - 200) * 255 // 35)
         out = Image.composite(out, ImageEnhance.Color(out).enhance(1 + 0.3 * a), keep)
     return out
 
 def auto_enhance(im):
-    """Auto Enhance: a colour cast taken out (the light parts, like paper, made neutral: a yellow indoor or blue
-    shade tint), then Auto Contrast and Auto Brightness."""
-    from PIL import ImageStat
+    """Auto Enhance: uneven light evened out on a photographed page or signature (bright in the middle, darker at
+    the edges: only where most of the picture is paper, so a real photo keeps its light and shadows), a colour
+    cast taken out (the light parts, like paper, made neutral: a yellow indoor or blue shade tint), then Auto
+    Contrast and Auto Brightness."""
+    from PIL import Image, ImageChops, ImageStat
+    lum = im.convert("L"); paper = paper_tone(lum); ph = paper.histogram()
+    p5, p95 = hist_at(ph, 0.05), hist_at(ph, 0.95)
+    darker = ImageChops.subtract(paper.point(lambda v: v * 0.85), lum).histogram()   # 0 where it is near the paper
+    if p5 > 60 and p95 > p5 * 1.15 and darker[0] > 0.7 * sum(darker):   # light paper, unevenly lit, mostly paper
+        im = Image.merge(im.mode, [even_light(b, paper) for b in im.split()])
     if im.mode == "RGB":
-        lum = im.convert("L"); hist = lum.histogram(); total, acc, cut = sum(hist), 0, 255
-        for v in range(255, -1, -1):                       # the lightest tenth of the picture
-            acc += hist[v]
-            if acc >= total * 0.1: cut = v; break
+        lum = im.convert("L"); cut = hist_at(lum.histogram(), 0.9)   # the lightest tenth of the picture
         light = ImageStat.Stat(im, lum.point(lambda v: 255 if v >= cut else 0)).mean
-        if min(light) > 0 and max(light) / min(light) < 1.6:   # (a strongly coloured picture has no cast to take out)
+        if sum(light) > 360 and max(light) / min(light) < 1.35:   # (light and near-grey, like paper: skin or a
+                                                               # coloured picture has no cast to take out)
             gain = [min(1.4, max(light) / c) for c in light]
             im = im.point([min(255, round(v * g)) for g in gain for v in range(256)])
     im = adjust_tones(im, "Contrast", 0, tone_levels(im))
