@@ -114,8 +114,10 @@ USING IT
     for good and filled with the surrounding colour.
   - Smart Erase: drag a rectangle; text, stamps, signatures, pictures and lines on top are
     removed and the background stays. Real text and pictures are removed with the background
-    picture left untouched. On scans, the marks (dark, coloured or white) are taken out of the
-    picture and the background is rebuilt from around them.
+    picture left untouched. On scans and flattened pages, the marks (dark, coloured or white, also
+    white words on a coloured bar) are taken out of the picture and the background is rebuilt:
+    patterns, stripes, lines and edges are continued from where they repeat nearby, flat colours
+    and gradients are filled smoothly.
   - Remove Watermark: removes watermarks that PDF programs add over or under the page - marked
     watermarks (Acrobat and most tools), watermark layers, see-through text, pictures or lettering
     turned into shapes, and big pale slanted text like DRAFT. Choose the pages like in Delete:

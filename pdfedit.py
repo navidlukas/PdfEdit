@@ -1662,20 +1662,36 @@ def _ink_mask(crop, inner):
     bw, bh = inner[2] - inner[0], inner[3] - inner[1]
     inside = Image.new("L", (w, h), 0); inside.paste(255, inner)
     outside = ImageChops.invert(inside)
-    # strong marks: ink darker than the paper (black or coloured). The paper is found by closing up every
-    # dark stroke thinner than a window, which works however densely the letters are packed.
+    # strong marks: strokes darker than the background around them (black or coloured text), or lighter (white
+    # text on a coloured bar). The background is found by closing up every stroke thinner than a window, which
+    # works however densely the letters are packed; wider areas (bars, boxes, bands) stay background.
     eff = max(9, min(61, int(min(bw, bh) / 3)))
     f = max(1, eff // 9)                                    # on a small copy: fast at any size
     k = max(3, (eff // f) | 1)
     small = crop.resize((max(1, w // f), max(1, h // f)), Image.BOX)
-    bg = small.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))
-    bg = bg.filter(ImageFilter.BoxBlur(1)).resize((w, h), Image.BILINEAR)
-    r_, g_, b_ = ImageChops.subtract(bg, crop).split()      # how much darker than the paper, in any colour
-    d1 = ImageChops.lighter(ImageChops.lighter(r_, g_), b_).filter(ImageFilter.BoxBlur(1))
-    t1 = _threshold(d1, outside, 4.0, 20)
-    marks = d1.point(lambda v: 255 if v > t1 else 0)
-    others = _grow(ImageChops.multiply(marks, outside), 3)   # neighbouring letters etc. outside the area
-    m1 = ImageChops.multiply(marks, inside)
+    def rank(im, f):                                       # a k x k min / max filter, as repeated 3 x 3 ones (quicker)
+        for _ in range(k // 2): im = im.filter(f(3))
+        return im
+    found = []
+    for dark in (True, False):
+        grow_, shrink = ImageFilter.MaxFilter, ImageFilter.MinFilter
+        bg = rank(rank(small, grow_ if dark else shrink), shrink if dark else grow_)
+        bg = bg.filter(ImageFilter.BoxBlur(1)).resize((w, h), Image.BILINEAR)
+        r_, g_, b_ = (ImageChops.subtract(bg, crop) if dark else ImageChops.subtract(crop, bg)).split()
+        d = ImageChops.lighter(ImageChops.lighter(r_, g_), b_).filter(ImageFilter.BoxBlur(1))
+        t = _threshold(d, outside, 4.0, 20)
+        level = 255 - hist_at(d.histogram(mask=inside)[::-1], 0.03)   # the strongest strokes in the area: the words
+        if level > t: found.append((level, d, t))
+    top = max((v for v, _, _ in found), default=0)
+    m1 = others = Image.new("L", (w, h), 0)
+    for level, d, t in found:
+        if level < 0.5 * top: continue                     # (the words' kind of stroke: dark or light, or both)
+        # weaker strokes (a pattern, stripes, thin rules of the background) are left alone, and so is only what
+        # is as strong as the words outside the area (neighbouring letters) kept away from
+        m1 = ImageChops.lighter(m1, ImageChops.multiply(d.point(lambda v: 255 if v > max(t, 0.25 * level) else 0), inside))
+        others = ImageChops.lighter(others, ImageChops.multiply(d.point(lambda v: 255 if v > max(t, 0.6 * level) else 0),
+                                                                outside))
+    others = _grow(others, 3)
     faint = not m1.getbbox()
     if faint:
         # nothing strong: look for faint marks (white or pale text on a light background). The background
@@ -1704,73 +1720,100 @@ def _ink_mask(crop, inner):
     mask = _grow(mask, grow)                                # take in the soft edge, glow and JPEG ringing
     return ImageChops.multiply(mask, inside), others
 
-def _best_source(crop, mask, avoid=None):
-    """The box of crop, beside the marks and free of them, whose texture best continues the hole's edge.
-    Searched on a small copy first, then refined. (None, pad) if there is no such place."""
+def _pattern_shifts(crop, hole, band):
+    """Shifts (dx, dy) under which the background repeats itself round the hole: the band round it matches the
+    picture that far away (a pattern's period, the run of a line or edge, plain grain), best first; only ones
+    that really match (no worse than the band's own variety: a flat colour or gradient with nothing like it
+    nearby is better filled smoothly). Searched on a small copy, then refined."""
     from PIL import Image, ImageChops, ImageStat
     w, h = crop.size
-    box = mask.getbbox(); bw, bh = box[2] - box[0], box[3] - box[1]
-    ring = ImageChops.subtract(_grow(mask, 4), mask)
-    pad = (max(0, box[0] - 4), max(0, box[1] - 4), min(w, box[2] + 4), min(h, box[3] + 4))
-    def search(img, msk, rng, pd, shifts):
-        tgt, ring_c = img.crop(pd), rng.crop(pd)
-        best, best_cost = None, None
-        W, H = img.size
+    def costs(img, hl, bd, shifts):                        # (compared only where the band is: quick)
+        x0, y0, x1, y1 = bd.getbbox()                      # [(cost, dx, dy, whether all of the hole can come
+        known, lum = ImageChops.invert(hl), img.convert("L")   #  from there)], best first
+        b_c, l_c, h_c = bd.crop((x0, y0, x1, y1)), lum.crop((x0, y0, x1, y1)), hl.crop((x0, y0, x1, y1))
+        need = ImageStat.Stat(b_c).sum[0] / 255 * 0.3
+        out = []
         for dx, dy in shifts:
-            src = (pd[0] + dx, pd[1] + dy, pd[2] + dx, pd[3] + dy)
-            if src[0] < 0 or src[1] < 0 or src[2] > W or src[3] > H: continue
-            if msk.crop(src).getbbox(): continue
-            cost = ImageStat.Stat(ImageChops.difference(img.crop(src), tgt).convert("L"), ring_c).mean[0]
-            if best_cost is None or cost < best_cost: best, best_cost = (dx, dy), cost
-        return best
-    s = max(1, max(w, h) // 160)                            # coarse search on a small copy
-    sm = lambda im, rs: im.resize((max(1, w // s), max(1, h // s)), rs)
-    block = mask if avoid is None else ImageChops.lighter(mask, avoid)   # never copy from marks or other letters
-    c_s, m_s, r_s = sm(crop, Image.BOX), sm(block, Image.BOX).point(lambda v: 255 if v else 0), sm(ring, Image.BOX)
-    pd_s = tuple(v // s for v in pad); bw_s, bh_s = max(1, bw // s), max(1, bh // s)
-    W, H = c_s.size
-    step = max(1, max(bw_s, bh_s) // 16)
-    shifts = [(dx, dy) for dy in range(-H, H + 1, step) for dx in range(-W, W + 1, step)
-              if not (abs(dx) < bw_s // 2 + 2 and abs(dy) < bh_s // 2 + 2)]
-    coarse = search(c_s, m_s, r_s, pd_s, shifts)
-    if coarse is None: return None, pad
-    cx, cy = coarse[0] * s, coarse[1] * s                   # refine around it at full size
-    r = max(2, s * step)
-    fine = search(crop, block, ring, pad, [(cx + dx, cy + dy) for dy in range(-r, r + 1, max(1, r // 4))
-                                         for dx in range(-r, r + 1, max(1, r // 4))])
-    dx, dy = fine or (cx, cy)
-    src = (pad[0] + dx, pad[1] + dy, pad[2] + dx, pad[3] + dy)
-    if src[0] < 0 or src[1] < 0 or src[2] > w or src[3] > h or block.crop(src).getbbox(): return None, pad
-    return src, pad
+            there = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)   # (outside the picture: nothing known there)
+            kn = known.crop(there)
+            ok = ImageChops.multiply(b_c, kn)
+            if ImageStat.Stat(ok).sum[0] / 255 < need: continue   # (too little of the band to compare)
+            whole = not ImageChops.subtract(h_c, kn).getbbox()
+            out.append((ImageStat.Stat(ImageChops.difference(l_c, lum.crop(there)), ok).mean[0], dx, dy, whole))
+        return sorted(out)
+    s = max(1, max(w, h) // 160)
+    small = lambda im: im.resize((max(1, w // s), max(1, h // s)), Image.BOX)
+    hs = small(hole).point(lambda v: 255 if v else 0)
+    bs = ImageChops.subtract(small(band).point(lambda v: 255 if v else 0), hs)
+    if not bs.getbbox(): return []
+    box = hole.getbbox(); R = max(box[2] - box[0], box[3] - box[1]) // s + 8
+    step = max(1, R // 24)
+    coarse = costs(small(crop), hs, bs, [(dx, dy) for dy in range(-R, R + 1, step) for dx in range(-R, R + 1, step)
+                                       if abs(dx) + abs(dy) >= 2])
+    fine, r = [], s * step
+    for c, dx, dy, whole in coarse[:10] + [c for c in coarse if c[3]][:3]:   # the best few (and the best few that
+        # can fill all of the hole on their own), refined at full size
+        fine += costs(crop, hole, band, [(dx * s + a, dy * s + b) for b in range(-r, r + 1, max(1, r // 3))
+                                         for a in range(-r, r + 1, max(1, r // 3))])[:1]
+    if not fine: return []
+    lum = crop.convert("L")
+    mid = hist_at(lum.histogram(mask=band), 0.5)
+    spread = ImageStat.Stat(ImageChops.difference(lum, Image.new("L", lum.size, mid)), band).mean[0]
+    # nearby wins over far away when they match about as well (a scan's texture changes across it), and along the
+    # hole over across it (lines, bars and edges run along a line of words); a shift of a few pixels only smears
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    fine = sorted((c + spread * (abs(dx) / bw + abs(dy) / bh) / 2, dx, dy, whole)
+                  for c, dx, dy, whole in fine if max(abs(dx), abs(dy)) >= 6)
+    if not fine: return []
+    limit = min(3 * spread + 10, max(fine[0][0] * 1.5, fine[0][0] + 3))
+    # and nothing stronger than the band round the hole may come in with the copy (a rule or edge further away)
+    away = ImageChops.difference(lum, Image.new("L", lum.size, mid))
+    most = hist_at(away.histogram(mask=band), 0.98) * 1.5 + 6
+    known = ImageChops.invert(hole)
+    def brings(dx, dy):
+        there = (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
+        part = ImageChops.multiply(hole.crop(box), known.crop(there))
+        return part.getbbox() and hist_at(away.crop(there).histogram(mask=part), 0.98) > most
+    good = [f for f in fine if f[0] <= limit and not brings(*f[1:3])]
+    if not good: return []
+    one = [f for f in good if f[3] and f[0] <= good[0][0] * 1.3 + 1]   # one copy for all of the hole, if one fits about
+    return [one[0][1:3]] if one else list(dict.fromkeys(f[1:3] for f in good))   # as well: seamless
 
 def _rebuild(crop, mask, extra=2, avoid=None, inner=None):
-    """crop with the masked pixels replaced by background: the colours and shading continue smoothly
-    from around the hole (nothing of the old marks leaks in), and the fine texture (paper grain,
-    patterns) is copied from the nearby spot that matches the hole's edge best. The repair reaches
-    extra pixels further and fades out there, so a tinted rim around the marks (JPEG colour bleed,
-    glow) blends away instead of outlining them."""
-    from PIL import Image, ImageFilter, ImageChops, ImageMath
+    """crop with the masked pixels replaced by background: copied as it is from where the background repeats
+    (paper grain, patterns, lines and edges stay sharp: _pattern_shifts), else filled smoothly from round the hole
+    (a flat colour or gradient), with a smooth correction so it meets the colours all round (nothing of the old
+    marks leaks in). The repair reaches extra pixels further and fades out there, so a tinted rim around the marks
+    (JPEG colour bleed, glow) blends away instead of outlining them."""
+    from PIL import Image, ImageFilter, ImageChops
     region = _grow(mask, extra)
     if avoid is not None: avoid = ImageChops.subtract(avoid, mask)         # other letters: not part of the hole
     allowed = Image.new("L", crop.size, 255 if inner is None else 0)       # only inside the user's box ...
     if inner is not None: allowed.paste(255, inner)
     if avoid is not None: allowed = ImageChops.subtract(allowed, avoid)    # ... and never over other letters
     region = ImageChops.lighter(mask, ImageChops.multiply(region, allowed))
-    known = ImageChops.invert(region if avoid is None else ImageChops.lighter(region, avoid))
-    smooth = _pushpull(crop, known)                                        # colours from clean paper only
-    smooth = Image.composite(crop, smooth.filter(ImageFilter.GaussianBlur(2)), ImageChops.invert(region))
-    src, pad = _best_source(crop, region, avoid)
-    if src is None:
-        fill = smooth
-    else:
-        tex = crop.copy(); tex.paste(crop.crop(src), pad[:2])
-        blur_t = tex.filter(ImageFilter.GaussianBlur(4))                         # the copied grain, levelled to
-        blur_s = smooth.filter(ImageFilter.GaussianBlur(4))                      # the smooth fill's shading
-        bands = []
-        for t_, bt, bs in zip(tex.split(), blur_t.split(), blur_s.split()):
-            bands.append(ImageMath.lambda_eval(
-                lambda a: a["convert"](a["min"](a["max"](a["t"] - a["bt"] + a["bs"], 0), 255), "L"), t=t_, bt=bt, bs=bs))
-        fill = Image.merge("RGB", bands)
+    # colours are learnt from a narrow band round the hole: a few pixels away from the marks (their soft, glowing
+    # or JPEG-blurred edge would leave a pale ghost of the letters), and close by (so a bar or box the words sit on
+    # keeps its colour; the page beyond it doesn't wash in)
+    hole = _grow(region if avoid is None else ImageChops.lighter(region, avoid), 3)
+    known = ImageChops.subtract(_grow(hole, 4), hole)
+    # each part of the hole (and the band round it) copied from where the background repeats: the best shift first,
+    # others where it would copy from the hole; first from the background itself, then from what was just filled
+    # (the pattern runs on); anything left smoothly; then the correction (shading, gradients)
+    shifts = _pattern_shifts(crop, hole, known)
+    tex, todo, free = crop.copy(), _grow(hole, 4), ImageChops.invert(hole)
+    for _ in range(8 if shifts else 0):
+        before, filled = todo.histogram()[255], free
+        for dx, dy in shifts:
+            move = (1, 0, dx, 0, 1, dy)
+            take = ImageChops.multiply(todo, filled.transform(free.size, Image.AFFINE, move))
+            if not take.getbbox(): continue
+            tex.paste(tex.transform(tex.size, Image.AFFINE, move), mask=take)
+            todo = ImageChops.subtract(todo, take); free = ImageChops.lighter(free, take)
+        if not todo.getbbox() or todo.histogram()[255] == before: break
+    if todo.getbbox(): tex.paste(_pushpull(crop, known).filter(ImageFilter.GaussianBlur(2)), mask=todo)
+    lift, drop = (_pushpull(ImageChops.subtract(a, b), known) for a, b in ((crop, tex), (tex, crop)))
+    fill = ImageChops.subtract(ImageChops.add(tex, lift), drop)
     fade = ImageChops.lighter(ImageChops.multiply(_grow(mask, 1), allowed),
                               ImageChops.multiply(region.filter(ImageFilter.GaussianBlur(max(1, extra / 2))), allowed))
     fade = ImageChops.lighter(fade, mask)
@@ -4447,7 +4490,7 @@ TIPS = {
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
-    "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans the marks are taken out and the background is rebuilt.",
+    "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans and flattened pages the marks are taken out and the background is rebuilt (patterns and lines continue).",
     "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
     "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Downsample": "Make the pictures smaller: drag to the file size you want and PdfEdit picks the resolution and quality, or set them yourself. Text is not changed.",
