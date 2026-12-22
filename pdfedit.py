@@ -1469,8 +1469,45 @@ def picture_stream(pic, width_pt):
     else: im.save(b, "PNG")
     return b.getvalue()
 
+COPY_SIZE = "PdfEdit copy size"   # clipboard format beside a copy's picture: its size on the page ("w h", points)
+
+def win_clipboard(put=None, get=None):
+    """Windows clipboard, all at once: put = [(format number or name, bytes)] replaces what is on it; get = a
+    format name: its bytes, or None."""
+    import ctypes
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    k.GlobalAlloc.restype = k.GlobalLock.restype = u.GetClipboardData.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = k.GlobalSize.argtypes = [ctypes.c_void_p]
+    u.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    if not u.OpenClipboard(None): return None
+    try:
+        if get:
+            h = u.GetClipboardData(u.RegisterClipboardFormatW(get)); p = h and k.GlobalLock(h)
+            if not p: return None
+            data = ctypes.string_at(p, k.GlobalSize(h)); k.GlobalUnlock(h); return data
+        u.EmptyClipboard()
+        for fmt, data in put:
+            h = k.GlobalAlloc(0x0002, len(data)); p = k.GlobalLock(h)          # (moveable memory, then the system's)
+            ctypes.memmove(p, data, len(data)); k.GlobalUnlock(h)
+            u.SetClipboardData(u.RegisterClipboardFormatW(fmt) if isinstance(fmt, str) else fmt, h)
+    finally:
+        u.CloseClipboard()
+
+def copy_to_clipboard(c):
+    """A PdfEdit copy as a picture on the Windows clipboard, so another PdfEdit window (or any program) can paste
+    it: PNG at its full copy quality (see-through parts kept), a plain picture (DIB) for older programs, and its
+    size on the page for PdfEdit."""
+    if sys.platform != "win32": return
+    from PIL import Image
+    import io
+    im = Image.open(io.BytesIO(c["data"])); png, bmp = io.BytesIO(), io.BytesIO()
+    im.save(png, "PNG"); im.convert("RGB").save(bmp, "BMP")
+    try: win_clipboard(put=[("PNG", png.getvalue()), (8, bmp.getvalue()[14:]), (COPY_SIZE, f"{c['w']} {c['h']}".encode())])
+    except Exception: pass
+
 def clipboard_picture():
-    """A picture copied in another program (or a copied picture file), as read_picture's dict, or None."""
+    """A picture copied in another program, another PdfEdit window (with its size: "size") or a copied picture
+    file, as read_picture's dict, or None."""
     try:
         from PIL import ImageGrab
         got = ImageGrab.grabclipboard()
@@ -1482,7 +1519,11 @@ def clipboard_picture():
                 if os.path.splitext(f)[1].lower() in {p[1:] for p in PICTURE_FILES}:
                     with open(f, "rb") as fh: return read_picture(fh.read())
             return None
-        return read_picture(im=got) if got is not None else None
+        if got is None: return None
+        pic = read_picture(im=got)
+        size = win_clipboard(get=COPY_SIZE) if sys.platform == "win32" else None
+        if size: pic["size"] = tuple(float(v) for v in size.split(b"\0")[0].split())
+        return pic
     except Exception:
         return None
 
@@ -5742,9 +5783,10 @@ class App(tk.Tk):
         """The box is drawn: copy what is inside it, then let the copy follow the mouse."""
         self.erase_off()
         try:
-            self.set_copied(copy_area(self.doc, i, rect))
+            c = copy_area(self.doc, i, rect)
         except Exception as ex:
             return self.error("Copy Area", f"Could not copy this area:\n{ex}")
+        copy_to_clipboard(c); self.set_copied(c)           # (also for PdfEdit's other windows)
         self.paste_start(hint="Copied. ")
 
     def set_copied(self, c):
@@ -5766,8 +5808,8 @@ class App(tk.Tk):
     def place_picture(self, pic):
         """A picture to place: its real size (from its dpi), at most half the page wide (scroll to change it)."""
         im, r = pic["im"], self.doc[self.current()].rect
-        w, h = im.width / pic["dpi"] * 72, im.height / pic["dpi"] * 72
-        f = min(1, r.width * 0.5 / w, r.height * 0.5 / h)
+        w, h = pic.get("size") or (im.width / pic["dpi"] * 72, im.height / pic["dpi"] * 72)
+        f = 1 if "size" in pic else min(1, r.width * 0.5 / w, r.height * 0.5 / h)   # (a PdfEdit copy: its own size)
         self.copied, self.copied_seq = dict(pic, tool="Add Image", w=w * f, h=h * f), clipboard_seq()
         self.paste_start()
 
@@ -5912,7 +5954,9 @@ class App(tk.Tk):
             text = None if ("xref" in s or "table" in s) else copy_text_run(self.doc, i, s)
         except Exception as ex:
             return self.error("Copy", f"Could not copy it:\n{ex}")
-        c["text"] = text; self.set_copied(c)
+        c["text"] = text
+        if not text: copy_to_clipboard(c)                  # a picture: also for PdfEdit's other windows
+        self.set_copied(c)
         if text:
             try: self.clipboard_clear(); self.clipboard_append(s["text"])   # the words, for other programs too
             except tk.TclError: pass
