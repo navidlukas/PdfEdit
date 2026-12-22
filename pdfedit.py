@@ -1512,6 +1512,11 @@ def near_outline(pts, x, y, g):
         if math.hypot(x - ax - t * dx, y - ay - t * dy) <= g: return True
     return False
 
+def colorref(rgb):
+    """0..1 RGB as a Windows colour value (0x00BBGGRR)."""
+    r, g, b = (round(v * 255) for v in rgb)
+    return r | g << 8 | b << 16
+
 def as_shown(im, quad):
     """A picture turned (and mirrored) the way it shows on the page; quad: its corners on the view (item_quad)."""
     from PIL import Image
@@ -4555,7 +4560,7 @@ class App(tk.Tk):
                 note = "Unlocked with the password you entered"
         reset_cache()
         if self.erasing: self.erase_off()
-        if not keep_zoom: self.zoom = self.actual
+        if not keep_zoom: self.zoom = self.actual; self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
@@ -5995,11 +6000,36 @@ class App(tk.Tk):
         def finish(c):
             self.picking = None; self.cv.grab_release(); self.cv.config(cursor=""); preview(None)
             d.grab_set(); d.focus_force()
-            if c: done(c)
-            self.say("Colour picked from the page" if c else "Colour pick cancelled")
+            if c: done(c); self.custom_colours = [colorref(c)] + [k for k in self.custom_colours if k != colorref(c)][:15]
+            self.say("Colour picked from the page (also in More\u2026's custom colours)" if c else "Colour pick cancelled")
             return True
         self.picking = dict(move=lambda e: preview(self.ink_at(e)), click=lambda e: finish(self.ink_at(e)), cancel=lambda: finish(None))
         self.say("Click the colour on the page.   (Esc to cancel)")
+
+    def ask_colour(self, d, rgb):
+        """The colour window (Windows' own) over d, starting at rgb (0..1). Returns the chosen colour or None. Its 16
+        custom colours start empty for each document opened; colours picked from the page come first, and ones
+        added with "Add to Custom Colors" stay until another document is opened."""
+        if sys.platform != "win32":
+            from tkinter import colorchooser
+            got = colorchooser.askcolor(color="#%02x%02x%02x" % tuple(round(v * 255) for v in rgb), parent=d, title="Text colour")
+            return tuple(v / 255 for v in got[0]) if got and got[0] else None
+        import ctypes
+        from ctypes import wintypes as wt
+        HOOK = ctypes.WINFUNCTYPE(ctypes.c_size_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        class CHOOSECOLOR(ctypes.Structure):
+            _fields_ = [("lStructSize", wt.DWORD), ("hwndOwner", wt.HWND), ("hInstance", wt.HWND), ("rgbResult", wt.DWORD),
+                        ("lpCustColors", ctypes.POINTER(wt.DWORD)), ("Flags", wt.DWORD), ("lCustData", wt.LPARAM),
+                        ("lpfnHook", HOOK), ("lpTemplateName", wt.LPCWSTR)]
+        def hook(hwnd, msg, *_):                           # (its title, as it opens)
+            if msg == 0x0110: ctypes.windll.user32.SetWindowTextW(hwnd, "Text colour")
+            return 0
+        keep = HOOK(hook); cust = (wt.DWORD * 16)(*getattr(self, "custom_colours", [0xFFFFFF] * 16))
+        cc = CHOOSECOLOR(ctypes.sizeof(CHOOSECOLOR), ctypes.windll.user32.GetParent(d.winfo_id()), None, colorref(rgb), cust,
+                         0x1 | 0x2 | 0x10 | 0x100, 0, keep, None)     # (start colour, full window, title hook, any colour)
+        ok = ctypes.windll.comdlg32.ChooseColorW(ctypes.byref(cc))
+        self.custom_colours = list(cust)
+        return tuple((cc.rgbResult >> k & 255) / 255 for k in (0, 8, 16)) if ok else None
 
     def ink_at(self, e):
         """The colour on the page under the mouse (0..1 RGB), or None off the pages: of the few pixels round it,
@@ -7353,7 +7383,6 @@ class App(tk.Tk):
         next). runs: starting text [(text, bold, italic, underline, colour)]. Returns an object with .tb (the
         box), .buttons(parent) (B, I, U), .colours(parent) (the colour row) and .lines() (the text as styled
         pieces (text, bold, italic, underline, colour), line by line)."""
-        from tkinter import colorchooser
         app = self
         frame = tk.Frame(d, width=self.ui_font.measure("0") * width + 12,     # a fixed size: big letters scroll in it
                          height=self.ui_font.metrics("linespace") * height + 12)
@@ -7469,9 +7498,8 @@ class App(tk.Tk):
             extra = tk.Frame(crow, width=22, height=22, cursor="hand2"); extra.colour = None
             extra.bind("<Button-1>", lambda e: extra.colour and set_colour(extra.colour)); app.add_tip(extra, "This colour")
             def other():
-                cur = current_colour() or typing["colour"]
-                got = colorchooser.askcolor(color=hexof(cur), parent=d, title="Text colour")
-                if got and got[0]: set_colour(tuple(v / 255 for v in got[0]))
+                got = app.ask_colour(d, current_colour() or typing["colour"])
+                if got: set_colour(got)
             more = tk.Button(crow, text="More\u2026", font=app.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
             px = round(app.ui_font.metrics("linespace") * 0.95)          # the eyedropper: a colour from the page
             drop = tk.Button(crow, command=lambda: app.pick_colour(d, set_colour, lambda c: drop.config(bg=hexof(c) if c else BUTTON_BG)))
