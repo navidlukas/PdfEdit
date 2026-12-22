@@ -1,4 +1,4 @@
-PDFEDIT  v1.2.1  (portable PDF editor for Windows)
+PDFEDIT  v1.3.0  (portable PDF editor for Windows)
 ==================================================
 
 A small, portable PDF editor: click any text to edit it in its original font, erase
