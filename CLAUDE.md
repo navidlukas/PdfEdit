@@ -74,3 +74,14 @@
   Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
+- Mac (Apple silicon) uses the same `pdfedit.py`; Windows behaviour must stay exactly as it is. `MAC` flag;
+  `DATA_DIR` (Mac: ~/Library/Application Support/PdfEdit; Windows: `APP_DIR`) holds passwords.txt, settings.json,
+  fonts\ and update\; `MOD` (Command / Control) for key bindings, `keys(text)` turns "Ctrl+S" into "⌘S" in shown
+  texts, `WHEEL` evens out wheel steps; right-click is `<Button-2>` / `<Control-Button-1>` there.
+  `MacButton` stands in for `tk.Button` on a Mac (Tk there ignores button colours); `_theme` leaves ticks to macOS.
+  `mac_pasteboard` (clipboard), `use_font_file` (private fonts, also Windows), Finder opens PDFs via `open_documents`.
+  `mac/pdfedit_mac.py` starts the app and runs the newest pdfedit.py (the app's own, or an update in `DATA_DIR`);
+  `mac/build.sh` builds PdfEdit.app with PyInstaller (same package versions as Windows) and signs it ad hoc;
+  `mac/test_mac.py` tests on GitHub's Mac runner (`.github/workflows/mac.yml`, branch `mac`: screenshots as
+  artifacts, invented test PDF only); `release.yml` adds `PdfEdit-<version>-mac.zip` to each release. GitHub's
+  Apple-silicon runners are often full: a run may wait or fail with "not acquired"; just run it again.

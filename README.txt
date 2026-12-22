@@ -1,16 +1,27 @@
-PDFEDIT  v1.3.0  (portable PDF editor for Windows)
-==================================================
+PDFEDIT  v1.3.0  (portable PDF editor for Windows and Mac)
+==========================================================
 
 A small, portable PDF editor: click any text to edit it in its original font, erase
 areas, shrink, flatten and sanitize files, straighten scans and delete pages. Right-click
 in Explorer to convert documents to PDF or combine several PDFs into one.
 
 INSTALL (easiest)
-  Download PdfEdit-1.2.1.zip from the Releases page, unzip it anywhere and
+  Download PdfEdit-<version>.zip from the Releases page, unzip it anywhere and
   double-click PdfEdit.exe. Nothing to install, no admin rights needed.
   Windows SmartScreen shows one "unrecognized app" warning the first time
   (the app is not code-signed): click "More info" then "Run anyway".
   After that it opens with no warning.
+
+MAC (Apple silicon: M1 and later)
+  Download PdfEdit-<version>-mac.zip from the Releases page, open it and drag PdfEdit
+  to Applications. The first time, macOS says it can't check the app (it is not from the
+  App Store): open System Settings > Privacy & Security and click "Open Anyway".
+  After that it opens with no warning. PDFs can be opened from Finder too (right-click a
+  PDF > Open With > PdfEdit).
+  On a Mac: Command (⌘) in place of Ctrl, Control-click or a two-finger click for right-click.
+  passwords.txt, settings.json, the fonts folder and updates are kept in
+  ~/Library/Application Support/PdfEdit. Set As Default and the right-click menu are
+  Windows only (on a Mac: Finder > Get Info > Open with > Change All).
 
 RUN FROM SOURCE (optional)
   1. Install Python 3.12 (with Tk) from https://www.python.org
@@ -190,7 +201,7 @@ FILE MENU
     Images keep their full quality (a JPG is placed byte for byte). The page has the size the
     image's dpi gives it; when that dpi is missing or wrong (a page under 2 or over 17 inches) the
     image is fitted on A4 / Letter instead.
-  - Text Size: the size of all text in PdfEdit (6 to 40, default 11).
+  - Text Size: the size of all text in PdfEdit (6 to 40, default 11; 13 on a Mac).
 
 PASSWORD-PROTECTED PDFS
   - PdfEdit tries every line of passwords.txt (next to PdfEdit.exe) before asking.
@@ -219,10 +230,11 @@ UPDATES
   If there is one, it quietly downloads only the new pdfedit.py (checked against its
   checksum) and puts it in place after you close PdfEdit. Nothing is shown and
   nothing else changes: passwords.txt, settings.json, your fonts and the runtime are
-  kept. The version before is kept as update\pdfedit-previous.py.
+  kept. The version before is kept as update\pdfedit-previous.py. (Mac: the app itself
+  is never changed; the new pdfedit.py goes in ~/Library/Application Support/PdfEdit.)
 
 REQUIREMENTS
-  Windows 10 or 11 (64-bit).
+  Windows 10 or 11 (64-bit), or a Mac with Apple silicon and macOS 12 or later.
   Microsoft Word only for converting Word documents to PDF.
   Don't put the folder in "Program Files" (the app must be able to write next to itself).
 

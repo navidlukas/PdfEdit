@@ -3,6 +3,8 @@ name: Release
 # Publishes a new release whenever APP_VERSION in pdfedit.py changes on main.
 # The Python runtime is too big for the repository, so the new zip is made from the latest
 # release's zip with the new app files swapped in (same runtime and launcher every time).
+# Then the Mac app is built on a Mac and added to the release (if GitHub has no Mac free, the next
+# push to main or a manual run adds it).
 
 on:
   push:
@@ -74,8 +76,44 @@ jobs:
             echo
             echo "Windows may show \"Windows protected your PC\" the first time (the app isn't code-signed): click **More info**, then **Run anyway**."
             echo
+            echo "**Mac** (Apple silicon): download **PdfEdit-$v-mac.zip**, open it and drag **PdfEdit** to Applications. The first time, macOS says it can't check the app (it isn't from the App Store): open **System Settings > Privacy & Security** and click **Open Anyway**."
+            echo
             echo "### Changes"
             git log -1 --format='%B'
           } > notes.md
           gh release create "v$v" "PdfEdit-$v.zip" "PdfEdit-$v.zip.sha256" pdfedit.py pdfedit.py.sha256 \
             --repo "$REPO" --target "$GITHUB_SHA" --title "PdfEdit $v" --notes-file notes.md
+
+  mac:
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is the Mac app missing from this version's release?
+        id: need
+        run: |
+          v=$(sed -n 's/^APP_VERSION = "\([0-9][0-9.]*\)".*/\1/p' pdfedit.py | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$REPO" --json assets --jq '.assets[].name' | grep -qx "PdfEdit-$v-mac.zip"; then
+            echo "The Mac app is already in v$v."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif ! gh release view "v$v" --repo "$REPO" >/dev/null 2>&1; then
+            echo "No release v$v yet."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.need.outputs.skip != 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Build and add the Mac app
+        if: steps.need.outputs.skip != 'true'
+        run: |
+          v=${{ steps.need.outputs.version }}
+          mac/build.sh
+          shasum -a 256 "PdfEdit-$v-mac.zip" | tr -d '\n' > "PdfEdit-$v-mac.zip.sha256"
+          gh release upload "v$v" "PdfEdit-$v-mac.zip" "PdfEdit-$v-mac.zip.sha256" --repo "$REPO" --clobber

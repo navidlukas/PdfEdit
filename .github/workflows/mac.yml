@@ -30,42 +30,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install
+      - name: Build PdfEdit.app
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install pymupdf==2.2 pillow==13.0.0 fonttools==4.69.1 pyinstaller   # (as in the Windows version)
-          python -c "import tkinter, pymupdf, PIL; print('Tk', tkinter.TkVersion, 'PyMuPDF', pymupdf.VersionBind, 'Pillow', PIL.__version__)"
-          sw_vers; system_profiler SPDisplaysDataType | grep -i resolution || true
+          sw_vers
+          mac/build.sh
 
       - name: Test from source (with screenshots)
         run: |
           mkdir -p shots
           python -I mac/test_mac.py shots 2>&1 | tee shots/log.txt || true
           test -f shots/results.txt && cat shots/results.txt
-
-      - name: Build PdfEdit.app
-        run: |
-          python - <<'PY'
-          from PIL import Image
-          Image.open("PdfEdit.ico").convert("RGBA").resize((1024, 1024), Image.LANCZOS).save("PdfEdit.icns")
-          PY
-          pyinstaller --noconfirm --windowed --name PdfEdit --icon PdfEdit.icns \
-            --osx-bundle-identifier com.navidlukas.pdfedit --paths . --hidden-import pdfedit \
-            --collect-all pymupdf --collect-submodules fontTools \
-            --add-data "pdfedit.py:." --add-data "PdfEdit.ico:." mac/pdfedit_mac.py
-          python - <<'PY'
-          import plistlib, re
-          v = re.search(r'^APP_VERSION = "([\d.]+)"', open("pdfedit.py").read(), re.M).group(1)
-          p = "dist/PdfEdit.app/Contents/Info.plist"; d = plistlib.load(open(p, "rb"))
-          d.update(CFBundleShortVersionString=v, CFBundleVersion=v, NSHighResolutionCapable=True,
-                   LSMinimumSystemVersion="12.0", NSHumanReadableCopyright="AGPL-3.0",
-                   CFBundleDocumentTypes=[{"CFBundleTypeName": "PDF document", "CFBundleTypeRole": "Editor",
-                                           "LSHandlerRank": "Alternate", "LSItemContentTypes": ["com.adobe.pdf"]}])
-          plistlib.dump(d, open(p, "wb"))
-          PY
-          codesign --force --deep --sign - dist/PdfEdit.app
-          codesign --verify --deep --strict dist/PdfEdit.app && echo "signature ok"
-          du -sh dist/PdfEdit.app
 
       - name: Run the built app
         run: |
@@ -86,11 +60,6 @@ jobs:
           printf 'APP_VERSION = "99.0.0"\nopen("/tmp/update_ran", "w").write("yes")\n' > "$up"
           rm -f /tmp/update_ran; dist/PdfEdit.app/Contents/MacOS/PdfEdit; rm -f "$up"
           test -f /tmp/update_ran && echo "ok   update runs" | tee -a shots/results.txt || echo "FAIL update not run" | tee -a shots/results.txt
-
-      - name: Zip the app
-        run: |
-          v=$(sed -n 's/^APP_VERSION = "\([0-9][0-9.]*\)".*/\1/p' pdfedit.py | head -1)
-          cd dist && ditto -c -k --keepParent PdfEdit.app "../PdfEdit-$v-mac.zip" && cd .. && ls -l *.zip
 
       - uses: actions/upload-artifact@v4
         if: always()
