@@ -34,8 +34,8 @@ USING IT
     when it lines up with nearby text or pictures. Pictures keep their full quality. Esc cancels;
     Undo moves it back. (Scans and page backgrounds can't be grabbed.)
   - Transform pictures: right-click a picture > Transform. That picture is locked: its frame stays
-    whatever the mouse passes over (other pictures are ignored) and shows handles. Drag a corner
-    handle to resize (the opposite corner stays, the proportions are kept), the round handle above
+    whatever the mouse passes over (other pictures are ignored) and shows handles. Drag any of the
+    four corner handles to resize (the opposite corner stays, the proportions are kept), the round handle above
     it to rotate (the angle is shown; it settles on 0, 90, 180 and 270 degrees when close, Shift
     turns in steps of 15 degrees), or the picture itself to move it, as often as needed. Done, Esc
     or a click outside the picture finishes. The picture is not compressed again; each change is
@@ -62,11 +62,14 @@ USING IT
     Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
     uneven light, like a photographed signature, is evened out first so the paper stays clean).
     Auto Contrast: one step stronger each time.
-    Hue: turns the picture's colours round the colour wheel (-180 to +180 degrees), with a preview.
+    Hue: turns the picture's colours round the colour wheel, with a preview; the slider is marked
+    with colour names (the colour red becomes).
     Colorize gives the whole picture one colour instead (Red, Yellow, Green, Cyan, Blue, Purple);
     black-and-white and grey pictures always use it, e.g. Black & White, then Hue to make a
     signature's lines blue.
     These change only that picture on that page; Undo brings it back.
+    The previews (Remove Background, Hue and the others) have - and + at their top right to zoom in
+    (up to 16x); drag the zoomed preview to look at any part.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
   - Edit text: click any text on the page to change it: the words, font, size, colour and bold /
