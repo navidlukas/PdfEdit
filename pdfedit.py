@@ -2450,30 +2450,43 @@ UPRIGHT_SURE = 1.85     # ink above / below the letters' middle band needed to c
 def _profile_sharpness(vals):
     return sum((b - a) ** 2 for a, b in zip(vals, vals[1:]))
 
-def _upright_score(ink):
+UPRIGHT_SOLID = 7        # px (at the ~120 dpi Auto Rotate looks at): ink solid this wide is a filled area, not text
+UPRIGHT_STRIPS = 4       # when the whole page is unclear: its lines are measured in this many columns side by side
+
+def _upright_score(ink, columns=False):
     """> 1 if the text lines in ink ('L', 255 = ink, lines running across) are upright: in Latin text the
-    parts sticking up (b d h k l t, capitals) carry much more ink than the parts hanging down (g j p q y)."""
+    parts sticking up (b d h k l t, capitals) carry much more ink than the parts hanging down (g j p q y).
+    columns: if the whole width is unclear (columns whose lines don't line up), measure the lines column by column
+    (only once the lines are known to run across: on sideways text, columns would find 'lines' that aren't)."""
     from PIL import Image
-    rows = [v * ink.width / 255 for v in ink.resize((1, ink.height), Image.BOX).getdata()]
-    above = below = 0.0
-    y, H = 0, len(rows)
-    floor = max(rows) * 0.02 if rows else 0
-    while y < H:
-        if rows[y] <= floor: y += 1; continue
-        s = y
-        while y < H and rows[y] > floor: y += 1
-        line = rows[s:y]
-        if len(line) < 6: continue
-        top = max(line)
-        core = [i for i, v in enumerate(line) if v >= 0.5 * top]
-        a, b = core[0], core[-1]
-        above += sum(line[:a]); below += sum(line[b + 1:])
-    return (above + 1) / (below + 1)
+    def ends(part):                                        # ink above and below the lines' middle band
+        rows = [v * part.width / 255 for v in part.resize((1, part.height), Image.BOX).getdata()]
+        above = below = 0.0
+        y, H = 0, len(rows)
+        floor = max(rows) * 0.02 if rows else 0
+        while y < H:
+            if rows[y] <= floor: y += 1; continue
+            s = y
+            while y < H and rows[y] > floor: y += 1
+            line = rows[s:y]
+            if len(line) < 6: continue
+            top = max(line)
+            core = [i for i, v in enumerate(line) if v >= 0.5 * top]
+            above += sum(line[:core[0]]); below += sum(line[core[-1] + 1:])
+        return above, below
+    above, below = ends(ink)
+    score = (above + 1) / (below + 1)
+    if columns and 1 / UPRIGHT_SURE < score < UPRIGHT_SURE:
+        W = ink.width
+        parts = [ends(ink.crop((k * W // UPRIGHT_STRIPS, 0, (k + 1) * W // UPRIGHT_STRIPS, ink.height)))
+                 for k in range(UPRIGHT_STRIPS)]
+        score = (sum(a for a, _ in parts) + 1) / (sum(b for _, b in parts) + 1)
+    return score
 
 def picture_turn(page):
     """Quarter turns (clockwise) that make a scanned page upright, from its picture. None if no clear
     text lines are found (blank page, photo, drawing)."""
-    from PIL import Image
+    from PIL import Image, ImageChops, ImageFilter
     r = page.rect
     pix = page.get_pixmap(dpi=max(40, min(150, round(1400 / (max(r.width, r.height) / 72)))), alpha=False,
                           colorspace=pymupdf.csGRAY)
@@ -2484,6 +2497,11 @@ def picture_turn(page):
     ink = g.point(lambda v: 255 if v <= thr else 0)
     share = sum(ink.histogram()[255:]) / total
     if share < 0.002 or share > 0.4: return None           # blank, or a photo / dark page
+    # filled areas (coloured bars, charts, photos) are left out: only text lines count (found at half size: quick)
+    solid = ink.reduce(2).point(lambda v: 255 if v >= 250 else 0)
+    for _ in range(UPRIGHT_SOLID // 4): solid = solid.filter(ImageFilter.MinFilter(3))
+    for _ in range(UPRIGHT_SOLID // 4 + 2): solid = solid.filter(ImageFilter.MaxFilter(3))
+    ink = ImageChops.subtract(ink, solid.resize(ink.size, Image.NEAREST))
     # which way do the text lines run? Small tilts (a slightly crooked scan) are tried, as Deskew does
     small = ink.resize((max(1, ink.width // 2), max(1, ink.height // 2)), Image.BOX)
     def sharp(img, rows):
@@ -2493,9 +2511,9 @@ def picture_turn(page):
     vs, va = max((sharp(small.rotate(a / 2, resample=Image.BILINEAR), False), a / 2) for a in range(-12, 13))
     if max(hs, vs) >= 2 * max(1e-9, min(hs, vs)):          # the text lines clearly run one way
         if hs > vs:
-            s = _upright_score(ink.rotate(ha, resample=Image.BILINEAR)); turns = (0, 180)
+            s = _upright_score(ink.rotate(ha, resample=Image.BILINEAR), True); turns = (0, 180)
         else:
-            s = _upright_score(ink.rotate(va, resample=Image.BILINEAR).rotate(-90, expand=True)); turns = (90, 270)
+            s = _upright_score(ink.rotate(va, resample=Image.BILINEAR).rotate(-90, expand=True), True); turns = (90, 270)
         if s >= UPRIGHT_SURE: return turns[0]
         if s <= 1 / UPRIGHT_SURE: return turns[1]
         return None
