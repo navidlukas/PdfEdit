@@ -11,6 +11,8 @@
   writing new code; when two places do the same thing, merge them into one. After every change:
   `pyflakes pdfedit.py` and `vulture pdfedit.py --min-confidence 60` must be clean (apart from fontTools /
   ctypes attributes and Tk's `report_callback_exception`), and no block of code may be repeated.
+- **Stable, small and fast first.** Don't add code for differences nobody can see (e.g. a 1-2 px margin
+  difference on a page a fraction of a point narrower than the others): explain it instead.
 
 ## How releases work
 - `.github/workflows/release.yml` runs on every push to `main`. When `APP_VERSION` has no
