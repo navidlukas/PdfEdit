@@ -3913,16 +3913,16 @@ class FontPicker(tk.Frame):
         cv.yview_moveto(max(0, self.hot - rows // 2) / max(1, len(self.values)))
         self.draw()
         cv.bind("<Motion>", lambda e: self.values[min(len(self.values) - 1, int(cv.canvasy(e.y) // rh))] is not None
-                and self.set_hot(int(cv.canvasy(e.y) // rh), see=False))
+                and self.hover_to(int(cv.canvasy(e.y) // rh)))
         cv.bind("<Button-1>", lambda e: self.choose(int(cv.canvasy(e.y) // rh)))
         for wdg in (cv, p):
             wdg.bind("<MouseWheel>", lambda e: self.scroll("scroll", -1 if e.delta > 0 else 1, "units"))
             wdg.bind("<Button-4>", lambda e: self.scroll("scroll", -1, "units"))
             wdg.bind("<Button-5>", lambda e: self.scroll("scroll", 1, "units"))
-        self.was = self.var.get()                          # (Esc goes back to it)
+        self.was = self.var.get()                          # (closed without choosing: back to it)
         p.bind("<Up>", lambda e: self.key_to(self.hot - 1, -1)); p.bind("<Down>", lambda e: self.key_to(self.hot + 1, 1))
         p.bind("<Prior>", lambda e: self.key_to(self.hot - self.rows)); p.bind("<Next>", lambda e: self.key_to(self.hot + self.rows))
-        p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: (self.var.set(self.was), self.close()))
+        p.bind("<Return>", lambda e: self.choose(self.hot)); p.bind("<Escape>", lambda e: self.close())
         p.bind("<Key>", self.jump)
         p.bind("<Button-1>", lambda e: self.close() if e.widget is p else None)    # a click outside the list
         self.old_grab = top.grab_current()
@@ -3983,8 +3983,12 @@ class FontPicker(tk.Frame):
         return "break"
 
     def key_to(self, k, step=1):
-        """The keys move through the list and the font is chosen as they go (the text shows it at once)."""
+        """The keys move through the list and the font is shown as they go (the text shows it at once)."""
         self.set_hot(k, step=step); self.var.set(self.values[self.hot])
+
+    def hover_to(self, k):
+        """The mouse over a font: the text shows it at once."""
+        if k != self.hot: self.set_hot(k, see=False); self.var.set(self.values[self.hot])
 
     def jump(self, e):
         """Typing a letter goes to the next font starting with it."""
@@ -3998,11 +4002,14 @@ class FontPicker(tk.Frame):
     def choose(self, k):
         if 0 <= k < len(self.values):
             if self.values[k] is None: return             # (the separator)
-            self.var.set(self.values[k])
+            self.was = self.values[k]                      # chosen: kept
         self.close()
 
     def close(self):
+        """Close the list: the chosen font stays; closed without choosing (Esc, a click outside), the font from
+        before it opened comes back."""
         if not self.pop: return
+        self.var.set(self.was)
         try: self.pop.grab_release()
         except tk.TclError: pass
         self.pop.destroy(); self.pop = None

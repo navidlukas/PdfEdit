@@ -95,7 +95,8 @@ USING IT
     The text box shows the text in the chosen font and at the size it will have on the page at the
     current zoom. The up and down arrow keys change the font one by one and the text shows each one at
     once: on the font box (after choosing a font, or Tab to it: it then has a maroon outline) or in
-    the open list (there Enter keeps it, Esc goes back).
+    the open list, where pointing at a font with the mouse also shows it (a click or Enter keeps
+    it; Esc or a click outside the list goes back to the font from before).
   - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
     size (at most half the page wide); scroll to make it bigger or smaller, click where it should
     go. Transparent backgrounds stay transparent. A picture up to 600 dpi where it is placed is
