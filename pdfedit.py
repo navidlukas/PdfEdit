@@ -3836,6 +3836,7 @@ HOVER_BG = "#F2E3E5"                   # mouse over a button: soft maroon backgr
 PRESS_BG = "#E6CDD1"                   # while a button is pressed
 # the look of every window (top bar, tool panel, pop-ups): one set of colours
 TEXT = "#2A2627"                       # normal text
+TITLE = "#000000"                      # the tool panel's section titles: a little darker than the tools under them
 MUTED = "#6E6A6B"                      # notes, explanations
 BORDER = "#D9D3D4"                     # boxes and buttons: thin outline (maroon while typing in a box)
 SOFT_BG = "#FAF8F8"                    # button strip at the bottom of a window, grouped options
@@ -6138,8 +6139,8 @@ class App(tk.Tk):
             sec = tk.Frame(p, bg=PANEL_BG); sec.pack(fill="x", padx=8, pady=(6, 0))
             hf = tk.Frame(sec, bg=PANEL_BG, cursor="hand2"); hf.pack(fill="x", padx=(10, 8), pady=(0, 2))
             small = (self.ui_font.actual()["family"], max(7, self.ui_font.actual()["size"] - 2), "bold")
-            tk.Label(hf, text=" ".join(name.upper()), bg=PANEL_BG, fg="#6E6A6B", font=small).pack(side="left")
-            hdr = tk.Label(hf, text="\u25be", bg=PANEL_BG, fg="#6E6A6B", font=small); hdr.pack(side="right")
+            tk.Label(hf, text=name, bg=PANEL_BG, fg=TITLE, font=self.ui_bold).pack(side="left")
+            hdr = tk.Label(hf, text="\u25be", bg=PANEL_BG, fg=TITLE, font=small); hdr.pack(side="right")
             for w in (hf, *hf.winfo_children()): w.bind("<Button-1>", lambda e, n=name: self.toggle_section(n))
             rows = tk.Frame(sec, bg=PANEL_BG); rows.pack(fill="x")
             self.add_tip(hf, TIPS.get("section " + name, ""))
