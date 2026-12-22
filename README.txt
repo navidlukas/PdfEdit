@@ -68,7 +68,8 @@ USING IT
     black-and-white and grey pictures always use it, e.g. Black & White, then Hue to make a
     signature's lines blue.
     These change only that picture on that page; Undo brings it back.
-    The previews show the change on the picture as it is now (parts see-through as squares). Beside
+    The picture windows grow with the screen (up to 90% of it). The previews show the change on
+    the picture as it is now (parts see-through as squares). Beside
     them: + and - zoom in (up to 16x; drag the zoomed preview to look at any part), and holding the
     half circle shows the original until you let go.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file

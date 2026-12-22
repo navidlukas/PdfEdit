@@ -6718,27 +6718,31 @@ class App(tk.Tk):
                  anchor="w").pack(fill="x", padx=24)
         w = types.SimpleNamespace(d=d, original=False)
         im = im.convert("RGB")
-        room = F.measure("0") * 62 - 2 * (F.measure("0") * 5 + 8)          # (the zoom buttons sit right of it)
-        f = min(room / im.width, F.metrics("linespace") * 20 / im.height)   # (small ones enlarged)
-        size = (max(1, round(im.width * f)), max(1, round(im.height * f)))
+        side_w = F.measure("0") * 5 + 8                    # (the zoom buttons sit right of the preview)
+        size = []
+        def fit(wide, high):                               # the preview at most this big (small ones enlarged)
+            f = min(wide / im.width, high / im.height)
+            size[:] = max(1, round(im.width * f)), max(1, round(im.height * f))
+            w.checker = Image.new("RGB", size, "white")
+            for y in range(0, size[1], sq):                # see-through parts show as squares
+                for x in range((y // sq) % 2 * sq, size[0], 2 * sq):
+                    ImageDraw.Draw(w.checker).rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
+        sq = max(6, round(F.metrics("linespace") * 0.55)); fit(F.measure("0") * 62 - 2 * side_w, F.metrics("linespace") * 20)
+        w.fit, w.side_w = fit, side_w
         w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24, pady=(16, 0))
         w.zoom, w.centre, w.on_click = 1, [0.5, 0.5], None
-        sq = max(6, round(F.metrics("linespace") * 0.55)); checker = Image.new("RGB", size, "white")
-        for y in range(0, size[1], sq):                    # see-through parts show as squares
-            for x in range((y // sq) % 2 * sq, size[0], 2 * sq):
-                ImageDraw.Draw(checker).rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
         def redraw():
             cw, ch = im.width / w.zoom, im.height / w.zoom  # the part in view, from the picture itself
             x0 = min(max(0, w.centre[0] * im.width - cw / 2), im.width - cw)
             y0 = min(max(0, w.centre[1] * im.height - ch / 2), im.height - ch)
             w.centre[:] = (x0 + cw / 2) / im.width, (y0 + ch / 2) / im.height
-            part = lambda p: p.resize(size, Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+            part = lambda p: p.resize(tuple(size), Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
             w.view = part(im); see = alpha and part(alpha)
             view = w.view
             if not w.original:
                 if render: view = render(view)
                 if mask: see = ImageChops.darker(see, mask(w.view)) if see else mask(w.view)
-            if see: shown_view = checker.copy(); shown_view.paste(view, mask=see); view = shown_view
+            if see: shown_view = w.checker.copy(); shown_view.paste(view, mask=see); view = shown_view
             w.pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); w.pv.config(image=w.pv.photo)
         w.redraw = redraw
         side = tk.Frame(d); side.place(in_=w.pv, relx=1, x=8, y=-1, anchor="nw")
@@ -6843,7 +6847,8 @@ class App(tk.Tk):
             self.doc, self.doc[i], pic["xref"], lambda p, dpi: colorize(p, res[0]) if res[1] else hue_shift(p.convert("RGB"), res[0]), 92))
 
     def picture_window_buttons(self, w, label, reset, result, focus):
-        """Reset, Cancel and the main button for picture_window; shows the window. Returns result() or None."""
+        """Reset, Cancel and the main button for picture_window; sizes its preview to the screen and shows the
+        window. Returns result() or None."""
         F, res = self.ui_font, [None]
         def ok(e=None): res[0] = result(); w.d.destroy()
         bf = self.footer(w.d, gap=18)
@@ -6851,6 +6856,10 @@ class App(tk.Tk):
         tk.Button(bf, text="Cancel", width=10, font=F, command=w.d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text=label, font=self.ui_bold, padx=14, command=ok); b.primary = True; b.pack(side="right")
         w.d.bind("<Return>", ok)
+        w.d.update_idletasks()                             # the preview as big as fits in 90% of the screen
+        w.fit(w.d.winfo_screenwidth() * 0.9 - 2 * (24 + w.side_w),
+              w.d.winfo_screenheight() * 0.9 - self.ui_font.metrics("linespace") * 2 -   # (the title bar)
+              (w.d.winfo_reqheight() - w.pv.winfo_reqheight()))
         w.redraw(); w.d.show(focus)
         return res[0]
 
