@@ -50,8 +50,9 @@
   measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
   Its look comes from `theme_window` as it opens (white body, warm greys, thin-outlined boxes, maroon ticks):
-  put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`.
-  Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`).
+  put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`;
+  the others are filled `BUTTON_BG` (Windows draws no outline round a Tk button).
+  Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`).
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   settings). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,

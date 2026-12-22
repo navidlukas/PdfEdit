@@ -3711,6 +3711,7 @@ TEXT = "#2A2627"                       # normal text
 MUTED = "#6E6A6B"                      # notes, explanations
 BORDER = "#D9D3D4"                     # boxes and buttons: thin outline (maroon while typing in a box)
 SOFT_BG = "#FAF8F8"                    # button strip at the bottom of a window, grouped options
+BUTTON_BG = "#ECE7E8"                  # pop-up buttons other than the main one (Windows draws no outline round them)
 PRIMARY_HOVER, PRIMARY_PRESS = "#560D15", "#440A10"   # the main (maroon) button under the mouse / pressed
 ERROR, SUCCESS, WARNING = "#B3261E", "#2E7D4F", "#A15C00"
 FRAME_BLUE = "#2a7de1"                 # the frame round a text or picture under the mouse
@@ -4525,16 +4526,16 @@ class App(tk.Tk):
         return cache[key]
 
     def style_button(self, b, surface="white"):
-        """A pop-up button: the main one (b.primary) solid maroon, the others white with a thin outline."""
+        """A pop-up button: the main one (b.primary) solid maroon, the others soft grey."""
         if getattr(b, "primary", False):
             look = dict(bg=DIALOG_COLOR, fg="white", activebackground=PRIMARY_PRESS, activeforeground="white",
                         highlightbackground=DIALOG_COLOR, highlightcolor=PRIMARY_PRESS, disabledforeground="#C9A3A8",
                         font=self.ui_bold)
             normal, hover = (DIALOG_COLOR, "white"), (PRIMARY_HOVER, "white")
         else:
-            look = dict(bg="white", fg=TEXT, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR,
-                        highlightbackground=BORDER, highlightcolor=DIALOG_COLOR, disabledforeground="#B5AEAF")
-            normal, hover = ("white", TEXT), (HOVER_BG, DIALOG_COLOR)
+            look = dict(bg=BUTTON_BG, fg=TEXT, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR,
+                        highlightbackground=BUTTON_BG, highlightcolor=DIALOG_COLOR, disabledforeground="#B5AEAF")
+            normal, hover = (BUTTON_BG, TEXT), (HOVER_BG, DIALOG_COLOR)
         b.config(relief="flat", bd=0, overrelief="flat", highlightthickness=1, padx=14, pady=5, cursor="hand2", **look)
         if not getattr(b, "themed", False):
             def enter(e):
