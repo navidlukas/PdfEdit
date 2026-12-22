@@ -1,5 +1,5 @@
 """PdfEdit - a small PDF viewer with click-to-edit text that keeps the original font."""
-import math, os, re, sys, threading, time
+import math, os, re, sys, threading, time, types
 
 APP_VERSION = "1.2.1"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
 
@@ -1479,6 +1479,15 @@ def corners(box):
     x0, y0, x1, y1 = box
     return (x0, y0), (x1, y0), (x1, y1), (x0, y1)
 
+def turn_points(pts, centre, degrees):
+    """Points turned by degrees (clockwise on screen) round centre."""
+    (cx, cy), a = centre, math.radians(degrees)
+    ca, sa = math.cos(a), math.sin(a)
+    return [(cx + (x - cx) * ca - (y - cy) * sa, cy + (x - cx) * sa + (y - cy) * ca) for x, y in pts]
+
+def centre_of(pts):
+    return sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts)
+
 def erase_area(doc, pno, rect):
     """Delete everything inside rect (page coordinates as displayed) for good: text, the covered part of
     images, line art, and comments, form fields and links that sit inside it. The area is then filled with
@@ -2662,36 +2671,48 @@ def _clean_scan(im, dpi=300):
 def change_page_pictures(doc, pages, min_share, change, quality, progress):
     """change(picture, dpi) -> new picture, for every picture covering at least min_share of its page, on these
     pages (a picture shared with other pages gets its own copy first). Returns the pages with no such picture."""
-    from PIL import Image
     skipped = []
     for k, i in enumerate(pages, 1):
         page, done = doc[i], False
         area = abs(page.rect)
         for im in page.get_images(full=True):
-            xref = im[0]
             try:
-                rects = page.get_image_rects(xref)
+                rects = page.get_image_rects(im[0])
                 if not rects or max(abs(r & page.rect) for r in rects) < min_share * area: continue
-                if doc.xref_get_key(xref, "ImageMask")[1] == "true": continue
-                xref = _private_image(doc, page, xref)
-                pix = pymupdf.Pixmap(doc, xref)
-                if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
-                if pix.n == 1: mode = "L"
-                else:
-                    if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                    mode = "RGB"
-                if pix.n != (1 if mode == "L" else 3): continue
-                pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-                jpeg = im[8] in ("DCTDecode", "JPXDecode") or doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
-                inch = max(max(q.width, q.height) for q in rects) / 72
-                dpi = max(pix.width, pix.height) / inch if inch else 300
-                _set_image_pixels(doc, xref, change(pic, dpi), jpeg, False, quality=quality)
-                done = True
+                done = change_picture(doc, page, im[0], change, quality) or done
             except Exception:
                 continue
         if not done: skipped.append(i)
         progress(f"Page {k} / {len(pages)}\u2026")
     return skipped
+
+def change_picture(doc, page, xref, change, quality):
+    """change(picture, dpi) -> new picture (RGB or L) for one picture of this page (a picture shared with other
+    pages gets its own copy first: they keep theirs). Returns False for pictures that can't be changed."""
+    from PIL import Image
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true": return False
+    rects = page.get_image_rects(xref)
+    xref = _private_image(doc, page, xref)
+    pix = pymupdf.Pixmap(doc, xref)
+    if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+    if pix.n == 1: mode = "L"
+    else:
+        if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        mode = "RGB"
+    if pix.n != (1 if mode == "L" else 3): return False
+    pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+    jpeg = doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
+    inch = max((max(q.width, q.height) for q in rects), default=0) / 72
+    dpi = max(pix.width, pix.height) / inch if inch else 300
+    _set_image_pixels(doc, xref, change(pic, dpi), jpeg, False, quality=quality)
+    return True
+
+def hue_shift(im, degrees):
+    """Every colour of RGB picture im turned round the colour wheel by degrees; greys stay as they are."""
+    from PIL import Image
+    h, s, v = im.convert("HSV").split()
+    turn = round(degrees / 360 * 256)
+    return Image.merge("HSV", (h.point(lambda x: (x + turn) % 256), s, v)).convert("RGB")
 
 def clean_background(doc, pages, progress=lambda text: None):
     """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
@@ -3001,6 +3022,12 @@ def resize_picture(doc, pno, pic, scale, anchor):
     """Make one drawing of a picture scale times as big, the point anchor (page as shown) staying put."""
     ax, ay = anchor
     return transform_picture(doc, pno, pic, pymupdf.Matrix(scale, 0, 0, scale, ax - ax * scale, ay - ay * scale))
+
+def rotate_picture(doc, pno, pic, degrees, centre):
+    """Turn one drawing of a picture by degrees (clockwise as shown) round centre (page as shown)."""
+    cx, cy = centre
+    return transform_picture(doc, pno, pic, pymupdf.Matrix(1, 0, 0, 1, -cx, -cy) * pymupdf.Matrix(degrees) *
+                             pymupdf.Matrix(1, 0, 0, 1, cx, cy))
 
 def transform_picture(doc, pno, pic, A):
     """Apply A (a matrix on the page as shown) to one drawing of a picture. The picture itself isn't touched:
@@ -3625,6 +3652,7 @@ BORDER = "#D9D3D4"                     # boxes and buttons: thin outline (maroon
 SOFT_BG = "#FAF8F8"                    # button strip at the bottom of a window, grouped options
 PRIMARY_HOVER, PRIMARY_PRESS = "#560D15", "#440A10"   # the main (maroon) button under the mouse / pressed
 ERROR, SUCCESS, WARNING = "#B3261E", "#2E7D4F", "#A15C00"
+FRAME_BLUE = "#2a7de1"                 # the frame round a text or picture under the mouse
 GREYS = {"#333": "#3A3637", "#333333": "#3A3637", "#444": "#4A4546", "#444444": "#4A4546",
          "#555": MUTED, "#555555": MUTED, "#777": "#857F80", "#777777": "#857F80"}   # old greys -> warm greys
 
@@ -3906,7 +3934,8 @@ TOOL_ICONS = {
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12",
-    "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1",
+    "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
@@ -4036,43 +4065,51 @@ def draw_path(dr, path, scale, colour, width):
             dr.ellipse((qx - width / 2, qy - width / 2, qx + width / 2, qy + width / 2), fill=col)
 
 class Slider(tk.Canvas):
-    """A maroon slider from lo to 100 with named marks that hold the knob a little: drag or click it, or use
-    the arrow keys. .value is the number; command() runs after each change."""
-    def __init__(self, parent, font, bold, value, marks, command, lo=1, chars=50):
+    """A maroon slider from lo to hi with named marks that hold the knob a little: drag or click it, or use
+    the arrow keys. .value is the number (shown with unit); the line is maroon from origin (default lo) to the
+    knob; command() runs after each change."""
+    def __init__(self, parent, font, bold, value, marks, command, lo=1, hi=100, origin=None, unit="", chars=50):
         self.k = k = max(1.0, font.metrics("linespace") / 17)
         self.W = round(font.measure("0") * chars)
-        super().__init__(parent, width=self.W + font.measure("1000") + 12, height=round(font.metrics("linespace") * 2.9),
+        self.font, self.bold, self.value, self.marks, self.command = font, bold, value, marks, command
+        self.lo, self.hi, self.origin, self.unit = lo, hi, lo if origin is None else origin, unit
+        room = max(bold.measure(self.shown(v)) for v in (lo, hi, -abs(hi)))     # (the widest number it shows)
+        super().__init__(parent, width=self.W + round(8 * k) + room + 4, height=round(font.metrics("linespace") * 2.9),
                          highlightthickness=0, takefocus=1, cursor="hand2")
-        self.font, self.bold, self.value, self.marks, self.command, self.lo = font, bold, value, marks, command, lo
         self.x0, self.x1, self.y = round(10 * k), self.W - round(10 * k), round(12 * k)
         self.bind("<Button-1>", lambda e: (self.focus_set(), self.drag(e))); self.bind("<B1-Motion>", self.drag)
         for key, step in (("<Left>", -1), ("<Right>", 1), ("<Down>", -1), ("<Up>", 1), ("<Prior>", 10), ("<Next>", -10)):
             self.bind(key, lambda e, s=step: self.set(self.value + s))
         self.draw()
 
-    def xq(self, v): return self.x0 + (self.x1 - self.x0) * v / 100
+    def xq(self, v): return self.x0 + (self.x1 - self.x0) * (v - self.lo) / (self.hi - self.lo)
+
+    def shown(self, v):
+        """The number as shown: with its unit, and + / \u2212 when the slider goes below 0."""
+        return f"{'+' if self.lo < 0 and v > 0 else chr(0x2212) if v < 0 else ''}{abs(v)}{self.unit}"
 
     def draw(self):
         k, y, q, F = self.k, self.y, self.value, self.font
         self.delete("all")
         self.create_line(self.x0, y, self.x1, y, width=round(4 * k), fill=BORDER, capstyle="round")
-        self.create_line(self.x0, y, self.xq(q), y, width=round(4 * k), fill=DIALOG_COLOR, capstyle="round")
+        self.create_line(self.xq(self.origin), y, self.xq(q), y, width=round(4 * k), fill=DIALOG_COLOR, capstyle="round")
         r = round(9 * k)
         self.create_oval(self.xq(q) - r, y - r, self.xq(q) + r, y + r, fill="white", outline=DIALOG_COLOR, width=max(2, round(2 * k)))
-        self.create_text(self.W + round(8 * k), y, text=str(q), font=self.bold, fill=DIALOG_COLOR, anchor="w")
+        self.create_text(self.W + round(8 * k), y, text=self.shown(q), font=self.bold, fill=DIALOG_COLOR, anchor="w")
         near = min((m for m, _ in self.marks), key=lambda m: abs(m - q))
         for m, name in self.marks:
             self.create_line(self.xq(m), y + round(13 * k), self.xq(m), y + round(17 * k), fill="#B5AEAF")
-            self.create_text(self.xq(m), y + round(17 * k) + F.metrics("linespace") * 0.65, text=name, font=F,
-                             anchor="w" if m <= self.lo else "center", fill=DIALOG_COLOR if m == near and abs(m - q) <= 5 else MUTED)
+            half = F.measure(name) / 2                    # (a name at the very start begins there)
+            self.create_text(self.xq(m) - (min(0, self.xq(m) - half)), y + round(17 * k) + F.metrics("linespace") * 0.65,
+                             text=name, font=F, fill=DIALOG_COLOR if m == near and abs(m - q) <= 5 else MUTED)
 
     def set(self, v):
-        v = max(self.lo, min(100, int(round(v))))
+        v = max(self.lo, min(self.hi, int(round(v))))
         if v != self.value: self.value = v; self.draw(); self.command()
 
     def drag(self, e):
         m = min((m for m, _ in self.marks), key=lambda m: abs(self.xq(m) - e.x))
-        self.set(m if abs(self.xq(m) - e.x) <= 4 * self.k else (e.x - self.x0) / (self.x1 - self.x0) * 100)
+        self.set(m if abs(self.xq(m) - e.x) <= 4 * self.k else self.lo + (e.x - self.x0) / (self.x1 - self.x0) * (self.hi - self.lo))
 
 def tool_icon(name, px, rgb, stroke=1.7, gap=0):
     """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it."""
@@ -5072,10 +5109,11 @@ class App(tk.Tk):
         if getattr(self, "moving", None): return
         if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
             i, s, r = self.hl_item
-            self.cv.delete("trash"); self.draw_trash(self.span_box(i, s), hot=True)
+            self.cv.delete("trash"); self.draw_trash(self.trash_box(i, s), hot=True)
             return self.cv.config(cursor="hand2")
         g = self.grip_at(e)
         if g is not None: return self.grip_cursor(g)       # on a corner handle: keep the frame
+        if self.knob_at(e): return self.cv.config(cursor="exchange")   # on the rotate handle: keep the frame
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
         if not s:                                          # on a table, but not on one of its texts: the table
@@ -5089,28 +5127,69 @@ class App(tk.Tk):
             if hr[0] - 8 <= cx <= hr[2] + 8 and hr[1] - 8 <= cy <= hr[3] + 8: i, s = hi, hs
         self.cv.delete("hl"); self.hl_item = None
         if s:
-            box = self.span_box(i, s)
-            self.cv.create_rectangle(*box, outline="#2a7de1", width=2 if bs else 1, tags="hl")
-            self.hl_item = (i, s, self.draw_trash(box))
-            if "xref" in s:                                # a picture: handles to resize it (the bin has the 4th corner)
-                g = self.GRIP
+            q = self.item_quad(i, s)
+            self.cv.create_polygon(*[c for pt in q for c in pt], outline=FRAME_BLUE, fill="", width=2 if bs else 1, tags="hl")
+            self.hl_item = (i, s, self.draw_trash(self.trash_box(i, s)))
+            if "xref" in s:                                # a picture: handles to resize it (the bin has the 4th
+                g = self.GRIP                              # corner) and to rotate it
                 for k in self.GRIPS:
-                    x, y = corners(box)[k]
-                    self.cv.create_rectangle(x - g, y - g, x + g, y + g, fill="white", outline="#2a7de1", tags=("hl", "grip"))
+                    x, y = q[k]
+                    self.cv.create_rectangle(x - g, y - g, x + g, y + g, fill="white", outline=FRAME_BLUE, tags=("hl", "grip"))
+                self.draw_knob(q, ("hl",))
         table = bool(s) and "table" in s
         picture = bool(s) and "xref" in s
         self.cv.config(cursor="fleur" if bs else "" if table or picture else "xterm" if s else "")
 
     GRIP = 4                                              # half the size of a picture's corner handles (pixels)
     GRIPS = (0, 2, 3)                                     # top-left, bottom-right, bottom-left (corners())
+    KNOB, STEM = 11, 26                                   # the rotate handle: radius, and its stem above the top edge
+
+    def item_quad(self, i, s):
+        """The outline of a text or picture on the view: a picture's own corners (top-left, top-right,
+        bottom-right, bottom-left), so a turned picture has a turned frame; a text's box."""
+        if "transform" not in s: return corners(self.span_box(i, s))
+        T, R = s["transform"], self.doc[i].rotation_matrix
+        return [(self.lefts[i] + q.x * self.zoom, self.tops[i] + q.y * self.zoom)
+                for q in (pymupdf.Point(u, v) * T * R for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)))]
+
+    def trash_box(self, i, s):
+        """Where the bin goes: on the top-right corner of the frame."""
+        x, y = self.item_quad(i, s)[1]
+        return (x, y, x, y)
+
+    def knob_spot(self, q):
+        """The rotate handle of a picture outline q: where its stem starts and its centre (above the top edge)."""
+        (x0, y0), (x1, y1) = q[0], q[1]
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        cx, cy = centre_of(q); d = math.hypot(mx - cx, my - cy) or 1
+        n = ((mx - cx) / d, (my - cy) / d)                 # outwards, square to the top edge
+        k = self.STEM + self.KNOB
+        return (mx, my), (mx + n[0] * k, my + n[1] * k)
+
+    def draw_knob(self, q, tags):
+        """The rotate handle of picture outline q (tags: what the canvas items are tagged with)."""
+        (sx, sy), (kx, ky) = self.knob_spot(q)
+        r, n = self.KNOB, ((kx - sx) / (self.STEM + self.KNOB), (ky - sy) / (self.STEM + self.KNOB))
+        self.cv.create_line(sx, sy, kx - n[0] * r, ky - n[1] * r, fill=FRAME_BLUE, width=1.5, tags=tags)
+        self.cv.create_oval(kx - r, ky - r, kx + r, ky + r, fill="white", outline=FRAME_BLUE, width=2, tags=(*tags, "knob"))
+        if not getattr(self, "knob_icon", None):
+            self.knob_icon = tk.PhotoImage(data=tool_icon("rotate_free", 2 * r - 6, FRAME_BLUE, 2.0))
+        self.cv.create_image(kx, ky, image=self.knob_icon, tags=(*tags, "knob"))
+
+    def knob_at(self, e):
+        """Is the mouse on the rotate handle of the picture frame showing?"""
+        h = getattr(self, "hl_item", None)
+        if not h or "xref" not in h[1] or not self.cv.find_withtag("knob"): return False
+        (_, _), (kx, ky) = self.knob_spot(self.item_quad(h[0], h[1]))
+        return math.hypot(self.cv.canvasx(e.x) - kx, self.cv.canvasy(e.y) - ky) <= self.KNOB + 3
 
     def grip_at(self, e):
         """The corner handle of the picture frame showing that the mouse is on, or None."""
         h = getattr(self, "hl_item", None)
         if not h or "xref" not in h[1] or not self.cv.find_withtag("grip"): return None
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); box = self.span_box(h[0], h[1])
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); q = self.item_quad(h[0], h[1])
         for k in self.GRIPS:
-            x, y = corners(box)[k]
+            x, y = q[k]
             if abs(cx - x) <= self.GRIP + 3 and abs(cy - y) <= self.GRIP + 3: return k
         return None
 
@@ -5126,6 +5205,7 @@ class App(tk.Tk):
         if self.adding: return self.add_text_at(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
         if self.doc and self.grip_at(e) is not None: return self.move_start(*self.hl_item[:2], e, grip=self.grip_at(e))
+        if self.doc and self.knob_at(e): return self.move_start(*self.hl_item[:2], e, turn=True)
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
@@ -5179,27 +5259,38 @@ class App(tk.Tk):
 
     # --- Move text: press on the blue box's border, drag, release ---
 
-    def move_start(self, i, s, e, grip=None):
-        """Start moving a text or picture (drag its frame), or resizing a picture (grip: the corner dragged)."""
-        box = self.span_box(i, s)
-        self.moving = dict(page=i, span=s, start=(self.cv.canvasx(e.x), self.cv.canvasy(e.y)), box=box, d=(0, 0),
-                           grip=grip, anchor=None if grip is None else corners(box)[(grip + 2) % 4], scale=1.0)
+    def move_start(self, i, s, e, grip=None, turn=False):
+        """Start moving a text or picture (drag its frame), resizing a picture (grip: the corner dragged) or
+        rotating it (turn: its rotate handle)."""
+        box, q = self.span_box(i, s), self.item_quad(i, s)
+        start = (self.cv.canvasx(e.x), self.cv.canvasy(e.y)); c = centre_of(q)
+        self.moving = dict(page=i, span=s, start=start, box=box, quad=q, d=(0, 0), grip=grip, turn=turn, scale=1.0,
+                           anchor=None if grip is None else q[(grip + 2) % 4], centre=c, angle=0,
+                           a0=math.degrees(math.atan2(start[1] - c[1], start[0] - c[0])),
+                           base=math.degrees(math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])))
         self.cv.delete("hl")
-        got = self.imgs.get(i)                             # a copy of the text follows the mouse
+        got = self.imgs.get(i)                             # a copy of the text or picture follows the mouse
         if got and got[1] == self.zoom and grip is None:
             from PIL import Image
             pix = got[2]
             src = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            c = [round(box[0] - self.lefts[i]), round(box[1] - self.tops[i]), round(box[2] - self.lefts[i]), round(box[3] - self.tops[i])]
-            part = src.crop(tuple(c))
+            cb = (round(box[0] - self.lefts[i]), round(box[1] - self.tops[i]), round(box[2] - self.lefts[i]), round(box[3] - self.tops[i]))
+            part = src.crop(cb)
             if part.width > 0 and part.height > 0:
-                self.moving["photo"] = tk.PhotoImage(data=b"P6 %d %d 255\n" % part.size + part.tobytes())
-                self.cv.create_image(c[0] + self.lefts[i], c[1] + self.tops[i], image=self.moving["photo"], anchor="nw",
-                                     tags="moveghost")
-        self.cv.create_rectangle(*box, outline="#2a7de1", width=2, dash=(6, 3), tags="moveghost")
-        if grip is None: self.cv.config(cursor="fleur")
+                self.moving["part"] = part.convert("RGBA")
+                if turn:                                   # the picture itself dimmed while its copy turns
+                    self.cv.create_polygon(*[v for pt in q for v in pt], fill="white", outline="", stipple="gray50",
+                                           tags="moveghost")
+                else:
+                    self.moving["photo"] = tk.PhotoImage(data=b"P6 %d %d 255\n" % part.size + part.tobytes())
+                    self.cv.create_image(box[0], box[1], image=self.moving["photo"], anchor="nw", tags="moveghost")
+        self.cv.create_polygon(*[v for pt in q for v in pt], outline=FRAME_BLUE, fill="", width=2, dash=(6, 3),
+                               tags=("moveghost", "outline"))
+        if turn: self.turn_drag(self.moving, *start); self.cv.config(cursor="exchange")
+        elif grip is None: self.cv.config(cursor="fleur")
         else: self.grip_cursor(grip)
-        self.say("Resize picture: drag the corner and let go   (Esc to cancel)" if grip is not None else
+        self.say("Rotate picture: drag the round handle and let go \u2014 hold Shift for steps of 15\u00b0   (Esc to cancel)"
+                 if turn else "Resize picture: drag the corner and let go   (Esc to cancel)" if grip is not None else
                  f"Move {'picture' if 'xref' in s else 'text'}: drag to the new place and let go   (Esc to cancel)")
         self._note_until = time.time() + 3600
 
@@ -5207,6 +5298,7 @@ class App(tk.Tk):
         m = self.moving; i = m["page"]
         p = self.doc[i].rect
         cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        if m["turn"]: return self.turn_drag(m, cx, cy, steps=bool(getattr(e, "state", 0) & 1))
         if m["grip"] is not None: return self.resize_drag(m, i, p, cx, cy)
         dx, dy = cx - m["start"][0], cy - m["start"][1]
         x0, y0, x1, y1 = m["box"]                          # keep the text on its page
@@ -5228,17 +5320,46 @@ class App(tk.Tk):
 
     def resize_drag(self, m, i, p, cx, cy):
         """Resizing: the opposite corner stays, proportions are kept, the picture stays on its page."""
-        (ax, ay), (x0, y0, x1, y1) = m["anchor"], m["box"]
-        w0, h0 = x1 - x0, y1 - y0
-        gx, gy = corners(m["box"])[m["grip"]]
-        sx, sy = (1 if gx > ax else -1), (1 if gy > ay else -1)
-        room_x = (self.lefts[i] + p.width * self.zoom - ax) if sx > 0 else ax - self.lefts[i]
-        room_y = (self.tops[i] + p.height * self.zoom - ay) if sy > 0 else ay - self.tops[i]
-        sc = max((cx - ax) * sx / w0, (cy - ay) * sy / h0)
-        sc = max(8 / min(w0, h0), min(sc, room_x / w0, room_y / h0))
+        (ax, ay), q = m["anchor"], m["quad"]
+        gx, gy = q[m["grip"]]
+        dx, dy = gx - ax, gy - ay; d2 = dx * dx + dy * dy or 1
+        sc = ((cx - ax) * dx + (cy - ay) * dy) / d2       # how far along its diagonal the corner is dragged
+        L, T = self.lefts[i], self.tops[i]; R, B = L + p.width * self.zoom, T + p.height * self.zoom
+        for x, y in q:                                     # no corner off the page
+            if x > ax: sc = min(sc, (R - ax) / (x - ax))
+            if x < ax: sc = min(sc, (L - ax) / (x - ax))
+            if y > ay: sc = min(sc, (B - ay) / (y - ay))
+            if y < ay: sc = min(sc, (T - ay) / (y - ay))
+        sc = max(sc, 8 / min(math.dist(q[0], q[1]), math.dist(q[1], q[2])))
         m["scale"] = sc
-        nx0, nx1 = sorted((ax, ax + sx * w0 * sc)); ny0, ny1 = sorted((ay, ay + sy * h0 * sc))
-        self.cv.coords("moveghost", nx0, ny0, nx1, ny1)
+        self.cv.coords("outline", *[v for x, y in q for v in (ax + (x - ax) * sc, ay + (y - ay) * sc)])
+
+    def turn_drag(self, m, cx, cy, steps=False):
+        """Rotating: the picture turns with the mouse round its centre (its copy shown turned, with the angle) in
+        whole degrees; it settles on 0, 90, 180 and 270 degrees when close, Shift: steps of 15 degrees."""
+        c = m["centre"]
+        a = math.degrees(math.atan2(cy - c[1], cx - c[0])) - m["a0"]
+        total = m["base"] + a
+        near = round(total / (15 if steps else 90)) * (15 if steps else 90)
+        total = near if steps or abs(total - near) <= 3 else round(total)   # (whole degrees, as the label shows)
+        a = (total - m["base"] + 180) % 360 - 180
+        m["angle"] = a
+        self.cv.delete("turnghost")
+        q = turn_points(m["quad"], c, a)
+        if m.get("part"):
+            from PIL import Image
+            import io
+            b = io.BytesIO(); m["part"].rotate(-a, resample=Image.BICUBIC, expand=True).save(b, "PNG")
+            m["photo"] = tk.PhotoImage(data=b.getvalue())
+            self.cv.create_image(*c, image=m["photo"], tags=("moveghost", "turnghost"))
+        self.cv.coords("outline", *[v for pt in q for v in pt]); self.cv.tag_raise("outline")
+        self.draw_knob(q, ("moveghost", "turnghost"))
+        shown = (total + 180) % 360 - 180
+        text = ("\u2212" if shown < -0.5 else "") + f"{abs(round(shown))}\u00b0"
+        (_, _), (kx, ky) = self.knob_spot(q); F = self.ui_bold; w = F.measure(text) + 16; h = F.metrics("linespace") + 8
+        x = kx + self.KNOB + 7
+        self.cv.create_rectangle(x, ky - h / 2, x + w, ky + h / 2, fill=TEXT, outline="", tags=("moveghost", "turnghost"))
+        self.cv.create_text(x + w / 2, ky, text=text, fill="white", font=F, tags=("moveghost", "turnghost"))
 
     def move_cancel(self, note="Move cancelled"):
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self.cv.config(cursor=""); self._note_until = 0
@@ -5248,16 +5369,20 @@ class App(tk.Tk):
         m = self.moving
         self.move_drag(e)
         dx, dy = m["d"]; self.cv.delete("guide")
-        sizing = m["grip"] is not None
-        if (abs(m["scale"] - 1) < 0.01) if sizing else (abs(dx) < 2 and abs(dy) < 2):
-            return self.move_cancel("Not resized" if sizing else "Not moved")
+        sizing, turning = m["grip"] is not None, m["turn"]
+        if (abs(m["angle"]) < 0.5 if turning else abs(m["scale"] - 1) < 0.01 if sizing else abs(dx) < 2 and abs(dy) < 2):
+            return self.move_cancel("Not rotated" if turning else "Not resized" if sizing else "Not moved")
         i, s = m["page"], m["span"]
         self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         picture = "xref" in s
+        page_pt = lambda pt: ((pt[0] - self.lefts[i]) / self.zoom, (pt[1] - self.tops[i]) / self.zoom)
         try:
-            if sizing:
-                at = ((m["anchor"][0] - self.lefts[i]) / self.zoom, (m["anchor"][1] - self.tops[i]) / self.zoom)
+            if turning:
+                if not rotate_picture(self.doc, i, s, m["angle"], page_pt(m["centre"])):
+                    raise ValueError("this picture is part of a drawing and can't be rotated on its own")
+            elif sizing:
+                at = page_pt(m["anchor"])
                 if not resize_picture(self.doc, i, s, m["scale"], at):
                     raise ValueError("this picture is part of a drawing and can't be resized on its own")
             elif picture:
@@ -5272,6 +5397,9 @@ class App(tk.Tk):
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self._note_until = 0
         self.page_changed(i)
+        if turning:
+            a = m["angle"]
+            return self.say(f"Rotated the picture by {'\u2212' if a < 0 else ''}{abs(round(a))}\u00b0.   (Undo to turn it back)")
         if sizing: return self.say(f"Resized the picture to {round(m['scale'] * 100)} %.   (Undo to change it back)")
         if picture:
             return self.say("Moved the picture.   (Undo to move it back)")
@@ -5370,7 +5498,7 @@ class App(tk.Tk):
         px, py = self.winfo_pointerx() - self.cv.winfo_rootx(), self.winfo_pointery() - self.cv.winfo_rooty()
         cx, cy = self.cv.canvasx(px), self.cv.canvasy(py)
         self.cv.create_image(cx - w / 2, cy - h / 2, image=self.pasting["img"], anchor="nw", tags=("paste", "pasteimg"))
-        self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#2a7de1", width=2, dash=(6, 3), tags="paste")
+        self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline=FRAME_BLUE, width=2, dash=(6, 3), tags="paste")
         self.cv.config(cursor="fleur")
         tool = c.get("tool", "Copy Area")
         self.show_hint(tool, hint + f"Click where the {'picture' if 'im' in c else 'copy'} should go"
@@ -5455,6 +5583,10 @@ class App(tk.Tk):
             menu.add_separator()
             menu.add_command(label="Downsample", command=lambda: self.downsample((i, s)))
             menu.add_command(label="Remove Background", command=lambda: self.remove_background(i, s))
+            menu.add_separator()
+            for kind in ("Greyscale", "Black & White", "Auto Contrast"):
+                menu.add_command(label=kind, command=lambda k=kind: self.picture_colour(i, s, k))
+            menu.add_command(label="Hue", command=lambda: self.hue(i, s))
         if s:
             menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
         if not menu.index("end") is None:
@@ -5766,7 +5898,7 @@ class App(tk.Tk):
         i = self.page_at(self.cv.canvasy(e.y))
         x, y = self._clamp(i, e)
         self.erase_start = (i, x, y)
-        col = "#2a7de1" if self.erase_kind == "Copy Area" else "#d32f2f"      # copying: blue, erasing: red
+        col = FRAME_BLUE if self.erase_kind == "Copy Area" else "#d32f2f"      # copying: blue, erasing: red
         self.cv.create_rectangle(x, y, x, y, outline=col, width=2, dash=(6, 3), fill=col,
                                  stipple="gray25", tags="erase")
 
@@ -6371,6 +6503,31 @@ class App(tk.Tk):
                  f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
         self._note_until = time.time() + 12
 
+    def picture_window(self, title, heading, note, im, render):
+        """A pop-up for changing one picture: its name and size, Before / After and a preview (enlarged or reduced
+        to fit). render(small) gives the After picture (RGB, the preview size). Returns w with w.d (the window),
+        w.top (the Before / After row), w.pv (the preview), w.small, w.redraw() and w.show_after(on); the
+        caller adds its controls and buttons."""
+        from PIL import Image
+        F = self.ui_font
+        d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
+        tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
+        tk.Label(d, text=f"This picture: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=F, fg="#555",
+                 anchor="w").pack(fill="x", padx=24)
+        w = types.SimpleNamespace(d=d, after=True)
+        w.top = tk.Frame(d); w.top.pack(fill="x", padx=24, pady=(14, 6))
+        def show_after(on): w.after = on; self.paint_chip(before_b, not on); self.paint_chip(after_b, on); redraw()
+        before_b = self.chip(w.top, "Before", lambda: show_after(False), width=7)
+        after_b = self.chip(w.top, "After", lambda: show_after(True), width=7)
+        f = min(F.measure("0") * 62 / im.width, F.metrics("linespace") * 16 / im.height)   # (small ones enlarged)
+        w.small = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.LANCZOS)
+        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24)
+        def redraw():
+            view = render(w.small) if w.after else w.small
+            w.pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); w.pv.config(image=w.pv.photo)
+        w.redraw, w.show_after = redraw, show_after
+        return w
+
     def remove_background(self, i, pic):
         """Remove Background (right-click on a picture): a live preview (see-through parts as squares), the
         strength, soft edges and inside closed shapes; a click on the preview picks the background colour."""
@@ -6378,73 +6535,108 @@ class App(tk.Tk):
         if not self.tool_ready(): return
         im = decode_image(self.doc, pic["xref"])
         if im is None: return self.info("Remove Background", "This picture can't be changed (it is a mask).")
-        im = im.convert("RGB")
         F, B = self.ui_font, self.ui_bold
-        d = Dialog(self); d.title("Remove Background - PdfEdit"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="Remove background", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
-        tk.Label(d, text=f"This picture: {im.width} \u00d7 {im.height} px  \u00b7  the parts that become see-through "
-                         "show as squares", font=F, fg="#555", anchor="w").pack(fill="x", padx=24)
-        top = tk.Frame(d); top.pack(fill="x", padx=24, pady=(14, 6))
-        state = dict(after=True, pick=None)
-        def show_after(on): state["after"] = on; self.paint_chip(before_b, not on); self.paint_chip(after_b, on); redraw()
-        before_b = self.chip(top, "Before", lambda: show_after(False), width=7)
-        after_b = self.chip(top, "After", lambda: show_after(True), width=7)
+        state = dict(pick=None, checker=None)
+        def render(small):
+            if not state["checker"]:                       # see-through parts show as squares
+                sq = max(6, round(F.metrics("linespace") * 0.55)); c = Image.new("RGB", small.size, "white")
+                cd = ImageDraw.Draw(c)
+                for y in range(0, small.height, sq):
+                    for x in range((y // sq) % 2 * sq, small.width, 2 * sq): cd.rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
+                state["checker"] = c
+            view = state["checker"].copy()
+            view.paste(small, mask=background_alpha(small, strength.value, soft.get(), inside.get(), state["pick"]))
+            return view
+        w = self.picture_window("Remove Background", "Remove background",
+                                "the parts that become see-through show as squares", im.convert("RGB"), render)
+        d = w.d
         PICK_NOTE = "Click the preview on the background to choose what to remove"
-        hint = tk.Label(top, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(side="right")
-        f = min(F.measure("0") * 62 / im.width, F.metrics("linespace") * 16 / im.height)   # (small ones enlarged)
-        small = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.LANCZOS)
-        checker, sq = Image.new("RGB", small.size, "white"), max(6, round(F.metrics("linespace") * 0.55))
-        cd = ImageDraw.Draw(checker)
-        for y in range(0, small.height, sq):
-            for x in range((y // sq) % 2 * sq, small.width, 2 * sq): cd.rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
-        pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER, cursor="crosshair"); pv.pack(padx=24)
+        hint = tk.Label(w.top, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(side="right")
+        w.pv.config(cursor="crosshair")
         self.section(d, "Strength")
-        strength = Slider(d, F, B, 45, ((0, "Gentle"), (50, "Medium"), (100, "Strong")), lambda: redraw(), lo=0, chars=62)
+        strength = Slider(d, F, B, 45, ((0, "Gentle"), (50, "Medium"), (100, "Strong")), w.redraw, lo=0, chars=62)
         strength.pack(anchor="w", padx=24)
         tk.Label(d, text="Stronger removes more: paper shadows and faint marks first, then lighter parts of the picture "
                          "itself.", font=F, fg="#777", anchor="w").pack(fill="x", padx=24, pady=(2, 0))
         soft, inside = tk.BooleanVar(d, value=True), tk.BooleanVar(d, value=True)
         tk.Checkbutton(d, text="Soft edges (smooth, like the original ink)", variable=soft, font=F, anchor="w",
-                       command=lambda: redraw()).pack(fill="x", padx=24, pady=(14, 0))
+                       command=w.redraw).pack(fill="x", padx=24, pady=(14, 0))
         tk.Checkbutton(d, text="Also inside closed shapes (the middle of letters like o, a, e)", variable=inside, font=F,
-                       anchor="w", command=lambda: redraw()).pack(fill="x", padx=24, pady=(4, 0))
-        def redraw():
-            view = small
-            if state["after"]:
-                view = checker.copy()
-                view.paste(small, mask=background_alpha(small, strength.value, soft.get(), inside.get(), state["pick"]))
-            pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); pv.config(image=pv.photo)
+                       anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(4, 0))
         def pick(e):
             x, y = e.x - 1, e.y - 1                        # (inside the 1-pixel outline)
-            if 0 <= x < small.width and 0 <= y < small.height:
-                state["pick"] = small.getpixel((x, y)); hint.config(text="Background colour picked \u2014 Reset goes back to the paper")
-                show_after(True)
-        pv.bind("<Button-1>", pick)
+            if 0 <= x < w.small.width and 0 <= y < w.small.height:
+                state["pick"] = w.small.getpixel((x, y)); hint.config(text="Background colour picked \u2014 Reset goes back to the paper")
+                w.show_after(True)
+        w.pv.bind("<Button-1>", pick)
         def reset():
             state["pick"] = None; hint.config(text=PICK_NOTE); soft.set(True); inside.set(True)
-            strength.value = 45; strength.draw(); show_after(True)
-        res = [None]
-        def ok(e=None):
-            res[0] = (strength.value, soft.get(), inside.get(), state["pick"]); d.destroy()
-        bf = self.footer(d, gap=18)
+            strength.value = 45; strength.draw(); w.show_after(True)
+        res = self.picture_window_buttons(w, "Remove Background", reset,
+                                          lambda: (strength.value, soft.get(), inside.get(), state["pick"]), strength)
+        if res: self.change_one_picture(i, "Remove Background", "Background removed: those parts of the picture are now "
+                                        "see-through.", lambda: remove_picture_background(self.doc, i, pic, *res))
+
+    def hue(self, i, pic):
+        """Hue (right-click on a picture): turn its colours round the colour wheel, with a live preview."""
+        if not self.tool_ready(): return
+        im = decode_image(self.doc, pic["xref"])
+        if im is None or im.mode in ("1", "L"):
+            return self.info("Hue", "This picture has no colours to change (it is black and white or grey).")
+        F, B = self.ui_font, self.ui_bold
+        w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel", im.convert("RGB"),
+                                lambda small: hue_shift(small, turn.value))
+        self.section(w.d, "Hue")
+        turn = Slider(w.d, F, B, 0, ((-180, "\u2212180\u00b0"), (-90, "\u221290\u00b0"), (0, "0\u00b0"), (90, "+90\u00b0"),
+                                    (180, "+180\u00b0")), w.redraw, lo=-180, hi=180, origin=0, unit="\u00b0", chars=62)
+        turn.pack(anchor="w", padx=24)
+        tk.Label(w.d, text="The colours turn round the colour wheel: +120\u00b0 makes red green, green blue and blue red. "
+                           "Greys, black and white stay as they are.", font=F, fg="#777", anchor="w", justify="left",
+                 wraplength=F.measure("0") * 66).pack(fill="x", padx=24, pady=(2, 0))
+        def reset(): turn.value = 0; turn.draw(); w.show_after(True)
+        res = self.picture_window_buttons(w, "Apply", reset, lambda: turn.value, turn)
+        if res: self.change_one_picture(i, "Hue", "Colours of the picture changed.",
+                                        lambda: change_picture(self.doc, self.doc[i], pic["xref"], lambda p, dpi: hue_shift(p, res), 92))
+
+    def picture_window_buttons(self, w, label, reset, result, focus):
+        """Reset, Cancel and the main button for picture_window; shows the window. Returns result() or None."""
+        F, res = self.ui_font, [None]
+        def ok(e=None): res[0] = result(); w.d.destroy()
+        bf = self.footer(w.d, gap=18)
         tk.Button(bf, text="Reset", width=8, font=F, command=reset).pack(side="left")
-        tk.Button(bf, text="Cancel", width=10, font=F, command=d.destroy).pack(side="right", padx=(8, 0))
-        b = tk.Button(bf, text="Remove Background", font=B, padx=14, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Return>", ok)
-        show_after(True)
-        d.show(strength)
-        if not res[0]: return
+        tk.Button(bf, text="Cancel", width=10, font=F, command=w.d.destroy).pack(side="right", padx=(8, 0))
+        b = tk.Button(bf, text=label, font=self.ui_bold, padx=14, command=ok); b.primary = True; b.pack(side="right")
+        w.d.bind("<Return>", ok)
+        w.show_after(True); w.d.show(focus)
+        return res[0]
+
+    def change_one_picture(self, i, title, done, change):
+        """Run change() on page i (for Undo), redraw it and say done; on failure undo it and say why."""
         self.checkpoint()
         self.config(cursor="watch"); self.update_idletasks()
         try:
-            remove_picture_background(self.doc, i, pic, *res[0])
+            if change() is False: raise ValueError("this picture can't be changed (it is a mask)")
         except Exception as ex:
             if self.undo: self.undo.pop()
             self.config(cursor="")
-            return self.error("Remove Background", f"Could not remove the background:\n{ex}")
+            return self.error(title, f"Could not change the picture:\n{ex}")
         self.config(cursor=""); self.page_changed(i)
-        self.say("Background removed: those parts of the picture are now see-through.   (Undo to bring it back)")
-        self._note_until = time.time() + 10
+        self.say(done + "   (Undo to bring it back)"); self._note_until = time.time() + 10
+
+    def picture_colour(self, i, pic, kind):
+        """Greyscale, Black & White or Auto Contrast (one step stronger each time) on one picture."""
+        if not self.tool_ready(): return
+        doc, page = self.doc, self.doc[i]
+        def bw():
+            x = _private_image(doc, page, pic["xref"])
+            T = pic["transform"]; inch = math.hypot(T.a, T.b) / 72
+            _bw_image(doc, x, int(doc.xref_get_key(x, "Width")[1]) / inch if inch else 0)
+        change = {"Greyscale": lambda: change_picture(doc, page, pic["xref"], lambda p, dpi: p.convert("L"), 92),
+                  "Black & White": bw,
+                  "Auto Contrast": lambda: change_picture(doc, page, pic["xref"], lambda p, dpi: _contrast_step(p), 88)}[kind]
+        done = {"Greyscale": "Picture changed to shades of grey.", "Black & White": "Picture changed to black and white.",
+                "Auto Contrast": "Contrast of the picture raised (again for more)."}[kind]
+        self.change_one_picture(i, kind, done, change)
 
     def ask_pages(self, title, question, action, note, allow_all=False, verb="delete", plain="OK"):
         """The pages window (style B), used by Delete, Greyscale / Black & White, Remove Watermark and others:
@@ -6688,7 +6880,7 @@ class App(tk.Tk):
         i, x, y, gx, gy = self.add_point(e)                 # (lined up with a nearby item, as the lines show)
         self.draw_guides(i, gx, gy, cross=(x, y))
         at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)   # (where the letters will sit)
-        self.cv.create_line(x, y - 14 * self.zoom, x, y, fill="#2a7de1", width=2, tags="addmark")
+        self.cv.create_line(x, y - 14 * self.zoom, x, y, fill=FRAME_BLUE, width=2, tags="addmark")
         choice = self.ask_add_text()
         self.cv.delete("addmark"); self.cv.delete("guide"); self.add_text_off()
         if not choice: return self.say("Add Text cancelled")

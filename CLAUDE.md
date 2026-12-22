@@ -33,10 +33,12 @@
   `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
   `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
   `self.this_or_all(...)` asks this page / all pages; `drawn_png` / `draw_path` draw icons and shapes;
-  `change_page_pictures` edits page pictures; `transform_picture` moves / resizes one drawing of a picture;
+  `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture
+  (`item_quad`: its outline on the view, turned with it);
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines.
-  Windows: `Slider` (marked slider), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`.
+  Windows: `Slider` (marked slider, any range), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
+  `self.picture_window` + `picture_window_buttons` (a picture change with preview), `self.change_one_picture` (apply + Undo).
   `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
   measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
