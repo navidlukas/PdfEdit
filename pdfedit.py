@@ -1951,14 +1951,16 @@ def image_to_pdf(src, out):
     byte). The page has the size the image's dpi gives it; where that is no real size (a page under 2 or over 17
     inches long, from a missing or wrong dpi) the page is the image fitted on A4 / Letter instead."""
     with pymupdf.open(src) as img, pymupdf.open("pdf", img.convert_to_pdf()) as pdf:
-        doc, paper_rect = pymupdf.open(), paper()
-        for i, page in enumerate(pdf):
+        paper_rect = paper()
+        for page in pdf:
             w, h = page.rect.width, page.rect.height
-            if 2 * 72 <= max(w, h) <= 17 * 72: doc.insert_pdf(pdf, from_page=i, to_page=i); continue
+            if 2 * 72 <= max(w, h) <= 17 * 72: continue
             a, b = sorted((paper_rect.width, paper_rect.height))[::1 if w <= h else -1]
-            f = min(a / w, b / h)
-            doc.new_page(width=w * f, height=h * f).show_pdf_page(pymupdf.Rect(0, 0, w * f, h * f), pdf, i)
-        clean_new_pdf(doc.tobytes(), out)
+            f = min(a / w, b / h)                          # the page and its drawing scaled (the image stays a
+            page.set_mediabox(pymupdf.Rect(0, 0, w * f, h * f))   # picture of the page itself)
+            page.clean_contents(); x = page.get_contents()[0]
+            pdf.update_stream(x, b"q %.6f 0 0 %.6f 0 0 cm\n" % (f, f) + pdf.xref_stream(x) + b"\nQ")
+        clean_new_pdf(pdf.tobytes(), out)
 
 def word_installed():
     if sys.platform != "win32": return False
@@ -5177,13 +5179,13 @@ class App(tk.Tk):
             if inside_outer and not inside_inner: return i, s
         return None, None
 
-    def picture_at(self, e):
+    def picture_at(self, e, scans=False):
         """(page, picture) the mouse is over (the one drawn last when they overlap), or (None, None).
-        Scans and page backgrounds (BORDER_GRIP's 85% rule) don't count."""
+        Scans and page backgrounds (BORDER_GRIP's 85% rule) count only with scans (the right-click menu)."""
         if not self.tops: return None, None
         cx, cy, i = self.mouse_page(e)
         self.load_items(i)
-        for q in reversed(self.pics[i]):
+        for q in reversed(page_pictures(self.doc[i]) if scans else self.pics[i]):
             x0, y0, x1, y1 = self.span_box(i, q)
             if x0 <= cx <= x1 and y0 <= cy <= y1: return i, q
         return None, None
@@ -5801,6 +5803,7 @@ class App(tk.Tk):
         if not self.doc or self.erasing or self.adding or getattr(self, "moving", None): return
         if getattr(self, "pasting", None): return self.paste_off("Paste cancelled")
         i, s = self.item_at(e)
+        if not s: i, s = self.picture_at(e, scans=True)    # a scan or full-page picture: its picture tools too
         menu = tk.Menu(self, tearoff=0, font=self.ui_font, activebackground=HOVER_BG, activeforeground=DIALOG_COLOR,
                        bg="white", relief="solid", bd=1)
         if s:

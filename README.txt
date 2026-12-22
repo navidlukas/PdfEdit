@@ -50,7 +50,8 @@ USING IT
     (To remove a whole area with its text, use Erase.) Undo brings it back.
   - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
-  - Right-click a picture for more: Transform and Crop (above), and
+  - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
+    photo): Transform and Crop (above), and
     Downsample: the Downsample window for just this picture (resolution and quality, with the new
     file size shown first). A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
