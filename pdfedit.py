@@ -1558,15 +1558,6 @@ def colorref(rgb):
     r, g, b = (round(v * 255) for v in rgb)
     return r | g << 8 | b << 16
 
-def as_shown(im, quad):
-    """A picture turned (and mirrored) the way it shows on the page; quad: its corners on the view (item_quad)."""
-    from PIL import Image
-    (x0, y0), (x1, y1), _, (x3, y3) = quad
-    ax, ay, bx, by = x1 - x0, y1 - y0, x3 - x0, y3 - y0
-    if ax * by - ay * bx < 0: im = im.transpose(Image.FLIP_LEFT_RIGHT); ax, ay = -ax, -ay
-    k = round(math.degrees(math.atan2(ay, ax)) / 90) % 4
-    return im.transpose((None, Image.ROTATE_270, Image.ROTATE_180, Image.ROTATE_90)[k]) if k else im
-
 def turn_points(pts, centre, degrees):
     """Points turned by degrees (clockwise on screen) round centre."""
     (cx, cy), a = centre, math.radians(degrees)
@@ -3504,12 +3495,13 @@ def downsample_item(doc, x, w_pt, h_pt):
     except Exception:
         return None
 
-def downsample_doc(doc, items, dpi, quality, progress=lambda text: None, password=None):
+def downsample_doc(doc, items, dpi, quality, progress=lambda text: None, password=None, parallel=True):
     """Reduce every picture in items sharper than dpi to dpi: JPEG at quality, black-and-white pictures stay
     lossless black and white. A picture that would come out larger keeps its original. Transparency (soft
-    masks) is kept. Returns [(xref, old size, new size)] of the pictures changed."""
+    masks) is kept. Returns [(xref, old size, new size)] of the pictures changed. parallel=False: here, one at a
+    time (a page shown in the panel: a few small pictures)."""
     todo = [it for it in items if it[1] > dpi * 1.05]
-    workers = Workers(doc, password, jobs=len(todo))
+    workers = Workers(doc, password, jobs=len(todo) if parallel else 0)
     def local(a):
         img = decode_image(doc, a[0])
         return None if img is None else encode_image(img, a[1], a[2], a[3], a[4])
@@ -4176,8 +4168,6 @@ TOOL_ICONS = {
     "Transform": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
     "Crop": "M6 2v16h16M2 6h16v16",
     "pick": "M15 4.5l4.5 4.5M17 6.5l-9 9-3.5 1 1-3.5 9-9M4 20l1.5-1.5",
-    "zoom_in": "M12 5v14M5 12h14",
-    "zoom_out": "M5 12h14",
     "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
@@ -5570,6 +5560,7 @@ class App(tk.Tk):
             return self.picking["click"](e) if 0 <= e.x < self.cv.winfo_width() and 0 <= e.y < self.cv.winfo_height() \
                 else self.picking["cancel"]()
         if getattr(self, "pasting", None): return self.paste_place(e)
+        if self.edit and self.edit.click and self.edit.click(self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return
         if self.erasing: return self.erase_press(e)
         if self.adding: return self.add_text_at(e)
         if self.locked: return self.locked_press(e)
@@ -6138,12 +6129,8 @@ class App(tk.Tk):
                 "Contrast": lambda: self.picture_tool("Contrast"), "Brightness": lambda: self.picture_tool("Brightness"),
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
-        px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
         self.tool_icons = {}
-        def icon(name, rgb):
-            k = (name, rgb)
-            if k not in self.tool_icons: self.tool_icons[k] = tk.PhotoImage(data=tool_icon(name, px, rgb))
-            return self.tool_icons[k]
+        icon = self.icon_image
         # the edge strip: always there, the mouse on it opens the panel
         edge = tk.Frame(self, bg=DIALOG_COLOR, width=TOOLS_EDGE, cursor="hand2")
         edge.place(in_=self.cv, x=0, y=0, width=TOOLS_EDGE, relheight=1)
@@ -6783,11 +6770,11 @@ class App(tk.Tk):
         self.say(msg); self._note_until = time.time() + 12
 
     def downsample(self, picture=None):
-        """Downsample: pictures to a chosen resolution (dpi) and JPEG quality, on the current page (or the pages
-        typed, or all pages), or one picture (picture = (page, picture) from its right-click menu), with an
-        estimate of the new file size before anything changes."""
+        """Downsample, in the panel: pictures to a resolution (dpi) and JPEG quality picked for the size on the Size
+        slider, or set by hand, on pages (the tool panel) or one picture (picture = (page, picture) from its
+        right-click menu, wherever it is shown), with an estimate of the new file size; the page shows the result."""
         if not self.tool_ready(): return
-        doc, n, cur = self.doc, len(self.doc), self.current() + 1
+        doc, n = self.doc, len(self.doc)
         one = None
         if picture:                                        # one picture: wherever it is shown
             w_pt, h_pt, on = picture_uses(doc)[picture[1]["xref"]]
@@ -6798,269 +6785,227 @@ class App(tk.Tk):
         finally: self.config(cursor="")
         disk = os.path.getsize(self.path) if self.path and os.path.exists(self.path) and not self.dirty else now
         F, B = self.ui_font, self.ui_bold
-        d = Dialog(self); d.title("Downsample - PdfEdit"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="Downsample picture" if one else "Downsample pictures", font=self.ui_title,
-                 anchor="w").pack(fill="x", padx=24, pady=(20, 2))
-        summary = tk.Label(d, text="", font=F, fg="#555", anchor="w"); summary.pack(fill="x", padx=24)
-        w = None
-        if one:                                            # one picture: a live preview, made the way Downsample will
-            got = picture_pixels(doc, one[0])
-            def render(view):
-                lv = level()
-                if not lv or one[1] <= lv[0] * 1.05: return view
-                x0, y0, x1, y1 = (round(v) for v in w.box)
-                data, pw, ph, *_ = encode_image(w.full.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))), one[1], lv[0],
-                                                lv[1], "bw" if one[3] else "color")
-                import io, zlib
-                from PIL import Image
-                out = Image.frombytes("1", (pw, ph), zlib.decompress(data)) if one[3] else Image.open(io.BytesIO(data))
-                return out.convert("RGB").resize(view.size, Image.LANCZOS)
-            if got: w = self.picture_preview(d, self.item_quad(*picture), *got[:2], render=render)
         # by size: PdfEdit picks the sharpest resolution and best quality for the size on the slider
         # (state["table"]: (level, estimated file size) for each level, best first; (None, file now) = as it is)
         state = {"items": None, "pages": None, "job": None, "run": 0, "cache": {}, "auto": True, "table": None, "for": None}
-        how = tk.Frame(d); how.pack(fill="x")
-        by_size, by_hand = tk.Frame(how), tk.Frame(how)
-        by_size.pack(fill="x")
-        self.section(by_size, "Size")
-        size_s = Slider(by_size, F, B, 50, ((0, "Smallest"), (33, "Small"), (66, "Medium"), (100, "As it is")),
-                        lambda: changed(), lo=0, text=lambda v: nice_mb(fit(v)[1]) if state["table"] else "\u2026",
-                        wide="000.0 MB")
-        size_s.pack(anchor="w", padx=24)
-        tk.Label(by_size, text="Drag to the size you want: PdfEdit picks the best resolution and quality for it.",
-                 font=F, fg="#777", anchor="w").pack(fill="x", padx=24, pady=(4, 0))
-        # by hand: resolution (quick choices, or a number typed in) and quality
-        self.section(by_hand, "Resolution")
-        dpi_v, own = tk.IntVar(d, value=DOWNSAMPLE_DPI), tk.StringVar(d)
-        row = tk.Frame(by_hand); row.pack(fill="x", padx=24)
-        chips = {}
-        def paint_chips():
-            for v, b in chips.items(): self.paint_chip(b, not own.get().strip() and v == dpi_v.get())
-        def pick(v): own.set(""); dpi_v.set(v); paint_chips(); changed()
-        for v in DOWNSAMPLE_DPIS: chips[v] = self.chip(row, str(v), lambda v=v: pick(v))
-        tk.Label(row, text="or", font=F, fg="#555").pack(side="left", padx=6)
-        own_en = tk.Entry(row, textvariable=own, width=5, font=F, justify="center"); own_en.pack(side="left", ipady=1)
-        tk.Label(row, text="dpi", font=F, fg="#555").pack(side="left", padx=(6, 0))
-        dpi_note = tk.Label(by_hand, text="", font=F, fg="#777", anchor="w"); dpi_note.pack(fill="x", padx=24, pady=(6, 0))
-        DPI_NOTE = "Pictures already at or below this stay as they are."
-        self.section(by_hand, "Quality")
-        q_v = Slider(by_hand, F, B, DOWNSAMPLE_QUALITY, ((25, "Low"), (50, "Medium"), (75, "High"), (100, "Maximum")),
-                     lambda: changed())
-        q_v.pack(anchor="w", padx=24)
-        # pages: the current page, the pages typed, or all pages (not for one picture)
-        pv, pages_v = tk.StringVar(d, value="some"), tk.StringVar(d, value=str(cur))
-        pages_en = pages_hint = None
-        if not one:
-            self.section(d, "Pages")
-            tk.Radiobutton(d, text="All pages", variable=pv, value="all", font=F, anchor="w",
-                           command=lambda: changed()).pack(fill="x", padx=24)
-            pr = tk.Frame(d); pr.pack(fill="x", padx=24, pady=(4, 0))
-            tk.Radiobutton(pr, text="Pages", variable=pv, value="some", font=F,
-                           command=lambda: (pages_en.focus_set(), changed())).pack(side="left")
-            pages_en = tk.Entry(pr, textvariable=pages_v, width=14, font=F); pages_en.pack(side="left", padx=(8, 0), ipady=1)
-            pages_hint = tk.Label(pr, text="e.g. 1-3, 7", font=F, fg="#777"); pages_hint.pack(side="left", padx=(8, 0))
-        # the estimate
-        card = tk.Frame(d, bd=1, relief="groove"); card.pack(fill="x", padx=24, pady=(20, 0))
-        inner = tk.Frame(card); inner.pack(fill="x", padx=14, pady=10)
-        est_name = tk.Label(inner, text="", font=F, fg="#555"); est_name.pack(side="left")
-        est_lbl = tk.Label(inner, text="", font=B); est_lbl.pack(side="left", padx=(8, 0))
-        gain_lbl = tk.Label(inner, text="", font=B, fg=SUCCESS); gain_lbl.pack(side="right")
-        swap = tk.Label(d, text="", font=F, fg=DIALOG_COLOR, cursor="hand2", anchor="w")
-        swap.pack(fill="x", padx=24, pady=(10, 0)); swap.bind("<Button-1>", lambda e: switch())
-        tk.Label(d, text="Only this picture changes. Undo brings it back." if one else
-                 "Text and drawings are not changed. Undo brings the pictures back.", font=F, fg="#777",
-                 anchor="w").pack(fill="x", padx=24, pady=(8, 0))
-        bf = self.footer(d, gap=18)
-        tk.Button(bf, text="Cancel", width=10, font=F, command=d.destroy).pack(side="right", padx=(8, 0))
-        go_btn = tk.Button(bf, text="Downsample", width=12, font=B); go_btn.primary = True; go_btn.pack(side="right")
-        # --- reading the choices, and the estimate (worked out a moment after a change, from a few pictures) ---
-        def chosen_dpi():
-            t = own.get().strip()
-            if not t: return dpi_v.get()
-            try: v = int(float(t.replace(",", ".")))
-            except ValueError: return None
-            return v if 20 <= v <= 1200 else None
-        def chosen_pages():
-            if one or pv.get() == "all": return list(range(n))
-            try: return [p - 1 for p in parse_pages(pages_v.get(), n, allow_all=True, verb="downsample")]
-            except ValueError as e: return str(e)
-        def fit(v):
-            """By size: the best level whose estimated size fits the slider (0: the smallest .. 99: the largest level
-            on an even scale of sizes; 100: as it is)."""
-            t = state["table"]
-            if v >= 100 or len(t) == 1: return t[0]
-            sizes = [a for _, a in t[1:]]; low, high = min(sizes), max(sizes)
-            target = low * (high / low) ** (v / 99) if low else 0
-            return next((e for e in t[1:] if e[1] <= target * 1.001), t[-1])
-        def level():
-            """(dpi, quality) chosen, or None (as it is / not worked out yet / a wrong number)."""
-            if state["auto"]: return fit(size_s.value)[0] if state["table"] else None
-            dpi = chosen_dpi()
-            return (dpi, q_v.value) if dpi else None
-        def switch():
-            state["auto"] = auto = not state["auto"]
-            if not state["table"]: state["for"] = None     # (sizes not finished: worked out again when back)
-            lv = None if auto or not state["table"] else fit(size_s.value)[0]
-            (by_hand if auto else by_size).pack_forget(); (by_size if auto else by_hand).pack(fill="x")
-            if lv:                                         # by hand starts from what PdfEdit chose
-                if lv[1]: q_v.value = lv[1]; q_v.draw()
-                if lv[0] in DOWNSAMPLE_DPIS: own.set(""); dpi_v.set(lv[0])
-                else: own.set(str(lv[0]))
-            changed()
-        def show_choice():
-            lv, after = fit(size_s.value)
-            if not lv: return say_nothing("no change")
-            go_btn.config(state="normal")
-            est_lbl.config(text=f"{lv[0]} dpi" + (f"  \u00b7  quality {lv[1]}" if lv[1] else ""), font=B, fg=TEXT)
-            show_gain(after)
-        def show_gain(after):
-            gain = round((1 - after / disk) * 100) if disk else 0
-            gain_lbl.config(text=f"{gain}% smaller" if gain >= 1 else "about the same size", fg=SUCCESS if gain >= 1 else MUTED)
-        def changed(*_):
-            paint_chips()
-            auto = state["auto"]
-            est_name.config(text="Chosen" if auto else "Estimated size")
-            swap.config(text="\u25b8  " + ("Set resolution and quality myself" if auto else "Choose by size instead"))
-            if w:                                          # the preview, a moment after the last change
-                if state.get("pv"): d.after_cancel(state["pv"])
-                state["pv"] = d.after(80, w.redraw)
-            if auto and state["for"] == chosen_pages():   # (sizes worked out, or being worked out, for these pages)
-                return show_choice() if state["table"] else None
-            if state["job"]: d.after_cancel(state["job"])
-            state["run"] += 1
-            est_lbl.config(text="\u2026"); gain_lbl.config(text="")
-            state["job"] = d.after(250, estimate)
-        def say_nothing(text):
-            est_lbl.config(text=text, font=F, fg=MUTED); gain_lbl.config(text=""); go_btn.config(state="disabled")
-        def estimate():
-            state["job"] = None; run = state["run"]
-            pages = chosen_pages()
-            if isinstance(pages, str):
-                pages_hint.config(text=pages[0].upper() + pages[1:], fg=ERROR); summary.config(text="")
-                return say_nothing("\u2014")
-            if pages_hint: pages_hint.config(text="e.g. 1-3, 7", fg="#777")
-            if state["pages"] != pages:
-                state["items"], state["shared"] = ([one], 0) if one else downsample_items(doc, pages); state["pages"] = pages
-            items, shared = state["items"], state["shared"]
-            where = "all pages" if len(pages) == n and n > 1 else describe_pages([p + 1 for p in pages])
-            if one:
-                px = (int(doc.xref_get_key(one[0], "Width")[1]), int(doc.xref_get_key(one[0], "Height")[1]))
-                text = f"This picture: {px[0]} \u00d7 {px[1]} px, {round(one[1])} dpi  \u00b7  {nice_mb(one[2])}"
-                if len(on) > 1: text += f"  (shown on {len(on)} pages: changes on all of them)"
-                summary.config(text=text)
-            elif items:
-                lo, hi = round(min(it[1] for it in items)), round(max(it[1] for it in items))
-                pics = f"{len(items)} picture" + ("s" if len(items) > 1 else "")
-                text = f"{where[0].upper() + where[1:]}: {pics}, " + (f"{lo} dpi" if lo == hi else f"{lo}\u2013{hi} dpi")
-            else:
-                text = f"No pictures to downsample on {where}"
-            if not one:
-                if shared: text += f" ({shared} also on other pages, left alone)"
-                summary.config(text=text + f"  \u00b7  file now {nice_mb(disk)}")
-            if state["auto"]:                              # every level that changes a picture, best first
-                levels = [lv for lv in (BW_LEVELS if items and all(it[3] for it in items) else SHRINK_LEVELS)
-                          if any(it[1] > lv[0] * 1.05 for it in items)]
-                state["table"], state["for"] = None, pages; size_s.draw(); go_btn.config(state="disabled")
-                if not levels:
-                    state["table"] = [(None, disk)]; size_s.draw()
-                    return say_nothing("no change: the pictures are already small" if items else "no change")
-            else:
+        ctl = {}
+        def build(body, preview):
+            e = self.edit
+            summary = tk.Label(body, text="", fg="#555", anchor="w", justify="left"); summary.pack(fill="x", padx=24, pady=(4, 0))
+            how = tk.Frame(body); how.pack(fill="x")
+            by_size, by_hand = tk.Frame(how), tk.Frame(how)
+            by_size.pack(fill="x")
+            self.section(by_size, "Size")
+            size_s = self.edit_slider(by_size, 50, ((0, "Smallest"), (33, "Small"), (66, "Medium"), (100, "As it is")),
+                                      lambda: changed(), lo=0, text=lambda v: nice_mb(fit(v)[1]) if state["table"] else "\u2026",
+                                      wide="000.0 MB")
+            tk.Label(by_size, text="Drag to the size you want: PdfEdit picks the best resolution and quality for it.",
+                     fg="#777", anchor="w", justify="left").pack(fill="x", padx=24, pady=(4, 0))
+            # by hand: resolution (quick choices, or a number typed in) and quality
+            self.section(by_hand, "Resolution")
+            dpi_v, own = tk.IntVar(body, value=DOWNSAMPLE_DPI), tk.StringVar(body)
+            row = tk.Frame(by_hand); row.pack(fill="x", padx=24)
+            chips = {}
+            def paint_chips():
+                for v, b in chips.items(): self.paint_chip(b, not own.get().strip() and v == dpi_v.get())
+            def pick(v): own.set(""); dpi_v.set(v); paint_chips(); changed()
+            for v in DOWNSAMPLE_DPIS: chips[v] = self.chip(row, str(v), lambda v=v: pick(v))
+            tk.Label(row, text="or", fg="#555").pack(side="left", padx=6)
+            tk.Entry(row, textvariable=own, width=5, justify="center").pack(side="left", ipady=1)
+            tk.Label(row, text="dpi", fg="#555").pack(side="left", padx=(6, 0))
+            dpi_note = tk.Label(by_hand, text="", fg="#777", anchor="w", justify="left"); dpi_note.pack(fill="x", padx=24, pady=(6, 0))
+            DPI_NOTE = "Pictures already at or below this stay as they are."
+            self.section(by_hand, "Quality")
+            q_v = self.edit_slider(by_hand, DOWNSAMPLE_QUALITY, ((25, "Low"), (50, "Medium"), (75, "High"), (100, "Maximum")),
+                                   lambda: changed())
+            # the estimate
+            card = tk.Frame(body, bd=1, relief="groove"); card.pack(fill="x", padx=24, pady=(20, 0))
+            inner = tk.Frame(card); inner.pack(fill="x", padx=14, pady=10)
+            est_name = tk.Label(inner, text="", fg="#555"); est_name.pack(side="left")
+            est_lbl = tk.Label(inner, text="", font=B); est_lbl.pack(side="left", padx=(8, 0))
+            gain_lbl = tk.Label(inner, text="", font=B, fg=SUCCESS); gain_lbl.pack(side="right")
+            swap = tk.Label(body, text="", fg=DIALOG_COLOR, cursor="hand2", anchor="w")
+            swap.pack(fill="x", padx=24, pady=(10, 0)); swap.bind("<Button-1>", lambda ev: switch())
+            tk.Label(body, text="Only this picture changes; zoom in on the page to see the detail that would be lost." if one
+                     else "Text and drawings are not changed; zoom in on the page to see the detail that would be lost.",
+                     fg="#777", anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
+            # --- reading the choices, and the estimate (worked out a moment after a change, from a few pictures) ---
+            def chosen_dpi():
+                t = own.get().strip()
+                if not t: return dpi_v.get()
+                try: v = int(float(t.replace(",", ".")))
+                except ValueError: return None
+                return v if 20 <= v <= 1200 else None
+            def chosen_pages(): return list(range(n)) if one else e.pages()
+            def fit(v):
+                """By size: the best level whose estimated size fits the slider (0: the smallest .. 99: the largest level
+                on an even scale of sizes; 100: as it is)."""
+                t = state["table"]
+                if v >= 100 or len(t) == 1: return t[0]
+                sizes = [a for _, a in t[1:]]; low, high = min(sizes), max(sizes)
+                target = low * (high / low) ** (v / 99) if low else 0
+                return next((x for x in t[1:] if x[1] <= target * 1.001), t[-1])
+            def level():
+                """(dpi, quality) chosen, or None (as it is / not worked out yet / a wrong number)."""
+                if state["auto"]: return fit(size_s.value)[0] if state["table"] else None
                 dpi = chosen_dpi()
-                if dpi is None:
-                    dpi_note.config(text="Please enter a resolution between 20 and 1200 dpi.", fg=ERROR)
-                    return say_nothing("\u2014")
-                dpi_note.config(text=DPI_NOTE, fg="#777")
-                if not any(it[1] > dpi * 1.05 for it in items):
-                    return say_nothing(f"no change: the pictures are already {dpi} dpi or less" if items else "no change")
-                levels = [(dpi, q_v.value)]
-                go_btn.config(state="normal")
-            est_lbl.config(text="working it out\u2026", font=F, fg=MUTED)
-            plan = []                                      # each level: the pictures it changes, and a few of them to try
-            for lv in levels:
-                todo = [it for it in items if it[1] > lv[0] * 1.05]
-                plan.append((lv, todo, spread(todo, DOWNSAMPLE_SAMPLE)))
-            from PIL import Image
-            def key(x, sd, dpi): return (x, sd > DOWNSAMPLE_CACHE_DPI and dpi > DOWNSAMPLE_CACHE_DPI)
-            for lv, todo, sample in plan:                  # pictures decoded here (once), encoded in a thread
-                for x, sd, old, bw in sample:
-                    k = key(x, sd, lv[0])
-                    if k in state["cache"]: continue
-                    img = decode_image(doc, x); cap = sd
-                    if img is not None and sd > DOWNSAMPLE_CACHE_DPI and not k[1]:
-                        f = DOWNSAMPLE_CACHE_DPI / sd; cap = DOWNSAMPLE_CACHE_DPI
-                        img = img.resize((max(1, round(img.width * f)), max(1, round(img.height * f))), Image.LANCZOS)
-                    state["cache"][k] = (img, cap)
-                    d.update()
-                    if run != state["run"] or not d.winfo_exists(): return
-            out = {"after": []}
-            def work():
-                try:
-                    for (dpi, q), todo, sample in plan:
-                        if run != state["run"]: return
-                        new = 0
-                        for x, sd, old, bw in sample:
-                            img, cap = state["cache"][key(x, sd, dpi)]
-                            enc = None if img is None else encode_image(img, cap, dpi, q, "bw" if bw else "color")
-                            new += old if enc is None else min(old, len(enc[0]))
-                        t_old = sum(it[2] for it in todo)
-                        out["after"].append(max(0, disk - t_old + new * t_old / (sum(it[2] for it in sample) or 1)))
-                except Exception as e:
-                    out["err"] = e
-            t = threading.Thread(target=work, daemon=True); t.start()
-            def poll():
-                if not d.winfo_exists() or run != state["run"]: return
-                if t.is_alive(): return d.after(60, poll)
-                if "err" in out: return say_nothing("can't be worked out for these pictures")
-                if state["auto"]:
-                    state["table"] = [(None, disk)] + [e for e in zip(levels, out["after"]) if e[1] < disk]
-                    size_s.draw(); return changed()
-                est_lbl.config(text="about " + nice_mb(out["after"][0]), font=B, fg=TEXT)
-                show_gain(out["after"][0])
-            poll()
-        own.trace_add("write", changed)
-        def typed_pages(*_):
-            pv.set("some"); changed()
-        pages_v.trace_add("write", typed_pages)
-        res = [None]
-        def ok(e=None):
-            lv, pages = level(), chosen_pages()
-            if not lv or isinstance(pages, str) or str(go_btn.cget("state")) == "disabled": return
-            if state["auto"] and state["for"] != pages: return     # (the sizes for these pages aren't worked out yet)
-            if state["pages"] != pages: state["items"], state["shared"] = ([one], 0) if one else downsample_items(doc, pages)
-            res[0] = (*lv, pages, state["items"]); d.destroy()
-        go_btn.config(command=ok)
-        d.bind("<Return>", ok)
-        paint_chips(); changed()
-        by_size.pack_forget(); by_hand.pack(fill="x")      # (the window as wide and the preview as big as the
-        if w: self.fit_preview(w)                          #  larger of the two ways needs)
-        d.update_idletasks()
-        tk.Frame(how, width=max(by_size.winfo_reqwidth(), by_hand.winfo_reqwidth()), height=0, bg="white").pack(side="bottom")
-        by_hand.pack_forget(); by_size.pack(fill="x")
-        d.show(pages_en or size_s)
-        state["cache"].clear()
-        if not res[0]: return
-        dpi, q, pages, items = res[0]
-        self.checkpoint()
-        self.config(cursor="watch")
-        progress = self.progress_to("Downsample")
-        try:
-            done = downsample_doc(self.doc, items, dpi, q, progress, password=self.password)
-        except Exception as e:
-            self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
-            return self.error("Downsample", f"Could not downsample the pictures:\n{e}", parent=self)
-        if not done:
-            self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
-            return self.info("Downsample", f"Nothing changed: at {dpi} dpi and quality {q} the pictures would not get "
-                                           "smaller.", parent=self)
-        after = pdf_size(self.doc, self.password)
-        self.config(cursor="")
-        self.compact = True; self.dirty = True; reset_cache(); self.reset()
-        on = sorted({i for i, page in enumerate(self.doc) for im in page.get_image_info(xrefs=True)
-                     if im.get("xref") in {x for x, _, _ in done}})
-        pics = f"{len(done)} picture" + ("s" if len(done) > 1 else "")
-        self.say(f"Downsampled {pics} on {describe_pages([p + 1 for p in on])} to {dpi} dpi, quality {q}: "
-                 f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
-        self._note_until = time.time() + 12
+                return (dpi, q_v.value) if dpi else None
+            ctl["level"] = level
+            def switch():
+                state["auto"] = auto = not state["auto"]
+                if not state["table"]: state["for"] = None     # (sizes not finished: worked out again when back)
+                lv = None if auto or not state["table"] else fit(size_s.value)[0]
+                (by_hand if auto else by_size).pack_forget(); (by_size if auto else by_hand).pack(fill="x")
+                if lv:                                         # by hand starts from what PdfEdit chose
+                    if lv[1]: q_v.value = lv[1]; q_v.draw()
+                    if lv[0] in DOWNSAMPLE_DPIS: own.set(""); dpi_v.set(lv[0])
+                    else: own.set(str(lv[0]))
+                changed()
+            def show_choice():
+                lv, after = fit(size_s.value)
+                if not lv: return say_nothing("no change")
+                e.main.config(state="normal")
+                est_lbl.config(text=f"{lv[0]} dpi" + (f"  \u00b7  quality {lv[1]}" if lv[1] else ""), font=B, fg=TEXT)
+                show_gain(after)
+            def show_gain(after):
+                gain = round((1 - after / disk) * 100) if disk else 0
+                gain_lbl.config(text=f"{gain}% smaller" if gain >= 1 else "about the same size", fg=SUCCESS if gain >= 1 else MUTED)
+            def changed(*_):
+                paint_chips(); preview()
+                auto = state["auto"]
+                est_name.config(text="Chosen" if auto else "Estimated size")
+                swap.config(text="\u25b8  " + ("Set resolution and quality myself" if auto else "Choose by size instead"))
+                if auto and state["for"] == chosen_pages():   # (sizes worked out, or being worked out, for these pages)
+                    return show_choice() if state["table"] else None
+                if state["job"]: body.after_cancel(state["job"])
+                state["run"] += 1; e.main.config(state="disabled")
+                est_lbl.config(text="\u2026"); gain_lbl.config(text="")
+                state["job"] = body.after(250, estimate)
+            e.on_pages = changed
+            def say_nothing(text):
+                est_lbl.config(text=text, font=F, fg=MUTED); gain_lbl.config(text=""); e.main.config(state="disabled")
+            def estimate():
+                state["job"] = None; run = state["run"]
+                pages = chosen_pages()
+                if isinstance(pages, str): summary.config(text=""); return say_nothing("\u2014")
+                if state["pages"] != pages:
+                    state["items"], state["shared"] = ([one], 0) if one else downsample_items(doc, pages); state["pages"] = pages
+                items, shared = state["items"], state["shared"]
+                where = "all pages" if len(pages) == n and n > 1 else describe_pages([p + 1 for p in pages])
+                if one:
+                    px = (int(doc.xref_get_key(one[0], "Width")[1]), int(doc.xref_get_key(one[0], "Height")[1]))
+                    text = f"{px[0]} \u00d7 {px[1]} px, {round(one[1])} dpi  \u00b7  {nice_mb(one[2])}"
+                    if len(on) > 1: text += f"  (shown on {len(on)} pages: changes on all of them)"
+                    summary.config(text=text)
+                elif items:
+                    lo, hi = round(min(it[1] for it in items)), round(max(it[1] for it in items))
+                    pics = f"{len(items)} picture" + ("s" if len(items) > 1 else "")
+                    text = f"{where[0].upper() + where[1:]}: {pics}, " + (f"{lo} dpi" if lo == hi else f"{lo}\u2013{hi} dpi")
+                else:
+                    text = f"No pictures to downsample on {where}"
+                if not one:
+                    if shared: text += f" ({shared} also on other pages, left alone)"
+                    summary.config(text=text + f"  \u00b7  file now {nice_mb(disk)}")
+                if state["auto"]:                              # every level that changes a picture, best first
+                    levels = [lv for lv in (BW_LEVELS if items and all(it[3] for it in items) else SHRINK_LEVELS)
+                              if any(it[1] > lv[0] * 1.05 for it in items)]
+                    state["table"], state["for"] = None, pages; size_s.draw()
+                    if not levels:
+                        state["table"] = [(None, disk)]; size_s.draw()
+                        return say_nothing("no change: the pictures are already small" if items else "no change")
+                else:
+                    dpi = chosen_dpi()
+                    if dpi is None:
+                        dpi_note.config(text="Please enter a resolution between 20 and 1200 dpi.", fg=ERROR)
+                        return say_nothing("\u2014")
+                    dpi_note.config(text=DPI_NOTE, fg="#777")
+                    if not any(it[1] > dpi * 1.05 for it in items):
+                        return say_nothing(f"no change: the pictures are already {dpi} dpi or less" if items else "no change")
+                    levels = [(dpi, q_v.value)]
+                    e.main.config(state="normal")
+                est_lbl.config(text="working it out\u2026", font=F, fg=MUTED)
+                plan = []                                      # each level: the pictures it changes, and a few of them to try
+                for lv in levels:
+                    todo = [it for it in items if it[1] > lv[0] * 1.05]
+                    plan.append((lv, todo, spread(todo, DOWNSAMPLE_SAMPLE)))
+                from PIL import Image
+                def key(x, sd, dpi): return (x, sd > DOWNSAMPLE_CACHE_DPI and dpi > DOWNSAMPLE_CACHE_DPI)
+                for lv, todo, sample in plan:                  # pictures decoded here (once), encoded in a thread
+                    for x, sd, old, bw in sample:
+                        k = key(x, sd, lv[0])
+                        if k in state["cache"]: continue
+                        img = decode_image(doc, x); cap = sd
+                        if img is not None and sd > DOWNSAMPLE_CACHE_DPI and not k[1]:
+                            f = DOWNSAMPLE_CACHE_DPI / sd; cap = DOWNSAMPLE_CACHE_DPI
+                            img = img.resize((max(1, round(img.width * f)), max(1, round(img.height * f))), Image.LANCZOS)
+                        state["cache"][k] = (img, cap)
+                        self.update()
+                        if run != state["run"] or not body.winfo_exists(): return
+                out = {"after": []}
+                def work():
+                    try:
+                        for (dpi, q), todo, sample in plan:
+                            if run != state["run"]: return
+                            new = 0
+                            for x, sd, old, bw in sample:
+                                img, cap = state["cache"][key(x, sd, dpi)]
+                                enc = None if img is None else encode_image(img, cap, dpi, q, "bw" if bw else "color")
+                                new += old if enc is None else min(old, len(enc[0]))
+                            t_old = sum(it[2] for it in todo)
+                            out["after"].append(max(0, disk - t_old + new * t_old / (sum(it[2] for it in sample) or 1)))
+                    except Exception as ex:
+                        out["err"] = ex
+                t = threading.Thread(target=work, daemon=True); t.start()
+                def poll():
+                    if not body.winfo_exists() or run != state["run"]: return
+                    if t.is_alive(): return body.after(60, poll)
+                    if "err" in out: return say_nothing("can't be worked out for these pictures")
+                    if state["auto"]:
+                        state["table"] = [(None, disk)] + [x for x in zip(levels, out["after"]) if x[1] < disk]
+                        size_s.draw(); return changed()
+                    est_lbl.config(text="about " + nice_mb(out["after"][0]), font=B, fg=TEXT)
+                    show_gain(out["after"][0])
+                poll()
+            own.trace_add("write", changed)
+            body.after_idle(changed)
+            return size_s
+        def run(d, k, x):                                  # the page shown: its pictures as Downsample will make them
+            lv = ctl["level"]()
+            if not lv: return
+            if one: items = [downsample_item(d, x, w_pt, h_pt)]
+            else: items = downsample_items(d, [k])[0]
+            downsample_doc(d, [it for it in items if it], *lv, parallel=False)
+        def apply(pages):
+            lv = ctl["level"]()
+            if not lv: return
+            dpi, q = lv
+            items = state["items"] if state["pages"] == (list(range(n)) if one else pages) else \
+                ([one] if one else downsample_items(doc, pages)[0])
+            state["cache"].clear()
+            self.checkpoint()
+            self.config(cursor="watch")
+            progress = self.progress_to("Downsample")
+            try:
+                done = downsample_doc(self.doc, items, dpi, q, progress, password=self.password)
+            except Exception as ex:
+                self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
+                return self.error("Downsample", f"Could not downsample the pictures:\n{ex}", parent=self)
+            if not done:
+                self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
+                return self.info("Downsample", f"Nothing changed: at {dpi} dpi and quality {q} the pictures would not get "
+                                               "smaller.", parent=self)
+            after = pdf_size(self.doc, self.password)
+            self.config(cursor="")
+            self.compact = True; self.dirty = True; reset_cache(); self.reset()
+            shown_on = sorted({i for i, page in enumerate(self.doc) for im in page.get_image_info(xrefs=True)
+                               if im.get("xref") in {x for x, _, _ in done}})
+            pics = f"{len(done)} picture" + ("s" if len(done) > 1 else "")
+            self.say(f"Downsampled {pics} on {describe_pages([p + 1 for p in shown_on])} to {dpi} dpi, quality {q}: "
+                     f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
+            self._note_until = time.time() + 12
+        i = picture[0] if picture else self.current()
+        self.edit_panel("Downsample", f"Picture on page {i + 1}" if picture else f"Page {i + 1}", i, build, run, apply,
+                        pic=picture and picture[1], pages=not picture, main="Downsample")
 
     # ---------- a tool open in the panel: its settings beside the page, the change shown on the page ----------
     def edit_panel(self, title, sub, i, build, run, apply, pic=None, pages=False, main="Apply"):
@@ -7073,7 +7018,7 @@ class App(tk.Tk):
         self.end_edit()
         n = len(self.doc)
         e = self.edit = types.SimpleNamespace(i=i, pic=pic, run=run, follow=pages, base=None, shown=None, compare=False,
-                                              job=None, frame=tk.Frame(self.tools))
+                                              job=None, frame=tk.Frame(self.tools), on_pages=None, click=None)
         f = e.frame
         back = tk.Label(f, text="\u2039  Tools", fg=MUTED, cursor="hand2", anchor="w")
         back.pack(fill="x", padx=24, pady=(14, 0)); back.bind("<Button-1>", lambda ev: self.end_edit())
@@ -7083,46 +7028,54 @@ class App(tk.Tk):
             if e.job: self.after_cancel(e.job)
             e.job = self.after(120, self.edit_preview)
         body = tk.Frame(f); body.pack(fill="x")
-        focus = build(body, changed)
-        if not (pages and n > 1):
-            def chosen(): return [e.i]
-        else:                                # Pages: this page, all, or the pages typed
-            self.section(f, "Pages")
+        e.pages = lambda: [e.i]                            # the pages chosen (0-based), or what is wrong with them
+        if pages and n > 1:                                # Pages: this page, all, or the pages typed
+            pg = tk.Frame(f); pg.pack(fill="x")
+            self.section(pg, "Pages")
             which, typed = tk.StringVar(f, value="this"), tk.StringVar(f)
+            def pages_changed(*a):
+                got = e.pages()
+                hint.config(text=got[0].upper() + got[1:] if isinstance(got, str) else "e.g. 1-3, 7",
+                            fg=ERROR if isinstance(got, str) else "#777")
+                if e.on_pages: e.on_pages()
             for value, text in (("this", "This page"), ("all", f"All pages ({n})")):
-                tk.Radiobutton(f, text=text, variable=which, value=value, anchor="w").pack(fill="x", padx=24, pady=(0, 4))
-            row = tk.Frame(f); row.pack(fill="x", padx=24)
+                tk.Radiobutton(pg, text=text, variable=which, value=value, anchor="w",
+                               command=pages_changed).pack(fill="x", padx=24, pady=(0, 4))
+            row = tk.Frame(pg); row.pack(fill="x", padx=24)
             tk.Radiobutton(row, text="Pages", variable=which, value="some",
-                           command=lambda: entry.focus_set()).pack(side="left")
+                           command=lambda: (entry.focus_set(), pages_changed())).pack(side="left")
             entry = tk.Entry(row, textvariable=typed, width=12); entry.pack(side="left", padx=(8, 0), ipady=1)
             hint = tk.Label(row, text="e.g. 1-3, 7", fg="#777"); hint.pack(side="left", padx=(8, 0))
-            typed.trace_add("write", lambda *a: (which.set("some"), hint.config(text="e.g. 1-3, 7", fg="#777")))
+            typed.trace_add("write", lambda *a: (which.set("some"), pages_changed()))
             def chosen():
                 if which.get() == "this": return [e.i]
                 if which.get() == "all": return list(range(n))
                 try: return [p - 1 for p in parse_pages(typed.get(), n, allow_all=True, verb="change")]
-                except ValueError as ex:
-                    hint.config(text=str(ex)[0].upper() + str(ex)[1:], fg=ERROR); entry.focus_set(); return None
+                except ValueError as ex: return str(ex)
+            e.pages = chosen
         hold = tk.Label(f, text="  Hold to compare with the original", fg=MUTED, anchor="w", compound="left", cursor="hand2",
                         image=self.icon_image("original", MUTED))
         hold.pack(fill="x", padx=24, pady=(18, 0))
         def compare(on): e.compare = on; self.imgs.pop(e.i, None); self.show()
         hold.bind("<ButtonPress-1>", lambda ev: compare(True)); hold.bind("<ButtonRelease-1>", lambda ev: compare(False))
         def ok():                                          # (also Enter)
-            chosen_pages = chosen()
-            if chosen_pages: self.end_edit(); apply(chosen_pages)
+            chosen_pages = e.pages()
+            if isinstance(chosen_pages, str): return entry.focus_set()
+            if str(b.cget("state")) != "disabled": self.end_edit(); apply(chosen_pages)
         e.ok = ok
         bf = tk.Frame(f); bf.pack(side="bottom", fill="x", padx=24, pady=20)      # Cancel, then the main button
         bf.columnconfigure((0, 1), weight=1, uniform="b")                          # (beside the page: nearest the mouse)
         tk.Button(bf, text="Cancel", command=self.end_edit).grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        b = tk.Button(bf, text=main, command=ok); b.primary = True; b.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        b = e.main = tk.Button(bf, text=main, command=ok); b.primary = True; b.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        focus = build(body, changed)
         self.tools_inner.place_forget(); f.place(x=0, y=0, relwidth=1, relheight=1)
         if self.tools_shown: self.resize_tools()
         else: self.show_tools(slide=False)
         self.place_hint()
         wrap = self.tools_w - 48
-        for w in (f, *self.descendants(f)):                # notes wrap to the panel's width
-            if w.winfo_class() in ("Label", "Checkbutton") and w.cget("justify") == "left": w.config(wraplength=wrap)
+        for w in (f, *self.descendants(f)):                # notes wrap to the panel's width (beside a tick box: less)
+            if w.winfo_class() in ("Label", "Checkbutton") and w.cget("justify") == "left":
+                w.config(wraplength=wrap - (self.ui_font.metrics("linespace") * 2 if w.winfo_class() == "Checkbutton" else 0))
         self._theme(f, PANEL_BG)
         self.relayout(); self.edit_preview()
         (focus or b).focus_set()
@@ -7140,7 +7093,7 @@ class App(tk.Tk):
     def edit_slider(self, parent, value, marks, command, **kw):
         """A Slider as wide as the open panel allows."""
         F, B = self.ui_font, self.ui_bold
-        room = B.measure("+100") + round(8 * max(1.0, F.metrics("linespace") / 17)) + 4
+        room = B.measure(kw.get("wide") or "+180" + kw.get("unit", "")) + round(8 * max(1.0, F.metrics("linespace") / 17)) + 4
         s = Slider(parent, F, B, value, marks, command, chars=(self.tools_width() - 48 - room) / F.measure("0"), **kw)
         s.pack(anchor="w", padx=24); return s
 
@@ -7169,6 +7122,7 @@ class App(tk.Tk):
         if e.follow and self.current() != e.i:
             self.imgs.pop(e.i, None); e.i, e.base = self.current(), None
             self.after_idle(self.edit_preview)
+            if e.on_pages: e.on_pages()
         elif e.base and self.zoom > e.base[2] * 1.01 and not e.job:
             e.base = None; e.job = self.after(120, self.edit_preview)
         self.cv.delete("editframe")
@@ -7204,9 +7158,8 @@ class App(tk.Tk):
         if not self.tool_ready(): return
         doc, tones = self.doc, kind in ("Contrast", "Brightness")
         if pic:
-            got = picture_pixels(doc, pic["xref"])
-            if not got: return self.info(kind, "This picture can't be changed (it is a mask).")
-            sub = f"Picture on page {i + 1}  \u00b7  {got[0].width} \u00d7 {got[0].height} px"
+            if not picture_pixels(doc, pic["xref"]): return self.info(kind, "This picture can't be changed (it is a mask).")
+            sub = self.picture_sub(i, pic)
         else:
             i = self.current(); page = doc[i]; sub = f"Page {i + 1}"
             if tones and not any(abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect) for q in page_pictures(page)):
@@ -7242,8 +7195,7 @@ class App(tk.Tk):
             tk.Label(body, text="With Auto ticked the app decides; move the slider to set it yourself.", fg="#777",
                      anchor="w", justify="left").pack(fill="x", padx=24, pady=(4, 0))
             def reset(): amount.value = 0; auto.set(True); auto_changed()
-            r = tk.Label(body, text="Reset", fg=DIALOG_COLOR, cursor="hand2", anchor="w")
-            r.pack(fill="x", padx=24, pady=(10, 0)); r.bind("<Button-1>", lambda ev: reset())
+            self.reset_link(body, reset)
             amount.on = False; amount.draw()
             return amount
         def apply(pages):
@@ -7251,24 +7203,30 @@ class App(tk.Tk):
             if pic:
                 return self.change_one_picture(i, kind, self.PICTURE_DONE.get(kind, f"{kind} of the picture changed."),
                                                lambda: change(self.doc, i, pic["xref"]))
-            colour = kind in ("Greyscale", "Black & White")
-            got = self.page_job(kind, "Could not convert" if colour else "Could not enhance the pictures"
-                                if kind == "Auto Enhance" else f"Could not change the {kind.lower()}",
-                                lambda progress: change(self.doc, pages, progress))
-            if not got: return
-            skipped, snap, was_dirty = got
-            done = [p for p in pages if p not in skipped]
-            if not done:
-                self.dirty = was_dirty
-                return self.say(("This page has" if len(pages) == 1 else "These pages have") +
-                                f" no scan or picture: {kind} changes pictures only.")
-            self.checkpoint(snap); self.reset_keep_view()
-            n = len(self.doc)
-            where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
-            what = {"Greyscale": "converted to greyscale", "Black & White": "converted to black and white",
-                    "Auto Enhance": "enhanced"}.get(kind, f"{kind.lower()} changed")
-            self.say(f"{where[0].upper() + where[1:]}: {what}.   (Undo to bring it back)"); self._note_until = time.time() + 10
+            self.run_on_pages(kind, "Could not convert" if kind in ("Greyscale", "Black & White") else
+                              "Could not enhance the pictures" if kind == "Auto Enhance" else f"Could not change the {kind.lower()}",
+                              change, pages, f"no scan or picture: {kind} changes pictures only.",
+                              {"Greyscale": "converted to greyscale", "Black & White": "converted to black and white",
+                               "Auto Enhance": "enhanced"}.get(kind, f"{kind.lower()} changed"))
         self.edit_panel(kind, sub, i, build, run, apply, pic=pic, pages=not pic)
+
+    def run_on_pages(self, title, fail, job, pages, nothing, what):
+        """A page tool on the open document: job(doc, pages, progress) -> the pages it left alone; then Undo, the
+        view kept, and a message: where and what was done, or that nothing could be (these pages have ... nothing)."""
+        got = self.page_job(title, fail, lambda progress: job(self.doc, pages, progress))
+        if not got: return
+        skipped, snap, was_dirty = got
+        done = [p for p in pages if p not in skipped]
+        if not done:
+            self.dirty = was_dirty
+            return self.say(("This page has " if len(pages) == 1 else "These pages have ") + nothing)
+        self.checkpoint(snap); self.reset_keep_view()
+        n = len(self.doc)
+        where = f"all {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done])
+        msg = f"{where[0].upper() + where[1:]}: {what}."
+        if skipped: msg += (f"  ({describe_pages([p + 1 for p in skipped]).capitalize()} left as "
+                            + ("it was.)" if len(skipped) == 1 else "they were.)"))
+        self.say(msg + "   (Undo to bring it back)"); self._note_until = time.time() + 10
 
     def picture_change(self, kind, setting, pic):
         """change(doc, k, xref) for one picture (pic: where it is drawn) on page k of doc: True if it changed."""
@@ -7289,190 +7247,88 @@ class App(tk.Tk):
         return lambda doc, pages, progress: change_page_pictures(doc, pages, CONTRAST_MIN, self.tone_change(kind, setting),
                                                                  88, progress)
 
-    def picture_window(self, title, heading, note, quad, im, alpha, render=None, mask=None, source=None):
-        """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
-        picture_pixels): its size and a preview of the change, turned the way the picture shows on the page (quad:
-        item_quad), enlarged or reduced to fit, see-through parts as squares. Beside it: + / - zoom in (dragging
-        moves round the zoomed picture), holding the half circle shows the original, and the arrow turns the
-        preview a quarter to the right (only the preview: the change is the same whichever way it is shown). render(view) gives the changed pixels (RGB) of what is in view, mask(view) the parts it
-        makes see-through. Returns w (see picture_preview) with w.d, the window; the caller adds its controls and
-        buttons."""
-        d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
-        tk.Label(d, text=f"{source or 'This picture'}: {im.width} \u00d7 {im.height} px  \u00b7  {note}", font=self.ui_font,
-                 fg="#555", anchor="w").pack(fill="x", padx=24)
-        return self.picture_preview(d, quad, im, alpha, render, mask)
-
-    def picture_preview(self, d, quad, im, alpha, render=None, mask=None):
-        """The preview part of picture_window, in window d. Returns w with w.d, w.pv (the preview), w.view (the part of
-        the picture in view, preview size; w.full is the whole picture as shown and w.box that part's place in it),
-        w.redraw() and w.on_click (set it to get clicks on the preview, x, y in w.view)."""
-        from PIL import Image, ImageChops, ImageDraw
-        F = self.ui_font
-        w = types.SimpleNamespace(d=d, original=False)
-        im = as_shown(im.convert("RGB"), quad); alpha = alpha and as_shown(alpha, quad)
-        side_w = F.measure("0") * 5 + 8                    # (the zoom buttons sit right of the preview)
-        size = []
-        def fit(wide, high):                               # the preview at most this big (small ones enlarged)
-            w.limits = wide, high; f = min(wide / im.width, high / im.height)
-            size[:] = max(1, round(im.width * f)), max(1, round(im.height * f))
-            w.checker = Image.new("RGB", size, "white")
-            for y in range(0, size[1], sq):                # see-through parts show as squares
-                for x in range((y // sq) % 2 * sq, size[0], 2 * sq):
-                    ImageDraw.Draw(w.checker).rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
-        sq = max(6, round(F.metrics("linespace") * 0.55)); fit(F.measure("0") * 62 - 2 * side_w, F.metrics("linespace") * 20)
-        w.fit, w.side_w = fit, side_w
-        w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER)
-        w.pv.pack(padx=24 + side_w + 8, pady=(16, 0))             # (room for the column beside it, kept centred)
-        w.zoom, w.centre, w.on_click = 1, [0.5, 0.5], None
-        def redraw():
-            cw, ch = im.width / w.zoom, im.height / w.zoom  # the part in view, from the picture itself
-            x0 = min(max(0, w.centre[0] * im.width - cw / 2), im.width - cw)
-            y0 = min(max(0, w.centre[1] * im.height - ch / 2), im.height - ch)
-            w.centre[:] = (x0 + cw / 2) / im.width, (y0 + ch / 2) / im.height
-            w.full, w.box = im, (x0, y0, x0 + cw, y0 + ch)
-            part = lambda p: p.resize(tuple(size), Image.LANCZOS, box=w.box)
-            w.view = part(im); see = alpha and part(alpha)
-            view = w.view
-            if not w.original:
-                if render: view = render(view)
-                if mask: see = ImageChops.darker(see, mask(w.view)) if see else mask(w.view)
-            if see: shown_view = w.checker.copy(); shown_view.paste(view, mask=see); view = shown_view
-            w.pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); w.pv.config(image=w.pv.photo)
-        w.redraw = redraw
-        side = tk.Frame(d); side.place(in_=w.pv, relx=1, x=8, y=-1, anchor="nw")
-        def zoom(z):                                       # 1x (all of it) to 16x
-            w.zoom = min(max(1, z), 16); w.pv.config(cursor="fleur" if w.zoom > 1 else w.pv.cursor); redraw()
-        def hold(on):                                      # the half circle, held: the original
-            w.original = on; orig.config(image=icons[on], bg=HOVER_BG if on else side.cget("bg")); redraw()
-        px = round(F.metrics("linespace") * 1.2)
-        icons = [tk.PhotoImage(data=tool_icon("original", px, c, stroke=1.6)) for c in (MUTED, DIALOG_COLOR)]
-        def spot(name, colour=TEXT):                       # + / - / half circle / arrow: the same size, 35 px apart,
-            b = tk.Label(side, padx=8, pady=5, cursor="hand2")   # pink under the mouse
-            b.icon = tk.PhotoImage(data=tool_icon(name, px, colour, stroke=1.6)); b.config(image=b.icon); b.pack(pady=(0, 11))
-            b.bind("<Enter>", lambda e: b.config(bg=HOVER_BG))
-            b.bind("<Leave>", lambda e: (w.original and b is orig) or b.config(bg=side.cget("bg")))
-            return b
-        for name, z in (("zoom_in", 2), ("zoom_out", 0.5)):
-            spot(name).bind("<Button-1>", lambda e, z=z: zoom(w.zoom * z))
-        orig = spot("original", MUTED)
-        orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
-        def turn(e):                                       # the preview a quarter to the right
-            nonlocal im, alpha
-            im = im.transpose(Image.ROTATE_270); alpha = alpha and alpha.transpose(Image.ROTATE_270)
-            fit(*w.limits); w.zoom, w.centre[:] = 1, (0.5, 0.5); zoom(1)
-            center_on_screen(d, self)                      # (its new size: in the middle of the screen again)
-        spot("Rotate Right", MUTED).bind("<Button-1>", turn)
-        w.pv.cursor = ""
-        grab = {}
-        def press(e): grab.update(x=e.x, y=e.y, start=tuple(w.centre), moved=False)
-        def drag(e):
-            if w.zoom == 1 or not grab: return
-            grab["moved"] |= abs(e.x - grab["x"]) + abs(e.y - grab["y"]) > 3
-            w.centre[:] = (grab["start"][0] - (e.x - grab["x"]) / size[0] / w.zoom,
-                           grab["start"][1] - (e.y - grab["y"]) / size[1] / w.zoom)
-            redraw()
-        def release(e):
-            if grab and not grab["moved"] and w.on_click and 0 <= e.x - 1 < size[0] and 0 <= e.y - 1 < size[1]:
-                w.on_click(e.x - 1, e.y - 1)               # (inside the 1-pixel outline)
-            grab.clear()
-        def wheel(e):                                      # the mouse wheel zooms; the spot under the mouse stays put
-            z = min(max(1, w.zoom * (1.25 if e.delta > 0 else 0.8)), 16)
-            if z < 1.05: z = 1
-            fx, fy = (e.x - 1) / size[0], (e.y - 1) / size[1]
-            w.centre[:] = (w.centre[0] + (fx - 0.5) * (1 / w.zoom - 1 / z), w.centre[1] + (fy - 0.5) * (1 / w.zoom - 1 / z))
-            zoom(z)
-        w.pv.bind("<ButtonPress-1>", press); w.pv.bind("<B1-Motion>", drag); w.pv.bind("<ButtonRelease-1>", release)
-        w.pv.bind("<MouseWheel>", wheel)
-        return w
-
     def remove_background(self, i, pic):
-        """Remove Background (right-click on a picture): a live preview (see-through parts as squares), the
-        strength, soft edges and inside closed shapes; a click on the preview picks the background colour."""
+        """Remove Background (right-click on a picture), in the panel: the see-through parts show the page behind
+        them; the strength, soft edges and inside closed shapes; a click on the picture picks the background colour."""
         if not self.tool_ready(): return
-        got = picture_pixels(self.doc, pic["xref"])
-        if not got: return self.info("Remove Background", "This picture can't be changed (it is a mask).")
-        F, B = self.ui_font, self.ui_bold
-        state = dict(pick=None)
-        w = self.picture_window("Remove Background", "Remove background", "the parts that become see-through show as "
-                                "squares", self.item_quad(i, pic), *got[:2], mask=lambda view: background_alpha(view, strength.value, soft.get(),
-                                                                                         inside.get(), state["pick"]))
-        d = w.d
-        PICK_NOTE = "Click the preview on the background to choose what to remove"
-        hint = tk.Label(d, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(pady=(6, 0))
-        w.pv.cursor = "crosshair"; w.pv.config(cursor="crosshair")
-        self.section(d, "Strength")
-        strength = Slider(d, F, B, 45, ((0, "Gentle"), (50, "Medium"), (100, "Strong")), w.redraw, lo=0, chars=62)
-        strength.pack(anchor="w", padx=24)
-        tk.Label(d, text="Stronger removes more: paper shadows and faint marks first, then lighter parts of the picture "
-                         "itself.", font=F, fg="#777", anchor="w").pack(fill="x", padx=24, pady=(2, 0))
-        soft, inside = tk.BooleanVar(d, value=True), tk.BooleanVar(d, value=True)
-        tk.Checkbutton(d, text="Soft edges (smooth, like the original ink)", variable=soft, font=F, anchor="w",
-                       command=w.redraw).pack(fill="x", padx=24, pady=(14, 0))
-        tk.Checkbutton(d, text="Also inside closed shapes (the middle of letters like o, a, e)", variable=inside, font=F,
-                       anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(4, 0))
-        def pick(x, y):
-            state["pick"] = w.view.getpixel((x, y)); hint.config(text="Background colour picked \u2014 Reset goes back to the paper")
-            w.redraw()
-        w.on_click = pick
-        def reset():
-            state["pick"] = None; hint.config(text=PICK_NOTE); soft.set(True); inside.set(True)
-            strength.value = 45; strength.draw(); w.redraw()
-        res = self.picture_window_buttons(w, "Remove Background", reset,
-                                          lambda: (strength.value, soft.get(), inside.get(), state["pick"]), strength)
-        if res: self.change_one_picture(i, "Remove Background", "Background removed: those parts of the picture are now "
-                                        "see-through.", lambda: remove_picture_background(self.doc, i, pic, *res))
+        if not picture_pixels(self.doc, pic["xref"]):
+            return self.info("Remove Background", "This picture can't be changed (it is a mask).")
+        PICK_NOTE = "Click the background of the picture on the page to choose what to remove."
+        ctl = {"pick": None}
+        def setting(): return ctl["strength"].value, ctl["soft"].get(), ctl["inside"].get(), ctl["pick"]
+        def build(body, changed):
+            hint = tk.Label(body, text=PICK_NOTE, fg="#857F80", anchor="w", justify="left")
+            hint.pack(fill="x", padx=24, pady=(12, 0))
+            self.section(body, "Strength")
+            strength = ctl["strength"] = self.edit_slider(body, 45, ((0, "Gentle"), (50, "Medium"), (100, "Strong")),
+                                                          changed, lo=0)
+            tk.Label(body, text="Stronger removes more: paper shadows and faint marks first, then lighter parts of the "
+                     "picture itself.", fg="#777", anchor="w", justify="left").pack(fill="x", padx=24, pady=(2, 0))
+            soft, inside = ctl["soft"], ctl["inside"] = tk.BooleanVar(body, value=True), tk.BooleanVar(body, value=True)
+            for k, (var, text) in enumerate(((soft, "Soft edges (smooth, like the original ink)"),
+                                             (inside, "Also inside closed shapes (the middle of letters like o, a, e)"))):
+                tk.Checkbutton(body, text=text, variable=var, anchor="w", justify="left",
+                               command=changed).pack(fill="x", padx=24, pady=(14 if k == 0 else 4, 0))
+            tk.Label(body, text="See-through parts show the page behind them.", fg="#777", anchor="w",
+                     justify="left").pack(fill="x", padx=24, pady=(10, 0))
+            def click(cx, cy):                             # on the picture: its colour there is the background
+                if not point_in(self.item_quad(i, pic), cx, cy): return False
+                x, y = (cx - self.lefts[i]) / self.zoom, (cy - self.tops[i]) / self.zoom
+                pix = self.doc[i].get_pixmap(clip=pymupdf.Rect(x, y, x + 1, y + 1), alpha=False)
+                ctl["pick"] = tuple(pix.pixel(0, 0)); hint.config(text="Background colour picked \u2014 Reset goes back to the paper")
+                changed(); return True
+            self.edit.click = click
+            def reset():
+                ctl["pick"] = None; hint.config(text=PICK_NOTE); soft.set(True); inside.set(True)
+                strength.value = 45; strength.draw(); changed()
+            self.reset_link(body, reset)
+            return strength
+        self.edit_panel("Remove Background", self.picture_sub(i, pic), i, build,
+                        lambda d, k, x: remove_picture_background(d, k, dict(pic, xref=x), *setting()),
+                        lambda pages: self.change_one_picture(i, "Remove Background", "Background removed: those parts of "
+                                                              "the picture are now see-through.", lambda: remove_picture_background(
+                                                                  self.doc, i, pic, *setting())),
+                        pic=pic, main="Remove Background")
 
     COLOUR_MARKS = ((-180, "Cyan"), (-120, "Blue"), (-60, "Purple"), (0, "Red"), (60, "Yellow"), (120, "Green"), (180, "Cyan"))
 
     def hue(self, i, pic):
-        """Hue (right-click on a picture): turn its colours round the colour wheel, or (Colorize, always for
-        black-and-white and grey pictures) give it one colour: its lines red, blue, green..., with a live preview."""
+        """Hue (right-click on a picture), in the panel: turn its colours round the colour wheel, or (Colorize, always
+        for black-and-white and grey pictures) give it one colour: its lines red, blue, green..."""
         if not self.tool_ready(): return
         got = picture_pixels(self.doc, pic["xref"])
         if not got: return self.info("Hue", "This picture can't be changed (it is a mask).")
         im = got[0]; grey = im.mode in ("1", "L") or not im.convert("HSV").split()[1].getextrema()[1] > 12
-        F, B = self.ui_font, self.ui_bold
-        tint = tk.BooleanVar(value=grey)
-        change = lambda p: colorize(p, turn.value) if tint.get() else hue_shift(p, turn.value)
-        w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel, or gives it one colour",
-                                self.item_quad(i, pic), *got[:2], change)
-        self.section(w.d, "Hue")
-        turn = Slider(w.d, F, B, 0, self.COLOUR_MARKS, w.redraw, lo=-180, hi=180, origin=0,
-                      unit="\u00b0", chars=62)
-        turn.pack(anchor="w", padx=24)
-        if not grey:                                       # (black and white / grey: colouring is the only way)
-            tk.Checkbutton(w.d, text="Colorize: the whole picture in one colour (its lines red, blue, green\u2026)",
-                           variable=tint, font=F, anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(10, 0))
-        tk.Label(w.d, text="Black-and-white and grey pictures have no colours to turn: Colorize gives their lines a "
-                           "colour, the paper stays white." if grey else "The colours turn round the colour wheel; the name is what red "
-                           "becomes (Green: red turns green, green blue, blue red). Greys, black and white stay as they are.",
-                 font=F, fg="#777", anchor="w", justify="left", wraplength=F.measure("0") * 66).pack(fill="x", padx=24, pady=(4, 0))
-        def reset(): turn.value = 0; turn.draw(); tint.set(grey); w.redraw()
-        res = self.picture_window_buttons(w, "Apply", reset, lambda: (turn.value, tint.get()), turn)
-        if res: self.change_one_picture(i, "Hue", "Colours of the picture changed.", lambda: change_picture(
-            self.doc, self.doc[i], pic["xref"], lambda p, dpi: colorize(p, res[0]) if res[1] else hue_shift(p.convert("RGB"), res[0]), 92))
+        ctl = {}
+        def change(d, k, x):
+            turn, tint = ctl["turn"].value, ctl["tint"].get()
+            return change_picture(d, d[k], x, lambda p, dpi: colorize(p, turn) if tint else hue_shift(p.convert("RGB"), turn), 92)
+        def build(body, changed):
+            tint = ctl["tint"] = tk.BooleanVar(body, value=grey)
+            self.section(body, "Hue")
+            turn = ctl["turn"] = self.edit_slider(body, 0, self.COLOUR_MARKS, changed, lo=-180, hi=180, origin=0, unit="\u00b0")
+            if not grey:                                   # (black and white / grey: colouring is the only way)
+                tk.Checkbutton(body, text="Colorize: the whole picture in one colour (its lines red, blue, green\u2026)",
+                               variable=tint, anchor="w", justify="left", command=changed).pack(fill="x", padx=24, pady=(10, 0))
+            tk.Label(body, text="Black-and-white and grey pictures have no colours to turn: Colorize gives their lines a "
+                     "colour, the paper stays white." if grey else "The colours turn round the colour wheel; the name is "
+                     "what red becomes (Green: red turns green, green blue, blue red). Greys, black and white stay as they are.",
+                     fg="#777", anchor="w", justify="left").pack(fill="x", padx=24, pady=(4, 0))
+            def reset(): turn.value = 0; turn.draw(); tint.set(grey); changed()
+            self.reset_link(body, reset)
+            return turn
+        self.edit_panel("Hue", self.picture_sub(i, pic), i, build, change,
+                        lambda pages: self.change_one_picture(i, "Hue", "Colours of the picture changed.",
+                                                              lambda: change(self.doc, i, pic["xref"])), pic=pic)
 
-    def picture_window_buttons(self, w, label, reset, result, focus):
-        """Reset, Cancel and the main button for picture_window; sizes its preview to the screen and shows the
-        window. Returns result() or None."""
-        F, res = self.ui_font, [None]
-        def ok(e=None): res[0] = result(); w.d.destroy()
-        bf = self.footer(w.d, gap=18)
-        tk.Button(bf, text="Reset", width=8, font=F, command=reset).pack(side="left")
-        tk.Button(bf, text="Cancel", width=10, font=F, command=w.d.destroy).pack(side="right", padx=(8, 0))
-        b = tk.Button(bf, text=label, font=self.ui_bold, padx=14, command=ok); b.primary = True; b.pack(side="right")
-        w.d.bind("<Return>", ok)
-        self.fit_preview(w); w.d.show(focus)
-        return res[0]
+    def picture_sub(self, i, pic):
+        """The line under a tool's name in the panel for one picture: where it is and its size."""
+        return f"Picture on page {i + 1}  \u00b7  {self.doc.xref_get_key(pic['xref'], 'Width')[1]} \u00d7 " \
+               f"{self.doc.xref_get_key(pic['xref'], 'Height')[1]} px"
 
-    def fit_preview(self, w):
-        """The preview as big as fits with the window in 90% of the screen, drawn (once the window is complete)."""
-        w.d.update_idletasks()
-        w.fit(w.d.winfo_screenwidth() * 0.9 - 2 * (24 + w.side_w),
-              w.d.winfo_screenheight() * 0.9 - self.ui_font.metrics("linespace") * 2 -   # (the title bar)
-              (w.d.winfo_reqheight() - w.pv.winfo_reqheight()))
-        w.redraw()
+    def reset_link(self, parent, reset):
+        r = tk.Label(parent, text="Reset", fg=DIALOG_COLOR, cursor="hand2", anchor="w")
+        r.pack(fill="x", padx=24, pady=(10, 0)); r.bind("<Button-1>", lambda ev: reset())
 
     def change_one_picture(self, i, title, done, change):
         """Run change() on page i (for Undo), redraw it and say done; on failure undo it and say why."""
@@ -7545,37 +7401,21 @@ class App(tk.Tk):
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def clean_background(self):
-        """Clean Background: scanned pages get pure white paper without specks. Pages chosen like in
-        Delete (one page, ranges, several, or all)."""
+        """Clean Background, in the panel: scanned pages get pure white paper without specks; the page shows it
+        first; this page, all pages or the pages typed."""
         if not self.tool_ready(): return
-        n, title = len(self.doc), "Clean Background"
-        if n == 1:
-            chosen = [1]
-        else:
-            def action(k, every, pages):
-                return f"Clean all {k} pages" if every else f"Clean page {pages[0]}" if k == 1 else f"Clean {k} pages"
-            chosen = self.ask_pages(title, "Which pages should get a clean white background?", action,
-                                    "For scanned pages: yellowish or grey paper becomes pure white and dots and specks "
-                                    "go. Text, lines, stamps and colours stay. You can Undo until you save.",
-                                    allow_all=True, verb="clean", plain="Clean")
-            if not chosen: return
-        pages = [p - 1 for p in chosen]
-        got = self.page_job(title, "Could not clean the background",
-                            lambda progress: clean_background(self.doc, pages, progress))
-        if not got: return
-        skipped, snap, was_dirty = got
-        done = [p for p in pages if p not in skipped]
-        if not done:
-            self.dirty = was_dirty
-            return self.say(("This page has" if len(pages) == 1 else "These pages have") +
-                            " no scanned background: nothing to clean.")
-        self.checkpoint(snap)
-        self.reset_keep_view()
-        msg = (f"All {n} pages" if len(done) == n and n > 1 else describe_pages([p + 1 for p in done]).capitalize()) + \
-              " cleaned: white background, specks removed."
-        if skipped: msg += (f"  ({describe_pages([p + 1 for p in skipped]).capitalize()} had no scan: left as "
-                            + ("it was.)" if len(skipped) == 1 else "they were.)"))
-        self.say(msg + "   (Undo to revert)"); self._note_until = time.time() + 10
+        def build(body, changed):
+            tk.Label(body, text="For scanned pages: yellowish or grey paper becomes pure white and dots and specks go. "
+                     "Text, lines, stamps and colours stay.", anchor="w", justify="left").pack(fill="x", padx=24, pady=(16, 0))
+            tk.Label(body, text="The page shows the result. Hold the button below to see it as it was.", fg="#777",
+                     anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
+        i = self.current()
+        self.edit_panel("Clean Background", f"Page {i + 1}", i, build,
+                        lambda d, k, x: clean_background(d, [k], lambda text: None),
+                        lambda pages: self.run_on_pages("Clean Background", "Could not clean the background",
+                                                        clean_background, pages, "no scanned background: nothing to clean.",
+                                                        "cleaned: white background, specks removed"),
+                        pages=True, main="Clean")
 
     TONE_MARKS = {"Contrast": ((-100, "Less"), (0, "As it is"), (100, "More")),
                   "Brightness": ((-100, "Darker"), (0, "As it is"), (100, "Lighter"))}

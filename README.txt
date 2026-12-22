@@ -52,36 +52,31 @@ USING IT
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
-    Downsample: the Downsample window for just this picture (by size, or resolution and quality,
-    with the new file size shown first), with a live preview made the way Downsample will make it: zoom in to see
-    the detail that would be lost. A picture shown on several pages changes on all of them.
+    Downsample, Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
+    and Hue: these open in the tool panel (see "Tools in the panel" under QUALITY) for just this
+    picture, which gets a dashed frame; the page shows the change before you apply it.
+    Downsample: by size, or resolution and quality, with the new file size shown first; zoom in on
+    the page to see the detail that would be lost. A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
-    scanned signature. A preview shows the result (see-through parts as squares; hold the half circle to
-    compare). Strength (Gentle - Strong) sets how much is removed; click the preview on the
-    background to remove a particular colour instead (a logo on a coloured box). Soft edges keeps
-    ink smooth; "Also inside closed shapes" clears the middle of letters like o, a, e. The picture's
-    pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
-    Greyscale, Black & White, Auto Enhance, Contrast and Brightness open in the tool panel (see
-    "Tools in the panel" below): the picture shows the change on the page before you apply it.
+    scanned signature; the page behind it shows through. Strength (Gentle - Strong) sets how much is
+    removed; click the picture on the page on its background to remove a particular colour instead
+    (a logo on a coloured box). Soft edges keeps ink smooth; "Also inside closed shapes" clears the
+    middle of letters like o, a, e. The picture's pixels aren't changed (no quality lost) and other
+    pages showing it keep theirs.
     Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
     uneven light, like a photographed signature, is evened out first so the paper stays clean).
     Auto Enhance: uneven light evened out on a photographed page or signature, a
     colour cast taken out (yellow indoor light, blue shade), then the best contrast and brightness,
-    keeping each colour natural (a real photo keeps its light and shadows). Undo brings it back.
+    keeping each colour natural (a real photo keeps its light and shadows).
     Contrast, Brightness: either Auto (the app decides: Contrast stretches the
     picture from black ink to white paper; Brightness makes the paper white and lifts a dark
     picture) or the slider (Less - More, Darker - Lighter) to set it yourself.
-    Hue: turns the picture's colours round the colour wheel, with a preview; the slider is marked
+    Hue: turns the picture's colours round the colour wheel; the slider is marked
     with colour names (the colour red becomes).
     Colorize gives the whole picture one colour instead (Red, Yellow, Green, Cyan, Blue, Purple);
     black-and-white and grey pictures always use it, e.g. Black & White, then Hue to make a
     signature's lines blue.
     These change only that picture on that page; Undo brings it back.
-    The picture windows grow with the screen (up to 90% of it). The previews show the change on
-    the picture as it is now (parts see-through as squares). Beside them: + and - zoom in (up to
-    16x; or the mouse wheel over the picture; drag the zoomed preview to look at any part), and holding the half circle shows the
-    original until you let go. The preview shows the picture the way it shows on the page; the
-    arrow under the half circle turns the preview a quarter to the right (the preview only).
   - Copied pictures, tables and areas also go to the Windows clipboard, so they can be pasted in
     another PdfEdit window (another PDF, at the same size) or in other programs.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
@@ -139,9 +134,9 @@ USING IT
   QUALITY
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
-    colours stay. Pages chosen like in Delete.
-  - Tools in the panel: Auto Enhance, Contrast, Brightness, Greyscale and Black & White open in
-    the tool panel, which widens to about a third of the window (more with a larger File > Text
+    colours stay.
+  - Tools in the panel: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black &
+    White and Downsample (and the picture tools of the right-click menu) open in the tool panel, which widens to about a third of the window (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
     with the original" to see it as it was. Pages: this page, all pages, or the pages you type.
@@ -160,8 +155,8 @@ USING IT
   - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
     picks the sharpest resolution and best quality that fit it (shown under the slider). Or click
     "Set resolution and quality myself" to choose them yourself (300, 200, 150, 96, 72 or any
-    number of dpi; quality slider: Low, Medium, High, Maximum). For the current page, the pages
-    you type, or all pages. The window shows the new file size before you apply it.
+    number of dpi; quality slider: Low, Medium, High, Maximum). For this page, the pages you
+    type, or all pages. The panel shows the new file size before you apply it.
     Only pictures sharper than your choice change; text and drawings never do. Black-and-white
     scans stay black and white, transparent pictures stay transparent, small icons and pictures
     shared with pages you didn't choose are left alone. Undo brings the pictures back.

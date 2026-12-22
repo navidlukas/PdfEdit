@@ -45,10 +45,12 @@
   Tools in the panel: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the panel (35% wide,
   `EDIT_SHARE`, grows with Text Size; Cancel then Apply at the bottom); the page shows the change via `preview_copy`
   (a one-page copy, pictures at screen size) and `page_shown(i)`; `end_edit()` closes it (also any `checkpoint`,
-  another tool, Undo, a new document). `picture_tool(kind, i, pic)`: Auto Enhance, Contrast, Brightness, Greyscale,
-  Black & White (`picture_change` / `pages_change`).
+  another tool, Undo, a new document; `e.click` gets clicks on the page, `e.on_pages` hears the Pages choice, `e.main` is
+  the main button). `picture_tool(kind, i, pic)`: Auto Enhance, Contrast, Brightness, Greyscale, Black & White
+  (`picture_change` / `pages_change`); also `hue`, `remove_background`, `downsample`, `clean_background`.
+  `run_on_pages(...)` applies a page tool (Undo, message); `picture_sub`, `reset_link`, `edit_slider`, `icon_image`.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out; `text=` shows words in place of the number), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
-  `self.picture_window` (= header + `picture_preview(d, ...)`, also in the one-picture Downsample window; `fit_preview(w)` sizes it) + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) the held half circle shows the original, the arrow turns the preview; the preview is `as_shown` (turned as on the page); `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).
+  `self.change_one_picture` (apply + Undo).
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
   where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
   The scroll area is at least the window (a short page stays put); while the hint bar shows, the pages start below it. `relayout()` when that space changes (pin, Text Size);
