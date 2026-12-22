@@ -2727,9 +2727,15 @@ def picture_pixels(doc, xref):
     pix = pymupdf.Pixmap(doc, xref)
     alpha = Image.frombytes("L", (pix.width, pix.height), bytes(pix.samples[pix.n - 1::pix.n])) if pix.alpha else None
     if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+    if pix.colorspace is None: return None                # (a mask: no colours of its own)
     if pix.n != 1 and pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
     if pix.n not in (1, 3): return None
     im = Image.frombytes("L" if pix.n == 1 else "RGB", (pix.width, pix.height), pix.samples)
+    kind, sm = doc.xref_get_key(xref, "SMask")
+    if not alpha and kind == "xref":                      # (Pixmap leaves out a separate mask)
+        m = pymupdf.Pixmap(doc, int(sm.split()[0]))
+        alpha = Image.frombytes("L", (m.width, m.height), m.samples) if m.n == 1 else None
+        if alpha and alpha.size != im.size: alpha = alpha.resize(im.size, Image.LANCZOS)
     return im, alpha, doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
 
 def set_soft_mask(doc, xref, alpha):
@@ -6695,14 +6701,15 @@ class App(tk.Tk):
                  f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
         self._note_until = time.time() + 12
 
-    def picture_window(self, title, heading, note, im, render):
-        """A pop-up for changing one picture: its name and size, Before / After and a preview (enlarged or reduced
-        to fit; + / - on it zoom in, and dragging moves round the zoomed picture). render(view) gives the After
-        picture (RGB, the preview size) of what is in view. Returns w with w.d (the window), w.top (the Before /
-        After row), w.pv (the preview), w.view (the part of the picture in view, preview size), w.redraw(),
-        w.show_after(on) and w.on_click (set it to get clicks on the preview, x, y in w.view); the caller adds its
-        controls and buttons."""
-        from PIL import Image
+    def picture_window(self, title, heading, note, im, alpha, render=None, mask=None):
+        """A pop-up for changing one picture (as it is now: pixels im, see-through mask alpha or None, from
+        picture_pixels): its size, Before / After and a preview (enlarged or reduced to fit, see-through parts as
+        squares; - / + beside it zoom in, and dragging moves round the zoomed picture). render(view) gives the After
+        pixels (RGB) of what is in view, mask(view) the parts it makes see-through. Returns w with w.d (the window),
+        w.top (the Before / After row), w.pv (the preview), w.view (the part of the picture in view, preview size),
+        w.redraw(), w.show_after(on) and w.on_click (set it to get clicks on the preview, x, y in w.view); the caller
+        adds its controls and buttons."""
+        from PIL import Image, ImageChops, ImageDraw
         F = self.ui_font
         d = Dialog(self); d.title(f"{title} - PdfEdit"); d.transient(self); d.resizable(False, False)
         tk.Label(d, text=heading, font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
@@ -6713,31 +6720,39 @@ class App(tk.Tk):
         def show_after(on): w.after = on; self.paint_chip(before_b, not on); self.paint_chip(after_b, on); redraw()
         before_b = self.chip(w.top, "Before", lambda: show_after(False), width=7)
         after_b = self.chip(w.top, "After", lambda: show_after(True), width=7)
-        f = min(F.measure("0") * 62 / im.width, F.metrics("linespace") * 16 / im.height)   # (small ones enlarged)
+        im = im.convert("RGB")
+        room = F.measure("0") * 62 - 2 * (F.measure("0") * 5 + 8)          # (the zoom buttons sit right of it)
+        f = min(room / im.width, F.metrics("linespace") * 16 / im.height)   # (small ones enlarged)
         size = (max(1, round(im.width * f)), max(1, round(im.height * f)))
-        w.view = small = im.resize(size, Image.LANCZOS)
         w.pv = tk.Label(d, bd=0, highlightthickness=1, highlightbackground=BORDER); w.pv.pack(padx=24)
         w.zoom, w.centre, w.on_click = 1, [0.5, 0.5], None
+        sq = max(6, round(F.metrics("linespace") * 0.55)); checker = Image.new("RGB", size, "white")
+        for y in range(0, size[1], sq):                    # see-through parts show as squares
+            for x in range((y // sq) % 2 * sq, size[0], 2 * sq):
+                ImageDraw.Draw(checker).rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
         def redraw():
-            if w.zoom == 1: w.view = small
-            else:                                          # the part in view, from the picture itself
-                cw, ch = im.width / w.zoom, im.height / w.zoom
-                x0 = min(max(0, w.centre[0] * im.width - cw / 2), im.width - cw)
-                y0 = min(max(0, w.centre[1] * im.height - ch / 2), im.height - ch)
-                w.centre[:] = (x0 + cw / 2) / im.width, (y0 + ch / 2) / im.height
-                w.view = im.resize(size, Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
-            view = render(w.view) if w.after else w.view
+            cw, ch = im.width / w.zoom, im.height / w.zoom  # the part in view, from the picture itself
+            x0 = min(max(0, w.centre[0] * im.width - cw / 2), im.width - cw)
+            y0 = min(max(0, w.centre[1] * im.height - ch / 2), im.height - ch)
+            w.centre[:] = (x0 + cw / 2) / im.width, (y0 + ch / 2) / im.height
+            part = lambda p: p.resize(size, Image.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+            w.view = part(im); see = alpha and part(alpha)
+            view = w.view
+            if w.after:
+                if render: view = render(view)
+                if mask: see = ImageChops.darker(see, mask(w.view)) if see else mask(w.view)
+            if see: shown_view = checker.copy(); shown_view.paste(view, mask=see); view = shown_view
             w.pv.photo = tk.PhotoImage(data=b"P6 %d %d 255\n" % view.size + view.tobytes()); w.pv.config(image=w.pv.photo)
         w.redraw, w.show_after = redraw, show_after
         bar = tk.Frame(d, bg="white", highlightthickness=1, highlightbackground=BORDER)
-        bar.place(in_=w.pv, relx=1, x=-6, y=6, anchor="ne")
+        bar.place(in_=w.pv, relx=1, x=8, y=-1, anchor="nw")
         shown = tk.Label(bar, text="1\u00d7", bg="white", fg=MUTED, font=F, width=4)
         def zoom(z):                                       # 1x (all of it) to 16x
             w.zoom = min(max(1, z), 16); shown.config(text=f"{w.zoom}\u00d7")
             w.pv.config(cursor="fleur" if w.zoom > 1 else w.pv.cursor); redraw()
         step = lambda text, f: tk.Button(bar, text=text, command=lambda: zoom(f(w.zoom)), font=self.ui_bold, relief="flat",
                                          bd=0, bg="white", fg=TEXT, padx=8, pady=0, cursor="hand2", activebackground=HOVER_BG)
-        step("\u2212", lambda z: z // 2).pack(side="left"); shown.pack(side="left"); step("+", lambda z: z * 2).pack(side="left")
+        step("+", lambda z: z * 2).pack(fill="x"); shown.pack(fill="x"); step("\u2212", lambda z: z // 2).pack(fill="x")
         w.pv.cursor = ""
         grab = {}
         def press(e): grab.update(x=e.x, y=e.y, start=tuple(w.centre), moved=False)
@@ -6757,24 +6772,14 @@ class App(tk.Tk):
     def remove_background(self, i, pic):
         """Remove Background (right-click on a picture): a live preview (see-through parts as squares), the
         strength, soft edges and inside closed shapes; a click on the preview picks the background colour."""
-        from PIL import Image, ImageDraw
         if not self.tool_ready(): return
-        im = decode_image(self.doc, pic["xref"])
-        if im is None: return self.info("Remove Background", "This picture can't be changed (it is a mask).")
+        got = picture_pixels(self.doc, pic["xref"])
+        if not got: return self.info("Remove Background", "This picture can't be changed (it is a mask).")
         F, B = self.ui_font, self.ui_bold
-        state = dict(pick=None, checker=None)
-        def render(small):
-            if not state["checker"]:                       # see-through parts show as squares
-                sq = max(6, round(F.metrics("linespace") * 0.55)); c = Image.new("RGB", small.size, "white")
-                cd = ImageDraw.Draw(c)
-                for y in range(0, small.height, sq):
-                    for x in range((y // sq) % 2 * sq, small.width, 2 * sq): cd.rectangle((x, y, x + sq - 1, y + sq - 1), fill="#E9E6E6")
-                state["checker"] = c
-            view = state["checker"].copy()
-            view.paste(small, mask=background_alpha(small, strength.value, soft.get(), inside.get(), state["pick"]))
-            return view
-        w = self.picture_window("Remove Background", "Remove background",
-                                "the parts that become see-through show as squares", im.convert("RGB"), render)
+        state = dict(pick=None)
+        w = self.picture_window("Remove Background", "Remove background", "the parts that become see-through show as "
+                                "squares", *got[:2], mask=lambda view: background_alpha(view, strength.value, soft.get(),
+                                                                                         inside.get(), state["pick"]))
         d = w.d
         PICK_NOTE = "Click the preview on the background to choose what to remove"
         hint = tk.Label(w.top, text=PICK_NOTE, font=F, fg="#857F80"); hint.pack(side="right")
@@ -6807,14 +6812,14 @@ class App(tk.Tk):
         """Hue (right-click on a picture): turn its colours round the colour wheel, or (Colorize, always for
         black-and-white and grey pictures) give it one colour: its lines red, blue, green..., with a live preview."""
         if not self.tool_ready(): return
-        im = decode_image(self.doc, pic["xref"])
-        if im is None: return self.info("Hue", "This picture can't be changed (it is a mask).")
-        grey = im.mode in ("1", "L") or not im.convert("HSV").split()[1].getextrema()[1] > 12
+        got = picture_pixels(self.doc, pic["xref"])
+        if not got: return self.info("Hue", "This picture can't be changed (it is a mask).")
+        im = got[0]; grey = im.mode in ("1", "L") or not im.convert("HSV").split()[1].getextrema()[1] > 12
         F, B = self.ui_font, self.ui_bold
         tint = tk.BooleanVar(value=grey)
         change = lambda p: colorize(p, turn.value) if tint.get() else hue_shift(p, turn.value)
         w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel, or gives it one colour",
-                                im.convert("RGB"), change)
+                                *got[:2], change)
         self.section(w.d, "Hue")
         turn = Slider(w.d, F, B, 0, self.COLOUR_MARKS, w.redraw, lo=-180, hi=180, origin=0,
                       unit="\u00b0", chars=62)
