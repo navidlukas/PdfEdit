@@ -6820,7 +6820,7 @@ class App(tk.Tk):
             return b
         for text, z in (("+", 2), ("\u2212", 0.5)):
             b = spot(text=text, font=big, pady=2); b.pack()
-            b.bind("<Button-1>", lambda e, z=z: zoom(int(w.zoom * z)))
+            b.bind("<Button-1>", lambda e, z=z: zoom(w.zoom * z))
         orig = spot(image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
         orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
         w.pv.cursor = ""
@@ -6836,7 +6836,14 @@ class App(tk.Tk):
             if grab and not grab["moved"] and w.on_click and 0 <= e.x - 1 < size[0] and 0 <= e.y - 1 < size[1]:
                 w.on_click(e.x - 1, e.y - 1)               # (inside the 1-pixel outline)
             grab.clear()
+        def wheel(e):                                      # the mouse wheel zooms; the spot under the mouse stays put
+            z = min(max(1, w.zoom * (1.25 if e.delta > 0 else 0.8)), 16)
+            if z < 1.05: z = 1
+            fx, fy = (e.x - 1) / size[0], (e.y - 1) / size[1]
+            w.centre[:] = (w.centre[0] + (fx - 0.5) * (1 / w.zoom - 1 / z), w.centre[1] + (fy - 0.5) * (1 / w.zoom - 1 / z))
+            zoom(z)
         w.pv.bind("<ButtonPress-1>", press); w.pv.bind("<B1-Motion>", drag); w.pv.bind("<ButtonRelease-1>", release)
+        w.pv.bind("<MouseWheel>", wheel)
         return w
 
     def remove_background(self, i, pic):
