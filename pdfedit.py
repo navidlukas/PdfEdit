@@ -1479,6 +1479,11 @@ def corners(box):
     x0, y0, x1, y1 = box
     return (x0, y0), (x1, y0), (x1, y1), (x0, y1)
 
+def point_in(pts, x, y):
+    """Is (x, y) inside the convex outline pts?"""
+    side = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) for a, b in zip(pts, pts[1:] + pts[:1])]
+    return all(v >= 0 for v in side) or all(v <= 0 for v in side)
+
 def turn_points(pts, centre, degrees):
     """Points turned by degrees (clockwise on screen) round centre."""
     (cx, cy), a = centre, math.radians(degrees)
@@ -1697,8 +1702,22 @@ def _rebuild(crop, mask, extra=2, avoid=None, inner=None):
     fade = ImageChops.lighter(fade, mask)
     return Image.composite(fill, crop, fade)
 
+def paper_tone(lum):
+    """The paper's tone across a greyscale picture, following uneven light and shadows: worked out on a copy
+    BG_PAPER_SIZE wide (any picture size gives the same result), the lightest tone around wins (ink taken away),
+    smoothed."""
+    from PIL import Image, ImageFilter
+    f = BG_PAPER_SIZE / max(lum.size)
+    small = lum.resize((max(1, round(lum.width * f)), max(1, round(lum.height * f))), Image.BOX)
+    return small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(3)).resize(lum.size, Image.BILINEAR)
+
+def even_light(a, paper):
+    """a / paper * 255 (greyscale pictures): the paper becomes white, uneven light evened out."""
+    from PIL import ImageMath
+    return ImageMath.lambda_eval(lambda x: x["convert"](x["a"] * 255 / (x["b"] + 1), "L"), a=a, b=paper)
+
 def _set_image_pixels(doc, xref, im, was_jpeg, one_bit, quality=92):
-    """Store PIL image im (same size) as the pixels of image xref. Its place on the page, transparency
+    """Store PIL image im (any size) as the pixels of image xref. Its place on the page, transparency
     mask and other uses stay as they were."""
     import io
     gray = im.mode == "L"
@@ -2503,8 +2522,9 @@ def _otsu(hist):
 BW_DPI = 300           # pictures of text are made black and white at (at least) this resolution: smooth letters
 
 def _bw_image(doc, xref, dpi=0):
-    """Turn a greyscale picture black and white: scans and other pictures made of ink and paper get a
-    crisp threshold (like a photocopy); photos get fine dots so they stay recognisable. dpi: the picture's
+    """Turn a greyscale picture black and white: scans and other pictures made of ink and paper (photographed
+    ones too: their uneven light is evened out first) get a crisp threshold (like a photocopy); photos get
+    fine dots so they stay recognisable. dpi: the picture's
     resolution on the page. A low-resolution picture of text is first enlarged smoothly to BW_DPI, so the
     letters keep their smooth shapes and weight instead of turning into jagged steps."""
     from PIL import Image
@@ -2514,6 +2534,9 @@ def _bw_image(doc, xref, dpi=0):
     if pix.n != 1: pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
     im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     thr, sep = _otsu(im.histogram())
+    if sep < 0.75:                                          # a photo of a page or signature (uneven light)?
+        flat = even_light(im, paper_tone(im)); thr2, sep2 = _otsu(flat.histogram())
+        if sep2 >= 0.75: im, thr, sep = flat, thr2, sep2    # then ink and paper, with the light evened out
     if sep >= 0.75:                                         # two clear groups: ink and paper
         f = min(4.0, BW_DPI / dpi) if dpi else 1.0
         if f > 1.15 and im.width * im.height * f * f <= 60e6:
@@ -2576,7 +2599,7 @@ def _clean_scan(im, dpi=300):
     """Yellowish or grey scanned paper to pure white, uneven lighting evened out, small specks removed.
     Ink, lines, stamps, logos and colours stay (colours are only freed of the paper's tint). dpi: the scan's
     resolution (sets how big 'around a speck' is)."""
-    from PIL import Image, ImageChops, ImageFilter, ImageMath
+    from PIL import Image, ImageChops, ImageFilter
     w, h = im.size
     # the paper colour, worked out on a small copy (about 2 cm per step): ink and logos taken away (the
     # lightest colour around wins), smoothed; never darker than the page's usual paper, so a coloured logo
@@ -2592,9 +2615,7 @@ def _clean_scan(im, dpi=300):
             if acc >= total / 2: paper.append(v); break
     floor = Image.new(bg.mode, bg.size, tuple(round(v * 0.9) for v in paper) if len(paper) > 1 else round(paper[0] * 0.9))
     bg = ImageChops.lighter(bg, floor).filter(ImageFilter.GaussianBlur(2)).resize((w, h), Image.BILINEAR)
-    def even(a, b):                                         # a / paper * 255: the paper becomes white
-        return ImageMath.lambda_eval(lambda x: x["convert"](x["a"] * 255 / (x["b"] + 1), "L"), a=a, b=b)
-    bands = [even(a, b) for a, b in zip(im.split(), bg.split())]
+    bands = [even_light(a, b) for a, b in zip(im.split(), bg.split())]
     out = Image.merge(im.mode, bands) if len(bands) > 1 else bands[0]
     lum = out.convert("L")
     if len(bands) > 1:                                      # how coloured each pixel is (0 = grey)
@@ -2689,23 +2710,63 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress):
 def change_picture(doc, page, xref, change, quality):
     """change(picture, dpi) -> new picture (RGB or L) for one picture of this page (a picture shared with other
     pages gets its own copy first: they keep theirs). Returns False for pictures that can't be changed."""
-    from PIL import Image
     if doc.xref_get_key(xref, "ImageMask")[1] == "true": return False
     rects = page.get_image_rects(xref)
     xref = _private_image(doc, page, xref)
-    pix = pymupdf.Pixmap(doc, xref)
-    if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
-    if pix.n == 1: mode = "L"
-    else:
-        if pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-        mode = "RGB"
-    if pix.n != (1 if mode == "L" else 3): return False
-    pic = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-    jpeg = doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
+    got = picture_pixels(doc, xref)
+    if not got: return False
+    pic, _, jpeg = got
     inch = max((max(q.width, q.height) for q in rects), default=0) / 72
-    dpi = max(pix.width, pix.height) / inch if inch else 300
+    dpi = max(pic.width, pic.height) / inch if inch else 300
     _set_image_pixels(doc, xref, change(pic, dpi), jpeg, False, quality=quality)
     return True
+
+def picture_pixels(doc, xref):
+    """A picture's pixels: (Pillow image, RGB or L; its transparency, L, or None; stored as JPEG), or None."""
+    from PIL import Image
+    pix = pymupdf.Pixmap(doc, xref)
+    alpha = Image.frombytes("L", (pix.width, pix.height), bytes(pix.samples[pix.n - 1::pix.n])) if pix.alpha else None
+    if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
+    if pix.n != 1 and pix.colorspace and pix.colorspace.n != 3: pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+    if pix.n not in (1, 3): return None
+    im = Image.frombytes("L" if pix.n == 1 else "RGB", (pix.width, pix.height), pix.samples)
+    return im, alpha, doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
+
+def set_soft_mask(doc, xref, alpha):
+    """A new transparency mask (L picture: 0 = see-through) for picture xref."""
+    m = doc.get_new_xref()
+    doc.update_object(m, f"<</Type/XObject/Subtype/Image/Width {alpha.width}/Height {alpha.height}"
+                         "/ColorSpace/DeviceGray/BitsPerComponent 8>>")
+    doc.update_stream(m, alpha.tobytes(), compress=True)
+    doc.xref_set_key(xref, "SMask", f"{m} 0 R")
+    for key in ("SMaskInData", "Mask"): drop_key(doc, xref, key)
+
+def crop_picture(doc, pno, pic, box):
+    """Crop one drawing of a picture to box = (left, top, right, bottom), fractions of its own width and height:
+    the cut-away parts are removed from the file (not just hidden); the rest stays exactly where it was. Other
+    pages showing the picture keep it whole."""
+    page = doc[pno]
+    if doc.xref_get_key(pic["xref"], "ImageMask")[1] == "true": return False
+    x = _private_image(doc, page, pic["xref"])
+    got = picture_pixels(doc, x)
+    if not got: return False
+    im, alpha, jpeg = got
+    u0, v0, u1, v1 = box
+    px = lambda w, h: (round(u0 * w), round(v0 * h), max(round(u0 * w) + 1, round(u1 * w)), max(round(v0 * h) + 1, round(v1 * h)))
+    c = px(im.width, im.height)
+    one_bit = doc.xref_get_key(x, "BitsPerComponent")[1] == "1"
+    _set_image_pixels(doc, x, im.crop(c), jpeg, one_bit, quality=95)
+    if alpha: set_soft_mask(doc, x, alpha.crop(c))
+    # the kept part is drawn where it was: in the picture's own space (y up) it filled this part of the square
+    a0, b0, a1, b1 = c[0] / im.width, 1 - c[3] / im.height, c[2] / im.width, 1 - c[1] / im.height
+    return wrap_drawing(doc, page, dict(pic, xref=x), pymupdf.Matrix(a1 - a0, 0, 0, b1 - b0, a0, b0))
+
+def colorize(im, degrees):
+    """Picture im in one colour: its dark parts (ink) in the colour at degrees on the colour wheel (0 red,
+    120 green, -120 blue), its white parts staying white."""
+    from PIL import Image, ImageOps
+    c = Image.new("HSV", (1, 1), (round(degrees % 360 / 360 * 255), 255, 200)).convert("RGB").getpixel((0, 0))
+    return ImageOps.colorize(im.convert("L"), black=c, white=(255, 255, 255))
 
 def hue_shift(im, degrees):
     """Every colour of RGB picture im turned round the colour wheel by degrees; greys stay as they are."""
@@ -3036,7 +3097,10 @@ def transform_picture(doc, pno, pic, A):
     T = pic["transform"]                                              # unit square -> page (stored, y down)
     if abs(T.a * T.d - T.b * T.c) < 1e-9: return False
     F = pymupdf.Matrix(1, 0, 0, -1, 0, 1)                            # (the picture's own space runs upwards)
-    own = F * T * page.rotation_matrix * A * page.derotation_matrix * ~T * F   # the same change, in that space
+    return wrap_drawing(doc, page, pic, F * T * page.rotation_matrix * A * page.derotation_matrix * ~T * F)
+
+def wrap_drawing(doc, page, pic, own):
+    """Add matrix own (in the picture's own space) right where the page draws this picture."""
     cm = b"q %.6f %.6f %.6f %.6f %.4f %.4f cm " % tuple(own)
     return _edit_picture_drawing(doc, page, pic, lambda data, start, end: data[:start] + cm + data[start:end] + b" Q" + data[end:])
 
@@ -3319,9 +3383,7 @@ def background_alpha(im, strength, soft=True, inside=True, pick=None):
         diff = ImageChops.lighter(ImageChops.lighter(*[ch.point(lambda v, c=c: abs(v - c)) for ch, c in zip(im.split()[:2], pick[:2])]),
                                   im.split()[2].point(lambda v: abs(v - pick[2])))
     else:
-        f = BG_PAPER_SIZE / max(im.size)
-        small = im.convert("L").resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.BOX)
-        paper = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(3)).resize(im.size, Image.BILINEAR)
+        paper = paper_tone(im.convert("L"))
         r, g, b = im.split()
         chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, g), b), ImageChops.darker(ImageChops.darker(r, g), b))
         diff = ImageChops.lighter(ImageChops.subtract(paper, im.convert("L")), chroma.point(lambda v: max(0, v - 18) * 2))
@@ -3340,19 +3402,12 @@ def background_alpha(im, strength, soft=True, inside=True, pick=None):
 def remove_picture_background(doc, pno, pic, strength, soft=True, inside=True, pick=None):
     """Remove Background on one drawing of a picture: the removed parts become see-through. Its pixels are not
     changed (no quality lost): a transparency mask is added. Other pages showing it keep theirs."""
-    from PIL import Image, ImageChops
+    from PIL import ImageChops
     x = _private_image(doc, doc[pno], pic["xref"])
-    pix = pymupdf.Pixmap(doc, x)
-    old = Image.frombytes("L", (pix.width, pix.height), bytes(pix.samples[pix.n - 1::pix.n])) if pix.alpha else None
-    im = decode_image(doc, x).convert("RGB")
-    alpha = background_alpha(im, strength, soft, inside, pick)
+    im, old, _ = picture_pixels(doc, x)
+    alpha = background_alpha(im.convert("RGB"), strength, soft, inside, pick)
     if old: alpha = ImageChops.darker(alpha, old)          # what was see-through already stays so
-    m = doc.get_new_xref()
-    doc.update_object(m, f"<</Type/XObject/Subtype/Image/Width {im.width}/Height {im.height}"
-                         "/ColorSpace/DeviceGray/BitsPerComponent 8>>")
-    doc.update_stream(m, alpha.tobytes(), compress=True)
-    doc.xref_set_key(x, "SMask", f"{m} 0 R")
-    for key in ("SMaskInData", "Mask"): drop_key(doc, x, key)
+    set_soft_mask(doc, x, alpha)
 
 def flatten_page_jpeg(page, dpi, quality):
     """One page as a picture at this resolution, in whichever format is smallest (Flatten with a size limit):
@@ -3935,7 +3990,9 @@ TOOL_ICONS = {
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     "Downsample": "M3 3h9v9H3zM15 15h6v6h-6zM10.5 10.5l5.5 5.5M16.5 12v4.5H12",
     "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1",
-    "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+    "rotate_free": "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4",
+    "Transform": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
+    "Crop": "M6 2v16h16M2 6h16v16", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
@@ -4280,6 +4337,7 @@ class App(tk.Tk):
         self.moving = None                                 # moving a text run (press on its box border)
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
         self.adding = False                                # Add Text: waiting for a click on the page
+        self.locked = None                                 # Transform / Crop: the picture locked for editing
         self.erase_kind = "Erase"                          # "Erase" (everything) or "Smart Erase" (keeps the background)
         self._anim, self._anim_job = None, None             # smooth zoom in progress
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
@@ -4351,7 +4409,7 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
         self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": self.cancel_mode,
+        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
                      "<Control-v>": self.paste_key, "<Control-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
@@ -4770,6 +4828,7 @@ class App(tk.Tk):
         if getattr(self, "_anim", None):                   # a new document mid-zoom: stop the zoom
             if self._anim_job: self.after_cancel(self._anim_job)
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
+        if self.locked: self.unlock()                      # (Undo or another document: the locked picture may be gone)
         self.imgs, self.spans, self.pics, self.tables = {}, {}, {}, {}; self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
@@ -5113,13 +5172,11 @@ class App(tk.Tk):
             return self.cv.config(cursor="crosshair")
         if self.erasing: return self.cv.config(cursor="crosshair")
         if getattr(self, "moving", None): return
+        if self.locked: return self.locked_hover(e)
         if self.on_trash(e):                               # on the bin: keep the frame, light up the bin
             i, s, r = self.hl_item
             self.cv.delete("trash"); self.draw_trash(self.trash_box(i, s), hot=True)
             return self.cv.config(cursor="hand2")
-        g = self.grip_at(e)
-        if g is not None: return self.grip_cursor(g)       # on a corner handle: keep the frame
-        if self.knob_at(e): return self.cv.config(cursor="exchange")   # on the rotate handle: keep the frame
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
         if not s:                                          # on a table, but not on one of its texts: the table
@@ -5136,12 +5193,6 @@ class App(tk.Tk):
             q = self.item_quad(i, s)
             self.cv.create_polygon(*[c for pt in q for c in pt], outline=FRAME_BLUE, fill="", width=2 if bs else 1, tags="hl")
             self.hl_item = (i, s, self.draw_trash(self.trash_box(i, s)))
-            if "xref" in s:                                # a picture: handles to resize it (the bin has the 4th
-                g = self.GRIP                              # corner) and to rotate it
-                for k in self.GRIPS:
-                    x, y = q[k]
-                    self.cv.create_rectangle(x - g, y - g, x + g, y + g, fill="white", outline=FRAME_BLUE, tags=("hl", "grip"))
-                self.draw_knob(q, ("hl",))
         table = bool(s) and "table" in s
         picture = bool(s) and "xref" in s
         self.cv.config(cursor="fleur" if bs else "" if table or picture else "xterm" if s else "")
@@ -5183,35 +5234,143 @@ class App(tk.Tk):
         self.cv.create_image(kx, ky, image=self.knob_icon, tags=(*tags, "knob"))
 
     def knob_at(self, e):
-        """Is the mouse on the rotate handle of the picture frame showing?"""
-        h = getattr(self, "hl_item", None)
-        if not h or "xref" not in h[1] or not self.cv.find_withtag("knob"): return False
-        (_, _), (kx, ky) = self.knob_spot(self.item_quad(h[0], h[1]))
+        """Is the mouse on the rotate handle of the picture being transformed?"""
+        L = self.locked
+        if not L or L["crop"]: return False
+        (_, _), (kx, ky) = self.knob_spot(self.item_quad(L["page"], L["pic"]))
         return math.hypot(self.cv.canvasx(e.x) - kx, self.cv.canvasy(e.y) - ky) <= self.KNOB + 3
 
     def grip_at(self, e):
-        """The corner handle of the picture frame showing that the mouse is on, or None."""
-        h = getattr(self, "hl_item", None)
-        if not h or "xref" not in h[1] or not self.cv.find_withtag("grip"): return None
-        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y); q = self.item_quad(h[0], h[1])
-        for k in self.GRIPS:
-            x, y = q[k]
+        """The handle the mouse is on (Transform: a corner, from GRIPS; Crop: 0-7, see crop_handles), or None."""
+        L = self.locked
+        if not L: return None
+        cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        spots = self.crop_handles() if L["crop"] else {k: self.item_quad(L["page"], L["pic"])[k] for k in self.GRIPS}
+        for k, (x, y) in spots.items():
             if abs(cx - x) <= self.GRIP + 3 and abs(cy - y) <= self.GRIP + 3: return k
         return None
+
+    # --- Transform and Crop (right-click a picture): that picture is locked for editing ---
+
+    def lock_picture(self, i, pic, crop=False):
+        """Transform: the picture keeps its frame with handles (corners: resize, circle: rotate, inside: move)
+        whatever the mouse passes over, until Done, Esc or a click outside. Crop: handles on its edges and corners
+        cut it down; Enter or Crop applies."""
+        if not self.tool_ready(): return
+        self.cv.delete("hl"); self.hl_item = None
+        self.locked = dict(page=i, pic=pic, crop=[0.0, 0.0, 1.0, 1.0] if crop else None)
+        if crop:
+            self.show_hint("Crop", "Drag the edges or corners to the part that should stay",
+                           ok=("Crop \u00b7 Enter", self.apply_crop))
+        else:
+            self.show_hint("Transform", "Drag a corner to resize, the circle to rotate, the picture to move",
+                           cancel="Done \u00b7 Esc")
+        self.draw_locked()
+
+    def unlock(self, note=""):
+        self.locked = None; self.cv.delete("hl"); self.hide_hint(); self.cv.config(cursor="")
+        if note: self.say(note)
+        return True
+
+    def draw_locked(self):
+        """The locked picture's frame and handles (and, cropping, the cut-away parts dimmed)."""
+        L = self.locked; self.cv.delete("hl")
+        q = self.item_quad(L["page"], L["pic"]); g = self.GRIP
+        self.cv.create_polygon(*[v for pt in q for v in pt], outline=FRAME_BLUE, fill="", width=2, tags="hl")
+        if L["crop"]:
+            u0, v0, u1, v1 = L["crop"]
+            for a, b, c, d in ((0, 0, 1, v0), (0, v1, 1, 1), (0, v0, u0, v1), (u1, v0, 1, v1)):
+                if c > a and d > b:
+                    pts = [self.crop_point(u, v) for u, v in ((a, b), (c, b), (c, d), (a, d))]
+                    self.cv.create_polygon(*[v for pt in pts for v in pt], fill=TEXT, stipple="gray50", outline="", tags="hl")
+            pts = [self.crop_point(u, v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+            self.cv.create_polygon(*[v for pt in pts for v in pt], outline=FRAME_BLUE, fill="", width=2, dash=(6, 3), tags="hl")
+            spots = self.crop_handles().values()
+        else:
+            spots = [q[k] for k in self.GRIPS]
+            self.draw_knob(q, ("hl",))
+        for x, y in spots:
+            self.cv.create_rectangle(x - g, y - g, x + g, y + g, fill="white", outline=FRAME_BLUE, tags=("hl", "grip"))
+
+    def crop_point(self, u, v):
+        """Point (u, v) of the locked picture (fractions of its own width and height) on the view."""
+        q = self.item_quad(self.locked["page"], self.locked["pic"])
+        return (q[0][0] + u * (q[1][0] - q[0][0]) + v * (q[3][0] - q[0][0]),
+                q[0][1] + u * (q[1][1] - q[0][1]) + v * (q[3][1] - q[0][1]))
+
+    def crop_handles(self):
+        """Crop handles: 0-3 the corners (top-left, top-right, bottom-right, bottom-left), 4-7 the middles of the
+        top, right, bottom and left edges."""
+        u0, v0, u1, v1 = self.locked["crop"]; um, vm = (u0 + u1) / 2, (v0 + v1) / 2
+        return {k: self.crop_point(u, v) for k, (u, v) in enumerate(((u0, v0), (u1, v0), (u1, v1), (u0, v1),
+                                                                     (um, v0), (u1, vm), (um, v1), (u0, vm)))}
+
+    def crop_drag(self, e):
+        """Move the crop handle being dragged to the mouse (along the picture's own sides)."""
+        L = self.locked; q = self.item_quad(L["page"], L["pic"])
+        ax, ay, bx, by = q[1][0] - q[0][0], q[1][1] - q[0][1], q[3][0] - q[0][0], q[3][1] - q[0][1]
+        px, py = self.cv.canvasx(e.x) - q[0][0], self.cv.canvasy(e.y) - q[0][1]
+        det = ax * by - ay * bx
+        if not det: return
+        u, v = (px * by - py * bx) / det, (ax * py - ay * px) / det                 # the mouse, in the picture's sides
+        k, c = L["dragging"], L["crop"]
+        least = 8 / min(math.hypot(ax, ay), math.hypot(bx, by))                    # at least 8 pixels stay
+        if k in (0, 3, 7): c[0] = min(max(0.0, u), c[2] - least)
+        if k in (1, 2, 5): c[2] = max(min(1.0, u), c[0] + least)
+        if k in (0, 1, 4): c[1] = min(max(0.0, v), c[3] - least)
+        if k in (2, 3, 6): c[3] = max(min(1.0, v), c[1] + least)
+        self.draw_locked()
+
+    def apply_crop(self):
+        L = self.locked
+        if not L or not L["crop"]: return
+        box = tuple(L["crop"])
+        if box == (0.0, 0.0, 1.0, 1.0): return self.unlock("Not cropped")
+        i, pic = L["page"], L["pic"]
+        self.unlock()
+        self.change_one_picture(i, "Crop", "Picture cropped: the parts cut away are removed from the file.",
+                                lambda: crop_picture(self.doc, i, pic, box))
+
+    def locked_hover(self, e):
+        self.draw_locked()
+        g = self.grip_at(e); L = self.locked
+        if g is not None and g < 4: return self.grip_cursor(g)
+        if g is not None: return self.cv.config(cursor="sb_v_double_arrow" if g in (4, 6) else "sb_h_double_arrow")
+        if self.knob_at(e): return self.cv.config(cursor="exchange")
+        inside = point_in(self.item_quad(L["page"], L["pic"]), self.cv.canvasx(e.x), self.cv.canvasy(e.y))
+        self.cv.config(cursor="fleur" if inside and not L["crop"] else "")
+
+    def locked_press(self, e):
+        """Mouse down while a picture is locked: a handle, the circle or the picture itself (Transform);
+        a click outside it finishes Transform."""
+        L = self.locked; i, pic = L["page"], L["pic"]; g = self.grip_at(e)
+        if L["crop"]:
+            if g is not None: L["dragging"] = g
+            return
+        if g is not None: return self.move_start(i, pic, e, grip=g)
+        if self.knob_at(e): return self.move_start(i, pic, e, turn=True)
+        if point_in(self.item_quad(i, pic), self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return self.move_start(i, pic, e)
+        self.unlock("Transform done")
+
+    def relock(self, i):
+        """After a move, resize or rotate of the locked picture: find it again (it has a new place) and redraw."""
+        L = self.locked; self.load_items(i)
+        L["pic"] = next((q for q in self.pics[i] if q["xref"] == L["pic"]["xref"] and q["nth"] == L["pic"]["nth"]), None)
+        if L["pic"]: self.draw_locked()
+        else: self.unlock()
 
     def grip_cursor(self, k):
         try: self.cv.config(cursor="size_nw_se" if k in (0, 2) else "size_ne_sw")      # (Windows)
         except tk.TclError: self.cv.config(cursor="sizing")
 
     def press(self, e):
-        """Mouse down: on a text box's border, start moving the text; on a picture's corner, resize it; on text,
-        edit it; anywhere else, start moving the view (drag to pan)."""
+        """Mouse down: on a text box's or picture's frame, start moving it; on text, edit it; a picture being
+        transformed or cropped: its handles; anywhere else, start moving the view (drag to pan)."""
         if getattr(self, "pasting", None): return self.paste_place(e)
         if self.erasing: return self.erase_press(e)
         if self.adding: return self.add_text_at(e)
+        if self.locked: return self.locked_press(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
-        if self.doc and self.grip_at(e) is not None: return self.move_start(*self.hl_item[:2], e, grip=self.grip_at(e))
-        if self.doc and self.knob_at(e): return self.move_start(*self.hl_item[:2], e, turn=True)
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
@@ -5221,11 +5380,13 @@ class App(tk.Tk):
     def drag(self, e):
         if self.erase_start: return self.erase_drag(e)
         if getattr(self, "moving", None): return self.move_drag(e)
+        if self.locked and self.locked.get("dragging") is not None: return self.crop_drag(e)
         if self.panning: self.cv.scan_dragto(e.x, e.y, gain=1)     # the page follows the mouse
 
     def release(self, e):
         if self.erase_start: return self.erase_release(e)
         if getattr(self, "moving", None): return self.move_release(e)
+        if self.locked: self.locked["dragging"] = None
         if self.panning:
             self.panning = False; self.cv.config(cursor=""); self.hover(e)
 
@@ -5370,6 +5531,8 @@ class App(tk.Tk):
     def move_cancel(self, note="Move cancelled"):
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self.cv.config(cursor=""); self._note_until = 0
         self.say(note)
+        if self.locked: self.draw_locked()
+        return True
 
     def move_release(self, e):
         m = self.moving
@@ -5403,6 +5566,7 @@ class App(tk.Tk):
         self.config(cursor="")
         self.moving = None; self.cv.delete("moveghost"); self.cv.delete("guide"); self._note_until = 0
         self.page_changed(i)
+        if self.locked: self.relock(i)
         if turning:
             a = m["angle"]
             return self.say(f"Rotated the picture by {'\u2212' if a < 0 else ''}{abs(round(a))}\u00b0.   (Undo to turn it back)")
@@ -5587,6 +5751,9 @@ class App(tk.Tk):
             menu.add_command(label="Paste      Ctrl+V", command=self.paste_key)
         if s and "xref" in s:
             menu.add_separator()
+            menu.add_command(label="Transform", command=lambda: self.lock_picture(i, s))
+            menu.add_command(label="Crop", command=lambda: self.lock_picture(i, s, crop=True))
+            menu.add_separator()
             menu.add_command(label="Downsample", command=lambda: self.downsample((i, s)))
             menu.add_command(label="Remove Background", command=lambda: self.remove_background(i, s))
             menu.add_separator()
@@ -5657,16 +5824,24 @@ class App(tk.Tk):
         self.hint_icon = tk.Label(h, bg=HOVER_BG); self.hint_icon.pack(side="left", padx=(14, 6), pady=7)
         self.hint_name = tk.Label(h, bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_bold); self.hint_name.pack(side="left")
         self.hint_text = tk.Label(h, bg=HOVER_BG, fg="#5A2A30", font=self.ui_font); self.hint_text.pack(side="left", padx=12)
-        tk.Button(h, text="Cancel \u00b7 Esc", command=self.cancel_mode, relief="flat", bd=0, padx=10, pady=2, cursor="hand2",
-                  bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_font, highlightthickness=1, highlightbackground=DIALOG_COLOR,
-                  activebackground=PRESS_BG, activeforeground=DIALOG_COLOR).pack(side="right", padx=10, pady=5)
+        look = dict(relief="flat", bd=0, padx=10, pady=2, cursor="hand2", font=self.ui_font, highlightthickness=1,
+                    highlightbackground=DIALOG_COLOR, activebackground=PRESS_BG, activeforeground=DIALOG_COLOR)
+        self.hint_cancel = tk.Button(h, command=self.cancel_mode, bg=HOVER_BG, fg=DIALOG_COLOR, **look)
+        self.hint_cancel.pack(side="right", padx=10, pady=5)
+        self.hint_ok = tk.Button(h, bg=DIALOG_COLOR, fg="white", **dict(look, font=self.ui_bold, activeforeground="white",
+                                                                          activebackground=PRIMARY_HOVER))
         self.hint_icons = {}
 
-    def show_hint(self, tool, text):
+    def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc"):
+        """The hint bar for a tool: its name, what to do, Cancel (with this text) and, if given, a main button
+        ok = (text, command) beside it."""
         if tool not in self.hint_icons:
             px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
             self.hint_icons[tool] = tk.PhotoImage(data=tool_icon(tool, px, DIALOG_COLOR))
         self.hint_icon.config(image=self.hint_icons[tool]); self.hint_name.config(text=tool); self.hint_text.config(text=text)
+        self.hint_cancel.config(text=cancel)
+        if ok: self.hint_ok.config(text=ok[0], command=ok[1]); self.hint_ok.pack(side="right", pady=5, before=self.hint_cancel)
+        else: self.hint_ok.pack_forget()
         self.hint_on = True; self.place_hint()
 
     def place_hint(self):
@@ -5685,7 +5860,8 @@ class App(tk.Tk):
         (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
             (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or \
             (getattr(self, "moving", None) and self.move_cancel()) or \
-            (self.adding and self.add_text_off("Add Text cancelled"))
+            (self.adding and self.add_text_off("Add Text cancelled")) or \
+            (self.locked and self.unlock("Crop cancelled" if self.locked["crop"] else "Transform done"))
 
     def build_tools(self):
         cmds = {"Add Text": self.add_text_mode, "Add Image": self.add_image, "Copy Area": self.copy_area_mode, "Erase": self.erase,
@@ -6143,9 +6319,10 @@ class App(tk.Tk):
         self._note_until = time.time() + 12
 
     def tool_ready(self):
-        """A tool starts: it needs an open PDF, and Erase mode ends first."""
+        """A tool starts: it needs an open PDF, and Erase mode and Transform / Crop end first."""
         if not self.doc: return False
         if self.erasing: self.erase_off()
+        if self.locked: self.unlock()
         return True
 
     def checkpoint(self, snap=None):
@@ -6592,26 +6769,38 @@ class App(tk.Tk):
         if res: self.change_one_picture(i, "Remove Background", "Background removed: those parts of the picture are now "
                                         "see-through.", lambda: remove_picture_background(self.doc, i, pic, *res))
 
+    HUE_MARKS = ((-180, "\u2212180\u00b0"), (-90, "\u221290\u00b0"), (0, "0\u00b0"), (90, "+90\u00b0"), (180, "+180\u00b0"))
+    COLOUR_MARKS = ((-180, "Cyan"), (-120, "Blue"), (-60, "Purple"), (0, "Red"), (60, "Yellow"), (120, "Green"), (180, "Cyan"))
+
     def hue(self, i, pic):
-        """Hue (right-click on a picture): turn its colours round the colour wheel, with a live preview."""
+        """Hue (right-click on a picture): turn its colours round the colour wheel, or (Colorize, always for
+        black-and-white and grey pictures) give it one colour: its lines red, blue, green..., with a live preview."""
         if not self.tool_ready(): return
         im = decode_image(self.doc, pic["xref"])
-        if im is None or im.mode in ("1", "L"):
-            return self.info("Hue", "This picture has no colours to change (it is black and white or grey).")
+        if im is None: return self.info("Hue", "This picture can't be changed (it is a mask).")
+        grey = im.mode in ("1", "L") or not im.convert("HSV").split()[1].getextrema()[1] > 12
         F, B = self.ui_font, self.ui_bold
-        w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel", im.convert("RGB"),
-                                lambda small: hue_shift(small, turn.value))
+        tint = tk.BooleanVar(value=grey)
+        change = lambda p: colorize(p, turn.value) if tint.get() else hue_shift(p, turn.value)
+        w = self.picture_window("Hue", "Hue", "turns every colour round the colour wheel, or gives it one colour",
+                                im.convert("RGB"), change)
         self.section(w.d, "Hue")
-        turn = Slider(w.d, F, B, 0, ((-180, "\u2212180\u00b0"), (-90, "\u221290\u00b0"), (0, "0\u00b0"), (90, "+90\u00b0"),
-                                    (180, "+180\u00b0")), w.redraw, lo=-180, hi=180, origin=0, unit="\u00b0", chars=62)
+        turn = Slider(w.d, F, B, 0, self.COLOUR_MARKS if grey else self.HUE_MARKS, w.redraw, lo=-180, hi=180, origin=0,
+                      unit="\u00b0", chars=62)
         turn.pack(anchor="w", padx=24)
-        tk.Label(w.d, text="The colours turn round the colour wheel: +120\u00b0 makes red green, green blue and blue red. "
-                           "Greys, black and white stay as they are.", font=F, fg="#777", anchor="w", justify="left",
-                 wraplength=F.measure("0") * 66).pack(fill="x", padx=24, pady=(2, 0))
-        def reset(): turn.value = 0; turn.draw(); w.show_after(True)
-        res = self.picture_window_buttons(w, "Apply", reset, lambda: turn.value, turn)
-        if res: self.change_one_picture(i, "Hue", "Colours of the picture changed.",
-                                        lambda: change_picture(self.doc, self.doc[i], pic["xref"], lambda p, dpi: hue_shift(p, res), 92))
+        def colorize_changed():
+            turn.marks = self.COLOUR_MARKS if tint.get() else self.HUE_MARKS; turn.draw(); w.redraw()
+        if not grey:                                       # (black and white / grey: colouring is the only way)
+            tk.Checkbutton(w.d, text="Colorize: the whole picture in one colour (its lines red, blue, green\u2026)",
+                           variable=tint, font=F, anchor="w", command=colorize_changed).pack(fill="x", padx=24, pady=(10, 0))
+        tk.Label(w.d, text="Black-and-white and grey pictures have no colours to turn: Colorize gives their lines a "
+                           "colour, the paper stays white." if grey else "The colours turn round the colour wheel: "
+                           "+120\u00b0 makes red green, green blue and blue red. Greys, black and white stay as they are.",
+                 font=F, fg="#777", anchor="w", justify="left", wraplength=F.measure("0") * 66).pack(fill="x", padx=24, pady=(4, 0))
+        def reset(): turn.value = 0; turn.draw(); tint.set(grey); colorize_changed(); w.show_after(True)
+        res = self.picture_window_buttons(w, "Apply", reset, lambda: (turn.value, tint.get()), turn)
+        if res: self.change_one_picture(i, "Hue", "Colours of the picture changed.", lambda: change_picture(
+            self.doc, self.doc[i], pic["xref"], lambda p, dpi: colorize(p, res[0]) if res[1] else hue_shift(p.convert("RGB"), res[0]), 92))
 
     def picture_window_buttons(self, w, label, reset, result, focus):
         """Reset, Cancel and the main button for picture_window; shows the window. Returns result() or None."""

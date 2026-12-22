@@ -33,20 +33,24 @@ USING IT
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show
     when it lines up with nearby text or pictures. Pictures keep their full quality. Esc cancels;
     Undo moves it back. (Scans and page backgrounds can't be grabbed.)
-  - Resize pictures: a picture's blue box has small square handles on three corners; drag one to
-    make the picture bigger or smaller (the opposite corner stays, the proportions are kept).
-    The picture itself is not changed or compressed again. Undo changes it back.
-  - Rotate pictures: drag the round handle above a picture's top edge. The picture turns with the
-    mouse (the angle is shown); it settles on 0, 90, 180 and 270 degrees when close, and Shift
-    turns it in steps of 15 degrees. The frame turns with the picture, so it can be moved, resized
-    and rotated again. No quality is lost. Undo turns it back.
+  - Transform pictures: right-click a picture > Transform. That picture is locked: its frame stays
+    whatever the mouse passes over (other pictures are ignored) and shows handles. Drag a corner
+    handle to resize (the opposite corner stays, the proportions are kept), the round handle above
+    it to rotate (the angle is shown; it settles on 0, 90, 180 and 270 degrees when close, Shift
+    turns in steps of 15 degrees), or the picture itself to move it, as often as needed. Done, Esc
+    or a click outside the picture finishes. The picture is not compressed again; each change is
+    its own Undo step.
+  - Crop pictures: right-click a picture > Crop, drag the handles on its edges and corners to the
+    part that should stay (the rest is dimmed), then Crop or Enter; Esc cancels. Good for cutting
+    off a date stamp on a photo. The kept part stays exactly where it was; the cut-away part is
+    removed from the file. Undo brings it back.
   - Delete text, pictures or table frames: the blue box has a small trash bin on its top-right
     corner; click it to delete that text or picture. Point at a table (on its lines or an empty part
     of a cell) to frame the whole table: its bin removes the table's lines and shading, the text stays.
     (To remove a whole area with its text, use Erase.) Undo brings it back.
   - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
-  - Right-click a picture for two more:
+  - Right-click a picture for more: Transform and Crop (above), and
     Downsample: the Downsample window for just this picture (resolution and quality, with the new
     file size shown first). A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
@@ -55,9 +59,13 @@ USING IT
     background to remove a particular colour instead (a logo on a coloured box). Soft edges keeps
     ink smooth; "Also inside closed shapes" clears the middle of letters like o, a, e. The picture's
     pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
-    Greyscale, Black & White: the picture in shades of grey, or black and white.
+    Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
+    uneven light, like a photographed signature, is evened out first so the paper stays clean).
     Auto Contrast: one step stronger each time.
     Hue: turns the picture's colours round the colour wheel (-180 to +180 degrees), with a preview.
+    Colorize gives the whole picture one colour instead (Red, Yellow, Green, Cyan, Blue, Purple);
+    black-and-white and grey pictures always use it, e.g. Black & White, then Hue to make a
+    signature's lines blue.
     These change only that picture on that page; Undo brings it back.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.

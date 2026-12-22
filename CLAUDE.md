@@ -35,10 +35,12 @@
   `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
   `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
   `self.this_or_all(...)` asks this page / all pages; `drawn_png` / `draw_path` draw icons and shapes;
-  `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture
+  `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture and `crop_picture` crops one (both through `wrap_drawing`)
   (`item_quad`: its outline on the view, turned with it);
+  `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue);
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
-  `redact(page)` removes covered lines.
+  `redact(page)` removes covered lines. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
+  handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
   Windows: `Slider` (marked slider, any range), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.picture_window` + `picture_window_buttons` (a picture change with preview), `self.change_one_picture` (apply + Undo).
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
