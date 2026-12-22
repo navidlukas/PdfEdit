@@ -4896,7 +4896,8 @@ class App(tk.Tk):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
         new rendering replaces them), so there is no blank flash while zooming."""
         if not self.doc: return
-        self.tops, self.lefts, sizes, w, h = self._layout(self.zoom, self.cv.winfo_width())   # pages centred
+        self.tops, self.lefts, sizes, w, h = self._layout(self.zoom, self.cv.winfo_width(),
+                                                                self.cv.winfo_height())
         self.cv.delete("page"); self.cv.delete("hl")
         for x, y, (pw, ph) in zip(self.lefts, self.tops, sizes):
             self.cv.create_rectangle(x, y, x + pw, y + ph, fill="white", width=0, tags="page")
@@ -4961,18 +4962,19 @@ class App(tk.Tk):
                           size=(cw, ch), frame=None)
         self._zoom_step()
 
-    def _layout(self, z, W):
-        """Page positions at zoom z for a window W wide: tops, lefts, sizes, the scroll area's width and
+    def _layout(self, z, W, H):
+        """Page positions at zoom z for a window W x H: tops, lefts, sizes, the scroll area's width and
         height. The pages are laid out in the space right of the panel's edge strip, or of the pinned panel:
         a page has PAGE_MARGIN of grey on every side where it reaches the edge of that space, and is centred
-        when it is narrower."""
+        when it is narrower. The scroll area is at least the window (pages shorter than it stay at the top:
+        nothing to scroll, so Undo, the mouse wheel and redraws never move them)."""
         m, e = PAGE_MARGIN, self.tools_w if self.tools_pinned else TOOLS_EDGE
         y, tops, lefts, sizes, maxw = m, [], [], [], 0
         for p in self.doc:
             w, h = math.ceil(p.rect.width * z), math.ceil(p.rect.height * z)     # whole pixels, as pages are drawn
             tops.append(y); lefts.append(e + max(m, (W - e - w) // 2)); sizes.append((w, h))
             y += h + m; maxw = max(maxw, w)
-        return tops, lefts, sizes, max(W, e + maxw + 2 * m), y
+        return tops, lefts, sizes, max(W, e + maxw + 2 * m), max(H, y)
 
     def view_to(self, x, y):
         """Scroll the view so that canvas point (x, y) is at its top-left (wherever the scroll area starts)."""
@@ -4984,7 +4986,7 @@ class App(tk.Tk):
         """Layout at zoom z and the top-left of the view that keeps the anchor in the middle (kept inside
         the pages, as scrolling would)."""
         a = self._anim; cw, ch = a["size"]
-        tops, lefts, sizes, TW, TH = self._layout(z, cw)
+        tops, lefts, sizes, TW, TH = self._layout(z, cw, ch)
         i, px, py = a["anchor"]
         vx = min(max(0, lefts[i] + px * z - cw / 2), max(0, TW - cw))
         vy = min(max(0, tops[i] + py * z - ch / 2), max(0, TH - ch))
@@ -6413,12 +6415,11 @@ class App(tk.Tk):
     def step(self, src, dst, name):
         """Undo/Redo: swap the current document with a saved copy (up to HISTORY steps each way)."""
         if not src: return self.say(f"Nothing to {name.lower()}")
-        pos = self.cv.yview()[0]
         dst.append(self.snapshot()); del dst[:-HISTORY]
         data, self.password = src.pop()                     # each copy remembers its own protection
         self.doc = pymupdf.open("pdf", data)
         if self.doc.needs_pass: self.doc.authenticate(self.open_pw or "")
-        reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
+        self.reset_keep_view(); self.set_title()          # the view stays exactly where it was
         self.say(f"{name}   ({len(self.undo)} undo / {len(self.redo)} redo left)")
 
     def save(self):

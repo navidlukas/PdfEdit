@@ -45,7 +45,8 @@
   `self.picture_window` + `picture_window_buttons` (a picture change with preview; beside it + / - zoom (also the mouse wheel; drag to move) and the held half circle shows the original; `w.on_click` for clicks), `self.change_one_picture` (apply + Undo).
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
   where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
-  `relayout()` when that space changes (pin, Text Size); `view_to(x, y)` scrolls to a point.
+  The scroll area is at least the window (a short page stays put). `relayout()` when that space changes (pin, Text Size);
+  `view_to(x, y)` scrolls to a point; `reset_keep_view()` redraws (also Undo / Redo) with the view kept to the pixel.
   `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
   measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
