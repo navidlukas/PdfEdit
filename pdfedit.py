@@ -4629,6 +4629,9 @@ class App(tk.Tk):
         self.ui_font.configure(size=n); self.ui_bold.configure(size=n); self.ui_title.configure(size=n)
         self.ui_mono.configure(size=n); self.set_tk_fonts(n)
         self.size_bar()
+        if self.tools_shown:                               # the open panel takes its new width
+            self.tools_w = self.tools_width(); self.tools.place_configure(width=self.tools_w)
+            self.place_hint(); self.draw()
         if remember: save_setting("text_size", n)
 
     def ask_text_size(self):
@@ -4760,10 +4763,7 @@ class App(tk.Tk):
         exactly where it was, to the pixel."""
         x, y = self.cv.canvasx(0), self.cv.canvasy(0)
         reset_cache(); self.reset()
-        x0, y0, x1, y1 = (float(v) for v in str(self.cv.cget("scrollregion")).split())
-        if x1 > x0: self.cv.xview_moveto(x / (x1 - x0))
-        if y1 > y0: self.cv.yview_moveto(y / (y1 - y0))
-        self.show()
+        self.view_to(x, y); self.show()
 
     def reset(self):
         """Forget rendered pages and text positions (after an edit, undo or new file) and redraw."""
@@ -4776,17 +4776,14 @@ class App(tk.Tk):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
         new rendering replaces them), so there is no blank flash while zooming."""
         if not self.doc: return
-        W, y, self.tops, self.lefts, maxw = self.cv.winfo_width(), M, [], [], 0
+        self.tops, self.lefts, sizes, x0, w, h = self._layout(self.zoom, self.cv.winfo_width())   # pages centred
         self.cv.delete("page"); self.cv.delete("hl")
-        for i, p in enumerate(self.doc):
-            w, h = p.rect.width * self.zoom, p.rect.height * self.zoom
-            x = max(M, (W - w) // 2)                     # centred
-            self.cv.create_rectangle(x, y, x + w, y + h, fill="white", width=0, tags="page")
-            self.tops.append(y); self.lefts.append(x); y += h + M; maxw = max(maxw, w)
+        for x, y, (pw, ph) in zip(self.lefts, self.tops, sizes):
+            self.cv.create_rectangle(x, y, x + pw, y + ph, fill="white", width=0, tags="page")
         for i in self.imgs:
             self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
         self.cv.tag_raise("img")
-        self.cv.configure(scrollregion=(0, 0, max(W, maxw + 2 * M), y))
+        self.cv.configure(scrollregion=(x0, 0, w, h))
         if render: self.show()
 
     def scrolled(self, *a):
@@ -4845,24 +4842,32 @@ class App(tk.Tk):
         self._zoom_step()
 
     def _layout(self, z, W):
-        """Page positions at zoom z for a window W wide (the same layout draw() makes): tops, lefts, sizes,
-        total width and height."""
+        """Page positions at zoom z for a window W wide: tops, lefts, sizes, the scroll area's left edge,
+        its width and height. The left edge is below 0 while the pinned tool panel covers part of a page:
+        room to scroll the page out from under the panel."""
         y, tops, lefts, sizes, maxw = M, [], [], [], 0
         for p in self.doc:
             w, h = p.rect.width * z, p.rect.height * z
             tops.append(y); lefts.append(max(M, (W - w) // 2)); sizes.append((w, h))
             y += h + M; maxw = max(maxw, w)
-        return tops, lefts, sizes, max(W, maxw + 2 * M), y
+        x0 = min(0, min(lefts) - self.tools_w) if lefts and self.tools_pinned else 0
+        return tops, lefts, sizes, x0, max(W, maxw + 2 * M), y
+
+    def view_to(self, x, y):
+        """Scroll the view so that canvas point (x, y) is at its top-left (wherever the scroll area starts)."""
+        x0, y0, x1, y1 = (float(v) for v in str(self.cv.cget("scrollregion")).split())
+        if x1 > x0: self.cv.xview_moveto((x - x0) / (x1 - x0))
+        if y1 > y0: self.cv.yview_moveto((y - y0) / (y1 - y0))
 
     def _view_at(self, z):
         """Layout at zoom z and the top-left of the view that keeps the anchor in the middle (kept inside
         the pages, as scrolling would)."""
         a = self._anim; cw, ch = a["size"]
-        tops, lefts, sizes, TW, TH = self._layout(z, cw)
+        tops, lefts, sizes, X0, TW, TH = self._layout(z, cw)
         i, px, py = a["anchor"]
-        vx = min(max(0, lefts[i] + px * z - cw / 2), max(0, TW - cw))
+        vx = min(max(X0, lefts[i] + px * z - cw / 2), max(X0, TW - cw))
         vy = min(max(0, tops[i] + py * z - ch / 2), max(0, TH - ch))
-        return tops, lefts, sizes, TW, TH, vx, vy
+        return tops, lefts, sizes, vx, vy
 
     def _zoom_step(self):
         """One frame of the smooth zoom: the pictures already on screen, scaled, in one window-sized image."""
@@ -4874,7 +4879,7 @@ class App(tk.Tk):
         z = a["z_from"] * (a["target"] / a["z_from"]) ** e
         a["z_now"] = z
         cw, ch = a["size"]
-        tops, lefts, sizes, TW, TH, vx, vy = self._view_at(z)
+        tops, lefts, sizes, vx, vy = self._view_at(z)
         frame = Image.new("RGB", (cw, ch), BG)
         first = max(0, self.page_at_list(tops, vy) - 1)
         for k in range(first, len(tops)):
@@ -4912,9 +4917,9 @@ class App(tk.Tk):
         remove the preview. All in one go, so the screen changes once, from preview to sharp pages."""
         a = self._anim
         self.zoom = a["target"]
-        tops, lefts, sizes, TW, TH, vx, vy = self._view_at(self.zoom)
+        vx, vy = self._view_at(self.zoom)[-2:]
         self.draw(render=False)
-        self.cv.xview_moveto(vx / TW if TW else 0); self.cv.yview_moveto(vy / TH if TH else 0)   # where the preview was
+        self.view_to(vx, vy)                               # where the preview was
         self.cv.coords("zoomprev", self.cv.canvasx(0), self.cv.canvasy(0)); self.cv.tag_raise("zoomprev")
         self.show()
         self.cv.delete("zoomprev")
@@ -5748,7 +5753,7 @@ class App(tk.Tk):
             w.bind("<Button-5>", lambda e: wheel(type("E", (), {"delta": -120})()))
             for c in w.winfo_children(): bind_wheel(c)
         bind_wheel(self.tools)
-        self.tools_shown, self.tools_x, self._tools_job = False, None, None
+        self.tools_shown, self.tools_x, self._tools_job, self.tools_w = False, None, None, 0
         self.tools_pinned = bool(load_settings().get("tools_pinned"))
         self.paint_pin()
         if self.tools_pinned: self.after(50, lambda: self.show_tools(slide=False))
@@ -5759,7 +5764,7 @@ class App(tk.Tk):
 
     def show_tools(self, slide=True):
         """Slide the panel in over the page (the page stays exactly where it is)."""
-        w = self.tools_width()
+        w = self.tools_w = self.tools_width()
         if not self.tools_shown:
             self.tools_shown = True
             self.tools.lift()
@@ -5816,6 +5821,7 @@ class App(tk.Tk):
         self.paint_pin(); self.place_hint()
         if self.tools_pinned: self.show_tools()
         else: self.watch_tools()
+        self.draw()                                        # (room to scroll the page out from under the panel)
 
     def paint_pin(self):
         on = self.tools_pinned
