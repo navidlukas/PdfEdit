@@ -6847,6 +6847,7 @@ class App(tk.Tk):
             nonlocal im, alpha
             im = im.transpose(Image.ROTATE_270); alpha = alpha and alpha.transpose(Image.ROTATE_270)
             fit(*w.limits); w.zoom, w.centre[:] = 1, (0.5, 0.5); zoom(1)
+            center_on_screen(d, self)                      # (its new size: in the middle of the screen again)
         spot("Rotate Right", MUTED).bind("<Button-1>", turn)
         w.pv.cursor = ""
         grab = {}
