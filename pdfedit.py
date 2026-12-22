@@ -6749,15 +6749,15 @@ class App(tk.Tk):
         big = tkfont.Font(family=F.cget("family"), size=round(F.cget("size") * 1.5))
         px = round(F.metrics("linespace") * 1.2)
         icons = [tk.PhotoImage(data=tool_icon("original", px, c, stroke=1.6)) for c in (MUTED, DIALOG_COLOR)]
-        def spot(tip, **look):                             # a plain + / - / half circle, pink under the mouse
-            b = tk.Label(side, fg=TEXT, padx=8, cursor="hand2", **look); self.add_tip(b, tip)
+        def spot(**look):                                  # a plain + / - / half circle, pink under the mouse
+            b = tk.Label(side, fg=TEXT, padx=8, cursor="hand2", **look)
             b.bind("<Enter>", lambda e: b.config(bg=HOVER_BG))
             b.bind("<Leave>", lambda e: (w.original and b is orig) or b.config(bg=side.cget("bg")))
             return b
-        for text, z, tip in (("+", 2, "Zoom in"), ("\u2212", 0.5, "Zoom out")):
-            b = spot(tip, text=text, font=big, pady=2); b.pack()
+        for text, z in (("+", 2), ("\u2212", 0.5)):
+            b = spot(text=text, font=big, pady=2); b.pack()
             b.bind("<Button-1>", lambda e, z=z: zoom(int(w.zoom * z)))
-        orig = spot("Hold to see the original", image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
+        orig = spot(image=icons[0], pady=5); orig.pack(pady=(12, 0)); orig.icons = icons
         orig.bind("<ButtonPress-1>", lambda e: hold(True)); orig.bind("<ButtonRelease-1>", lambda e: hold(False))
         w.pv.cursor = ""
         grab = {}
