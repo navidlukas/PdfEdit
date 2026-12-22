@@ -6828,9 +6828,9 @@ class App(tk.Tk):
             w.original = on; orig.config(image=icons[on], bg=HOVER_BG if on else side.cget("bg")); redraw()
         px = round(F.metrics("linespace") * 1.2)
         icons = [tk.PhotoImage(data=tool_icon("original", px, c, stroke=1.6)) for c in (MUTED, DIALOG_COLOR)]
-        def spot(name, colour=TEXT):                       # + / - / half circle / arrow: the same size, evenly spaced,
+        def spot(name, colour=TEXT):                       # + / - / half circle / arrow: the same size, 35 px apart,
             b = tk.Label(side, padx=8, pady=5, cursor="hand2")   # pink under the mouse
-            b.icon = tk.PhotoImage(data=tool_icon(name, px, colour, stroke=1.6)); b.config(image=b.icon); b.pack(pady=2)
+            b.icon = tk.PhotoImage(data=tool_icon(name, px, colour, stroke=1.6)); b.config(image=b.icon); b.pack(pady=(0, 11))
             b.bind("<Enter>", lambda e: b.config(bg=HOVER_BG))
             b.bind("<Leave>", lambda e: (w.original and b is orig) or b.config(bg=side.cget("bg")))
             return b
