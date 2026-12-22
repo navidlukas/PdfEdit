@@ -1720,6 +1720,9 @@ def _ink_mask(crop, inner):
     mask = _grow(mask, grow)                                # take in the soft edge, glow and JPEG ringing
     return ImageChops.multiply(mask, inside), others
 
+COPY_MATCH = 8           # Smart Erase fills a hole piece by piece from different places only if each matches the
+                         # hole's edge this well (mean difference, 0-255): patterns and lines do; a photo's scenery doesn't
+
 def _pattern_shifts(crop, hole, band):
     """Shifts (dx, dy) under which the background repeats itself round the hole: the band round it matches the
     picture that far away (a pattern's period, the run of a line or edge, plain grain), best first; only ones
@@ -1777,7 +1780,9 @@ def _pattern_shifts(crop, hole, band):
     good = [f for f in fine if f[0] <= limit and not brings(*f[1:3])]
     if not good: return []
     one = [f for f in good if f[3] and f[0] <= good[0][0] * 1.3 + 1]   # one copy for all of the hole, if one fits about
-    return [one[0][1:3]] if one else list(dict.fromkeys(f[1:3] for f in good))   # as well: seamless
+    if one: return [one[0][1:3]]                                       # as well: seamless
+    return list(dict.fromkeys(f[1:3] for f in good if f[0] <= COPY_MATCH))   # pieces only where they match closely
+    # (a photo doesn't repeat: pieces of its scenery side by side look patched, so it is filled smoothly)
 
 def _rebuild(crop, mask, extra=2, avoid=None, inner=None):
     """crop with the masked pixels replaced by background: copied as it is from where the background repeats

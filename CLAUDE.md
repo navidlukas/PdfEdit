@@ -40,7 +40,12 @@
   `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
   fonts: the font list's names are `list_name` (a family, or family + weight for weights other than Regular / Bold: `weight_step`), kept as each index entry's `listname`; `font_for(listname, bold, italic)`;
   `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
-  `redact(page)` removes covered lines. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
+  `redact(page)` removes covered lines.
+  Smart Erase on pictures (`_clean_image`): `_ink_mask` finds the words (strokes darker or lighter than the background
+  round them, stronger than its patterns), `_rebuild` fills the hole: `_pattern_shifts` finds where the background
+  repeats (one copy for the whole hole if one fits, else close-matching pieces only, `COPY_MATCH`), else a smooth fill
+  from a narrow band round the hole; then a smooth colour correction. Tested against pages without the text: text on
+  patterns, bars, bands, tabs, gradients, stripes, shading, paper, a photo, and a word between words (PNG and JPEG). `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar.
   Tools in the panel: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the panel (35% wide,
   `EDIT_SHARE`, grows with Text Size; Cancel then Apply at the bottom); the page shows the change via `preview_copy`
