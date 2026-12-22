@@ -1,6 +1,13 @@
 """PdfEdit - a small PDF viewer with click-to-edit text that keeps the original font."""
 import math, os, re, sys, threading, time, types
 
+MAC = sys.platform == "darwin"
+MOD = "Command" if MAC else "Control"                    # the key held for shortcuts (⌘ on a Mac)
+WHEEL = 40 if MAC else 1                                 # a Mac's wheel steps are small: this makes them Windows' (120 a notch)
+
+def keys(text):
+    """Shortcut names as the keyboard shows them: Ctrl+S, on a Mac ⌘S."""
+    return text.replace("Ctrl+Y", "Ctrl+Shift+Z").replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl + ", "⌘ + ").replace("Ctrl+", "⌘") if MAC else text
 APP_VERSION = "1.3.0"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
 
 # ---------- right-click Combine / Convert: gather the files of all selected items ----------
@@ -58,13 +65,22 @@ def norm(name):
     name = re.sub(r"(mt|ps)$", "", re.sub(r"[^a-z0-9]", "", name))
     return name
 
-# ---------- font folders ----------
-# Searched in this order: the "fonts" folder next to this program (fonts you supply yourself, may have
-# subfolders), then the Windows fonts folder and the per-user fonts folder of the computer it runs on.
-APP_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-FONT_DIRS = [os.path.join(APP_DIR, "fonts"),
-             os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
-             os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts") if os.environ.get("LOCALAPPDATA") else ""]
+# ---------- where PdfEdit's files are; font folders ----------
+# APP_DIR: the program's own files (the Mac app tells pdfedit.py where they are: an update runs from DATA_DIR).
+# DATA_DIR: settings, passwords.txt, the fonts you add and updates: next to the program on Windows (portable);
+# on a Mac in the user's Application Support folder (an app's own folder may be read-only).
+APP_DIR = os.environ.get("PDFEDIT_APP_DIR") or os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "PdfEdit") if MAC else APP_DIR
+if MAC:
+    try: os.makedirs(DATA_DIR, exist_ok=True)
+    except OSError: pass
+# Fonts are searched in this order: the "fonts" folder (fonts you supply yourself, may have subfolders), then
+# the computer's fonts folders (Windows: the system's and the user's; Mac: the user's, the computer's, the system's).
+FONT_DIRS = [os.path.join(DATA_DIR, "fonts")] + (
+    [os.path.join(os.path.expanduser("~"), "Library", "Fonts"), "/Library/Fonts", "/System/Library/Fonts",
+     "/System/Library/Fonts/Supplemental"] if MAC else
+    [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+     os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts") if os.environ.get("LOCALAPPDATA") else ""])
 FONT_EXTS = (".ttf", ".otf", ".ttc", ".otc")
 
 # Used only when the PDF's own font is not stored in the PDF and not found in the font folders:
@@ -677,19 +693,36 @@ def doc_fonts(doc, top=3, max_pages=40):
         if len(out) == top: break
     return out
 
+def use_font_file(path):
+    """Let PdfEdit's window draw with the font in this file (only inside PdfEdit: nothing is installed). True if
+    it worked (Windows and Mac)."""
+    import ctypes
+    if sys.platform == "win32": return bool(ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0))   # FR_PRIVATE
+    if not MAC: return False
+    cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ct = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreText.framework/CoreText")
+    cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+    ct.CTFontManagerRegisterFontsForURL.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    raw = os.fsencode(path)
+    url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), False)
+    try: return bool(ct.CTFontManagerRegisterFontsForURL(url, 1, None))      # 1: for this process only
+    finally: cf.CFRelease(url)
+
 def preview_pdf_font(doc, label, styles):
-    """Windows: let the window show a font that is only stored in the PDF (in the font list and text box)."""
-    if sys.platform != "win32" or label in _extra_previews: return
+    """Let the window show a font that is only stored in the PDF (in the font list and text box)."""
+    if not (sys.platform == "win32" or MAC) or label in _extra_previews: return
     xref, bf = styles.get((False, False)) or next(iter(styles.values()))
     try:
-        import ctypes, tempfile
+        import tempfile
         name, ext, _, buf = doc.extract_font(xref)
         if ext not in ("ttf", "otf") or not buf: return
         path = os.path.join(tempfile.gettempdir(), f"pdfedit-preview-{abs(hash((label, len(buf))))}.{ext}")
         with open(path, "wb") as fh: fh.write(buf)
         from fontTools.ttLib import TTFont
         gdi = TTFont(path, lazy=True)["name"].getDebugName(1)
-        if gdi and ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
+        if gdi and use_font_file(path):
             _extra_previews[label] = (gdi, False)
             if hasattr(FontPicker, "_tk"): del FontPicker._tk     # look again at the fonts the window can use
     except Exception:
@@ -934,7 +967,7 @@ def spans(page):
 # ---------- password-protected PDFs ----------
 # passwords.txt next to the program: one password per line. When a PDF needs a password, every line is
 # tried in turn; only if none works does PdfEdit ask (and can add the new one to the file).
-PASSWORDS_FILE = os.path.join(APP_DIR, "passwords.txt")
+PASSWORDS_FILE = os.path.join(DATA_DIR, "passwords.txt")
 PASSWORDS_HEADER = ("# PdfEdit passwords: one password per line (the whole line is the password, spaces included).\n"
                     "# PdfEdit tries every line when a PDF needs a password. Keep this file private.\n")
 
@@ -1493,16 +1526,47 @@ def win_clipboard(put=None, get=None):
     finally:
         u.CloseClipboard()
 
+MAC_COPY_SIZE = "com.pdfedit.copy-size"                  # (the same on a Mac's clipboard)
+
+def mac_pasteboard(put=None, get=None):
+    """The Mac clipboard (the general pasteboard), like win_clipboard: put = [(type, bytes)] replaces what is on
+    it; get = a type: its bytes, or None. With neither: its change count (it goes up with every copy)."""
+    import ctypes
+    objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.dylib")
+    ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    def send(obj, sel, *args, restype=ctypes.c_void_p, argtypes=()):
+        f = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(("objc_msgSend", objc))
+        return f(obj, objc.sel_registerName(sel.encode()), *args)
+    cls = lambda name: objc.objc_getClass(name.encode())
+    text = lambda t: send(cls("NSString"), "stringWithUTF8String:", t.encode(), argtypes=(ctypes.c_char_p,))
+    pb = send(cls("NSPasteboard"), "generalPasteboard")
+    if get:
+        data = send(pb, "dataForType:", text(get), argtypes=(ctypes.c_void_p,))
+        if not data: return None
+        return ctypes.string_at(send(data, "bytes"), send(data, "length", restype=ctypes.c_ulong))
+    if put:
+        send(pb, "clearContents", restype=ctypes.c_long)
+        for kind, b in put:
+            data = send(cls("NSData"), "dataWithBytes:length:", b, len(b), argtypes=(ctypes.c_char_p, ctypes.c_ulong))
+            send(pb, "setData:forType:", data, text(kind), restype=ctypes.c_bool, argtypes=(ctypes.c_void_p, ctypes.c_void_p))
+        return None
+    return send(pb, "changeCount", restype=ctypes.c_long)
+
 def copy_to_clipboard(c):
-    """A PdfEdit copy as a picture on the Windows clipboard, so another PdfEdit window (or any program) can paste
-    it: PNG at its full copy quality (see-through parts kept), a plain picture (DIB) for older programs, and its
-    size on the page for PdfEdit."""
-    if sys.platform != "win32": return
+    """A PdfEdit copy as a picture on the clipboard, so another PdfEdit window (or any program) can paste it: PNG
+    at its full copy quality (see-through parts kept), on Windows also a plain picture (DIB) for older programs,
+    and its size on the page for PdfEdit."""
+    if not (sys.platform == "win32" or MAC): return
     from PIL import Image
     import io
     im = Image.open(io.BytesIO(c["data"])); png, bmp = io.BytesIO(), io.BytesIO()
-    im.save(png, "PNG"); im.convert("RGB").save(bmp, "BMP")
-    try: win_clipboard(put=[("PNG", png.getvalue()), (8, bmp.getvalue()[14:]), (COPY_SIZE, f"{c['w']} {c['h']}".encode())])
+    im.save(png, "PNG"); size = f"{c['w']} {c['h']}".encode()
+    try:
+        if MAC: return mac_pasteboard(put=[("public.png", png.getvalue()), (MAC_COPY_SIZE, size)])
+        im.convert("RGB").save(bmp, "BMP")
+        win_clipboard(put=[("PNG", png.getvalue()), (8, bmp.getvalue()[14:]), (COPY_SIZE, size)])
     except Exception: pass
 
 def clipboard_picture():
@@ -1521,15 +1585,17 @@ def clipboard_picture():
             return None
         if got is None: return None
         pic = read_picture(im=got)
-        size = win_clipboard(get=COPY_SIZE) if sys.platform == "win32" else None
+        size = (win_clipboard(get=COPY_SIZE) if sys.platform == "win32" else
+                mac_pasteboard(get=MAC_COPY_SIZE) if MAC else None)
         if size: pic["size"] = tuple(float(v) for v in size.split(b"\0")[0].split())
         return pic
     except Exception:
         return None
 
 def clipboard_seq():
-    """Windows' clipboard change counter (None elsewhere): tells whether something was copied since."""
+    """The clipboard's change counter (Windows and Mac; None elsewhere): tells whether something was copied since."""
     try:
+        if MAC: return mac_pasteboard()
         import ctypes
         return ctypes.windll.user32.GetClipboardSequenceNumber()
     except Exception:
@@ -2015,6 +2081,7 @@ def open_in_new_window(path, name=None):
     args = ["--new", path, name] if name else [path]
     exe = os.path.join(APP_DIR, "PdfEdit.exe")
     if os.path.exists(exe): cmd = [exe] + args
+    elif getattr(sys, "frozen", False): cmd = [sys.executable] + args          # (the Mac app)
     else:
         pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
         cmd = [pyw if os.path.exists(pyw) else sys.executable, "-I", os.path.join(APP_DIR, "pdfedit.py")] + args
@@ -2093,6 +2160,8 @@ def word_installed():
         return False
 
 def libreoffice_path():
+    mac = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+    if MAC: return mac if os.path.exists(mac) else None
     if sys.platform != "win32": return None
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
         p = os.path.join(base, "LibreOffice", "program", "soffice.exe")
@@ -2336,8 +2405,9 @@ def context_menu_on():
 MIN_PARALLEL_JOBS = 8                                     # fewer pages / pictures: starting workers isn't worth it
 
 def worker_count():
-    """Cores to use: all but one or two (so the PC stays responsive), at most 8 (memory)."""
-    n = os.cpu_count() or 1
+    """Cores to use: all but one or two (so the PC stays responsive), at most 8 (memory). The Mac app works on
+    one (its bundled Python can't start worker copies of this file)."""
+    n = 1 if getattr(sys, "frozen", False) else os.cpu_count() or 1
     return max(1, min(8, n - 2 if n >= 6 else n - 1))
 
 _WDOC = None
@@ -3759,7 +3829,7 @@ def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=
 LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D4F"
 
 # ---------- settings (settings.json next to the program, so PdfEdit stays portable) ----------
-SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 TEXT_SIZE_MIN, TEXT_SIZE_MAX = 6, 40
 
 def load_settings():
@@ -3780,10 +3850,10 @@ def save_setting(key, value):
         pass
 
 # ---------- automatic updates: once a day, a newer pdfedit.py from the latest GitHub release is downloaded
-# quietly and put in place when PdfEdit closes (Windows). Only pdfedit.py changes between releases: the
+# quietly and put in place when PdfEdit closes (Windows and the Mac app). Only pdfedit.py changes between releases: the
 # runtime, launcher, settings.json, passwords.txt and fonts are never touched. ----------
 UPDATE_REPO = "navidlukas/PdfEdit"
-UPDATE_DIR = os.path.join(APP_DIR, "update")
+UPDATE_DIR = os.path.join(DATA_DIR, "update")
 UPDATE_FILE = os.path.join(UPDATE_DIR, "pdfedit.py")
 
 def version_tuple(v):
@@ -3806,11 +3876,12 @@ def check_for_update():
     """Once a day (the first start of the day): is there a newer release on GitHub? Then download its
     pdfedit.py, check it against pdfedit.py.sha256 and keep it in update\\ until PdfEdit closes. Silent: any
     problem (no internet...) just means trying again next time. Runs in a background thread."""
-    if sys.platform != "win32" or not os.path.isdir(os.path.join(APP_DIR, "runtime")): return
+    if not (os.path.isdir(os.path.join(APP_DIR, "runtime")) if sys.platform == "win32" else MAC and getattr(sys, "frozen", False)):
+        return                                          # (only the released Windows folder and Mac app update)
     import datetime
     today = datetime.date.today().isoformat()
     if load_settings().get("update_checked") == today or _update_ready(): return
-    lock = os.path.join(APP_DIR, "update.lock")         # two PdfEdit windows starting together: one checks
+    lock = os.path.join(DATA_DIR, "update.lock")         # two PdfEdit windows starting together: one checks
     try:
         if time.time() - os.path.getmtime(lock) < 900: return
     except OSError: pass
@@ -3853,14 +3924,15 @@ def _file_version_of(data):
 
 def install_update_when_closed():
     """Called as PdfEdit closes: put the downloaded pdfedit.py in place (the old one is kept in update\\ as
-    pdfedit-previous.py). The next start runs the new version. Nothing is shown."""
+    pdfedit-previous.py). The next start runs the new version. Nothing is shown. (Windows: it replaces the
+    program's own pdfedit.py; Mac: it goes in DATA_DIR, and the app runs it when it is newer than its own.)"""
     v = _update_ready()
     if not v: return
     try:
-        target = os.path.join(APP_DIR, "pdfedit.py")
+        target = os.path.join(DATA_DIR, "pdfedit.py")
         prev = os.path.join(UPDATE_DIR, "pdfedit-previous.py")
         import shutil
-        shutil.copy2(target, prev)
+        if os.path.exists(target): shutil.copy2(target, prev)
         os.replace(UPDATE_FILE, target)
     except Exception:
         pass
@@ -3963,17 +4035,15 @@ def family_previews():
 
 _private_fonts = False
 def load_private_fonts():
-    """Windows: make the fonts in PdfEdit's fonts folder usable by the window (only inside PdfEdit, nothing is
-    installed), so the font list can show them. Once."""
+    """Make the fonts in PdfEdit's fonts folder usable by the window (only inside PdfEdit, nothing is installed),
+    so the font list can show them. Once."""
     global _private_fonts
-    if _private_fonts or sys.platform != "win32": return
+    if _private_fonts: return
     _private_fonts = True
     try:
-        import ctypes
-        add = ctypes.windll.gdi32.AddFontResourceExW
         for root, _, files in os.walk(FONT_DIRS[0]):
             for f in files:
-                if f.lower().endswith(FONT_EXTS): add(os.path.join(root, f), 0x10, 0)   # FR_PRIVATE
+                if f.lower().endswith(FONT_EXTS): use_font_file(os.path.join(root, f))
     except Exception:
         pass
 
@@ -4298,6 +4368,47 @@ def _icon_polylines(d):
             i += 1
     return out
 
+class MacButton(tk.Label):
+    """A Mac draws Tk's buttons itself and ignores their colours: there this label stands in for tk.Button (the
+    same options, command and invoke), so the buttons look as on Windows."""
+    OWN = ("command", "overrelief", "default", "repeatdelay", "repeatinterval")
+
+    def __init__(self, master=None, cnf={}, **kw):
+        kw = {**cnf, **kw}
+        self.own = {k: kw.pop(k, "") for k in self.OWN}
+        super().__init__(master, **kw)
+        if not self.bind_class("MacButton"):
+            def press(e):
+                b = e.widget
+                if str(b.cget("state")) != "disabled": b.down = True; b.config(state="active")
+            def release(e):
+                b = e.widget
+                if not getattr(b, "down", False): return
+                b.down = False
+                if str(b.cget("state")) == "active": b.config(state="normal")
+                if 0 <= e.x < b.winfo_width() and 0 <= e.y < b.winfo_height(): b.invoke()
+            self.bind_class("MacButton", "<ButtonPress-1>", press)
+            self.bind_class("MacButton", "<ButtonRelease-1>", release)
+            self.bind_class("MacButton", "<space>", lambda e: e.widget.invoke())
+        self.bindtags((self.bindtags()[0], "MacButton") + self.bindtags()[1:])
+
+    def winfo_class(self): return "Button"
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, str): return (cnf, "", "", "", self.own[cnf]) if cnf in self.OWN else super().configure(cnf)
+        kw = {**(cnf or {}), **kw}
+        self.own.update({k: kw.pop(k) for k in self.OWN if k in kw})
+        return super().configure(**kw) if kw or cnf is None else None
+    config = configure
+
+    def cget(self, key): return self.own[key] if key in self.OWN else super().cget(key)
+    __getitem__ = cget
+
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and self.own["command"]: return self.own["command"]()
+
+if MAC: tk.Button = MacButton
+
 class BarButton(tk.Canvas):
     """A top-bar button drawn to the design's measurements: nothing behind it until the mouse is on it, then
     a rounded soft-maroon background (darker while pressed). Text (padding pad) or an icon (box size)."""
@@ -4514,6 +4625,7 @@ TIPS = {
     "Right-click Menu (Convert / Combine)": "Add \u201cConvert to PDF\u201d and \u201cCombine PDF files\u201d to the right-click menu in File Explorer.",
     "Text Size...": "Change the text size of PdfEdit's buttons, menus and windows.",
 }
+TIPS = {k: keys(v) for k, v in TIPS.items()}
 
 # ---------- GUI ----------
 
@@ -4543,13 +4655,13 @@ class App(tk.Tk):
         # one font for the toolbar, File menu and status text: File > Text Size changes it everywhere at once
         base = tkfont.nametofont("TkDefaultFont").actual()
         if "Segoe UI" in tkfont.families(self): base["family"] = "Segoe UI"     # the Windows look of the design
-        self.default_text_size = 11
+        self.default_text_size = 13 if MAC else 11          # (a Mac's points are smaller on screen)
         size = load_settings().get("text_size", self.default_text_size)
         if not isinstance(size, int) or not TEXT_SIZE_MIN <= size <= TEXT_SIZE_MAX: size = self.default_text_size
         self.ui_font = tkfont.Font(family=base["family"], size=size)
         self.ui_bold = tkfont.Font(family=base["family"], size=size, weight="bold")
         self.ui_title = tkfont.Font(family=base["family"], size=size, weight="bold")   # dialog headings: same size, bold
-        self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Courier", size=size)
+        self.ui_mono = tkfont.Font(family="Consolas" if sys.platform == "win32" else "Menlo" if MAC else "Courier", size=size)
         self.set_tk_fonts(size)
         self.setup_styles()                                # lists and scrollbars in PdfEdit's look
         bar = self.bar = tk.Frame(self, height=46, bg=BAR_BG); bar.pack(fill="x")
@@ -4562,15 +4674,17 @@ class App(tk.Tk):
         fm = BarButton(bar, lambda: self.post_file_menu(), text="File", font=self.bar_bold, fg="#1E1E1E")
         menu = tk.Menu(fm, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
                        activeforeground=DIALOG_COLOR, bd=1, relief="flat", activeborderwidth=0)
-        menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.open)
-        menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
-        menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_as)
+        acc = (lambda k: "Command-" + k.replace("+", "-")) if MAC else (lambda k: "Ctrl+" + k)   # (a Mac shows ⌘)
+        menu.add_command(label="Open...", accelerator=acc("O"), command=self.open)
+        menu.add_command(label="Save", accelerator=acc("S"), command=self.save)
+        menu.add_command(label="Save As...", accelerator=acc("Shift+S"), command=self.save_as)
         menu.add_separator()
-        menu.add_command(label="Document Properties", accelerator="Ctrl+I", command=self.show_info)
+        menu.add_command(label="Document Properties", accelerator=acc("I"), command=self.show_info)
         menu.add_separator()
-        menu.add_command(label="Set As Default", command=self.set_default)
-        self.ctx_var = tk.BooleanVar(value=context_menu_on())
-        menu.add_checkbutton(label="Right-click Menu (Convert / Combine)", variable=self.ctx_var, command=self.toggle_context_menu)
+        if not MAC:                                        # (Windows' default app and Explorer menu)
+            menu.add_command(label="Set As Default", command=self.set_default)
+            self.ctx_var = tk.BooleanVar(value=context_menu_on())
+            menu.add_checkbutton(label="Right-click Menu (Convert / Combine)", variable=self.ctx_var, command=self.toggle_context_menu)
         menu.add_command(label="Text Size...", command=self.ask_text_size)
         self.file_menu, self.file_btn = menu, fm; self.bar_items.append(fm)
         def menu_tip(e=None):
@@ -4586,6 +4700,9 @@ class App(tk.Tk):
         self.compact = False                               # save with compact file structure (after Shrink)
         self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
+        if MAC:                                            # PDFs opened in Finder; ⌘Q asks to save too
+            self.createcommand("::tk::mac::OpenDocument", self.open_documents)
+            self.createcommand("::tk::mac::Quit", self.on_close)
         self.erasing, self.erase_start = False, None        # Erase mode: drag one rectangle
         self.moving = None                                 # moving a text run (press on its box border)
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
@@ -4654,16 +4771,19 @@ class App(tk.Tk):
         self.build_hint()
         self.build_tools()
         self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: (self.edit and self.resize_tools(), self.draw())); self.cv.bind("<Button-1>", self.press)
-        self.cv.bind("<Button-3>", self.context_menu)       # right-click: Copy / Paste
+        for b in ("<Button-2>", "<Control-Button-1>") if MAC else ("<Button-3>",):
+            self.cv.bind(b, self.context_menu)             # right-click: Copy / Paste (a Mac: also Control-click)
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
         self.cv.bind("<MouseWheel>", self.wheel)
         # Ctrl + wheel over the page: zoom only (without this the wheel's scroll ran too and the page jumped)
-        self.cv.bind("<Control-MouseWheel>", lambda e: (self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
-        self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta // 120, "units"))
-        self.bind("<Control-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
-        self.bind("<Control-o>", lambda e: self.open())        # works with no PDF open too
-        for k, f in {"<Control-s>": self.save, "<Control-S>": self.save_as, "<Control-z>": self.do_undo, "<Control-y>": self.do_redo, "<Control-0>": lambda: self.set_zoom(None), "<Control-i>": self.show_info, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
-                     "<Control-v>": self.paste_key, "<Control-V>": self.paste_key,
+        self.cv.bind(f"<{MOD}-MouseWheel>", lambda e: (self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
+        self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta * WHEEL // 120, "units"))
+        self.bind(f"<{MOD}-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
+        self.bind(f"<{MOD}-o>", lambda e: self.open())        # works with no PDF open too
+        for k, f in {f"<{MOD}-s>": self.save, f"<{MOD}-S>": self.save_as, f"<{MOD}-z>": self.do_undo,
+                     "<Command-Z>" if MAC else "<Control-y>": self.do_redo, f"<{MOD}-0>": lambda: self.set_zoom(None),
+                     f"<{MOD}-i>": self.show_info, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
+                     f"<{MOD}-v>": self.paste_key, f"<{MOD}-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
             self.bind(k, lambda e, f=f: self.doc and f())
@@ -5947,7 +6067,7 @@ class App(tk.Tk):
 
     def wheel(self, e):
         if getattr(self, "pasting", None): return self.paste_size(e)
-        self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta // 120, "units")
+        self.cv.yview_scroll(-3 * SCROLL_STEP * e.delta * WHEEL // 120, "units")
 
     def paste_spot(self, e):
         """(page, top-left x, y on screen) for the copy under the mouse: centred on it, kept on the page and
@@ -5986,7 +6106,7 @@ class App(tk.Tk):
         self.page_changed(i)
         self.say(("Text pasted. Click it to edit, drag its frame border to move it" if c.get("text") else
                   ("Picture added" if "im" in c else "Copy placed") + ". Drag its frame to move it, a corner to resize it")
-                 + "; Ctrl+V puts it again.   (Undo to remove it)")
+                 + keys("; Ctrl+V puts it again.   (Undo to remove it)"))
         self._note_until = time.time() + 10
 
     def item_at(self, e):
@@ -6010,7 +6130,7 @@ class App(tk.Tk):
             kind = "table" if "table" in s else "picture" if "xref" in s else "text"
             menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
         if getattr(self, "copied", None) or clipboard_picture():
-            menu.add_command(label="Paste      Ctrl+V", command=self.paste_key)
+            menu.add_command(label=keys("Paste      Ctrl+V"), command=self.paste_key)
         if s and "xref" in s:
             menu.add_separator()
             menu.add_command(label="Transform", command=lambda: self.lock_picture(i, s))
@@ -6748,7 +6868,7 @@ class App(tk.Tk):
             self.clipboard_clear(); self.clipboard_append("\n".join(plain).strip()); self.say("Info copied to the clipboard")
         tk.Button(bf, text="Copy all", width=10, font=self.ui_font, command=copy).pack(side="left")
         b = tk.Button(bf, text="Close", width=10, font=self.ui_font, command=d.destroy); b.primary = True; b.pack(side="right")
-        t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta // 120, "units"))
+        t.bind("<MouseWheel>", lambda e: t.yview_scroll(-3 * e.delta * WHEEL // 120, "units"))
         sh = screen_area(self)[3]
         center_on_screen(d, self, width=min(self.ui_font.measure("0") * 95, screen_area(self)[2] - 80),
                          height=min(round(900 * self.winfo_fpixels("1i") / 96), sh - 80))
@@ -7667,10 +7787,10 @@ class App(tk.Tk):
         tb.bind("<<Selection>>", refresh, add="+"); tb.bind("<ButtonRelease-1>", refresh, add="+")
         tb.bind("<KeyRelease>", lambda e: refresh() if e.keysym in ("Left", "Right", "Up", "Down", "Home", "End") else None, add="+")
         for k in "biu":
-            tb.bind(f"<Control-{k}>", lambda e, k=k: toggle(k)); tb.bind(f"<Control-{k.upper()}>", lambda e, k=k: toggle(k))
+            tb.bind(f"<{MOD}-{k}>", lambda e, k=k: toggle(k)); tb.bind(f"<{MOD}-{k.upper()}>", lambda e, k=k: toggle(k))
         def buttons(parent):
-            for k, label, fnt, tip in (("b", "B", f_b, "Bold (Ctrl+B)"), ("i", "I", f_i, "Italic (Ctrl+I)"),
-                                       ("u", "U", f_u, "Underline (Ctrl+U)")):
+            for k, label, fnt, tip in (("b", "B", f_b, keys("Bold (Ctrl+B)")), ("i", "I", f_i, keys("Italic (Ctrl+I)")),
+                                       ("u", "U", f_u, keys("Underline (Ctrl+U)"))):
                 w = tk.Button(parent, text=label, font=fnt, width=2, relief="flat", bd=0, overrelief="flat", bg="white",
                               fg=TEXT, highlightthickness=1, highlightbackground=BORDER, highlightcolor=DIALOG_COLOR,
                               activebackground=PRESS_BG, activeforeground=DIALOG_COLOR, cursor="hand2", pady=2,
@@ -7800,7 +7920,7 @@ class App(tk.Tk):
             self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=box.typing_colour())
             d.destroy(); return "break"
         self.text_window_buttons(d, ok, "Add text")
-        box.tb.bind("<Control-Return>", ok)
+        box.tb.bind(f"<{MOD}-Return>", ok)
         d.show(box.tb)
         return res[0]
 
@@ -8112,6 +8232,13 @@ class App(tk.Tk):
         place(); w.after(120, place)                       # again once shown: the first try can be ignored at startup
         w.lift(); w.attributes("-topmost", True); w.after(400, lambda: w.winfo_exists() and w.attributes("-topmost", False))
         w.focus_force(); poll()
+
+    def open_documents(self, *paths):
+        """A Mac's Finder opens PDFs in PdfEdit: the first here if nothing is open, the others in new windows."""
+        for p in paths:
+            if self.doc: open_in_new_window(p); continue
+            try: self.load(p)
+            except Exception as e: self.error("PdfEdit", f"Could not open file:\n{e}")
 
     def on_close(self):
         """Closing PdfEdit: if the open PDF has edits that aren't saved, offer Save (same file), Save As (a copy)

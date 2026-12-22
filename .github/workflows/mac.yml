@@ -1,0 +1,90 @@
+name: Mac build
+
+# Builds PdfEdit.app for Apple silicon Macs on the mac branch, tests it on macOS and keeps screenshots.
+# Nothing is released from here.
+
+on:
+  push:
+    branches: [ mac ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pymupdf pillow fonttools pyinstaller
+          python -c "import tkinter, pymupdf, PIL; print('Tk', tkinter.TkVersion, 'PyMuPDF', pymupdf.VersionBind, 'Pillow', PIL.__version__)"
+          sw_vers; system_profiler SPDisplaysDataType | grep -i resolution || true
+
+      - name: Test from source (with screenshots)
+        run: |
+          mkdir -p shots
+          python -I mac/test_mac.py shots 2>&1 | tee shots/log.txt || true
+          test -f shots/results.txt && cat shots/results.txt
+
+      - name: Build PdfEdit.app
+        run: |
+          python - <<'PY'
+          from PIL import Image
+          Image.open("PdfEdit.ico").convert("RGBA").resize((1024, 1024), Image.LANCZOS).save("PdfEdit.icns")
+          PY
+          pyinstaller --noconfirm --windowed --name PdfEdit --icon PdfEdit.icns \
+            --osx-bundle-identifier com.navidlukas.pdfedit --paths . --hidden-import pdfedit \
+            --collect-all pymupdf --collect-submodules fontTools \
+            --add-data "pdfedit.py:." --add-data "PdfEdit.ico:." mac/pdfedit_mac.py
+          python - <<'PY'
+          import plistlib, re
+          v = re.search(r'^APP_VERSION = "([\d.]+)"', open("pdfedit.py").read(), re.M).group(1)
+          p = "dist/PdfEdit.app/Contents/Info.plist"; d = plistlib.load(open(p, "rb"))
+          d.update(CFBundleShortVersionString=v, CFBundleVersion=v, NSHighResolutionCapable=True,
+                   LSMinimumSystemVersion="12.0", NSHumanReadableCopyright="AGPL-3.0",
+                   CFBundleDocumentTypes=[{"CFBundleTypeName": "PDF document", "CFBundleTypeRole": "Editor",
+                                           "LSHandlerRank": "Alternate", "LSItemContentTypes": ["com.adobe.pdf"]}])
+          plistlib.dump(d, open(p, "wb"))
+          PY
+          codesign --force --deep --sign - dist/PdfEdit.app
+          codesign --verify --deep --strict dist/PdfEdit.app && echo "signature ok"
+          du -sh dist/PdfEdit.app
+
+      - name: Run the built app
+        run: |
+          cp shots/sample.pdf /tmp/sample.pdf
+          open -n dist/PdfEdit.app --args /tmp/sample.pdf
+          sleep 20
+          screencapture -x shots/20_app_running.png
+          pgrep -fl "PdfEdit.app/Contents/MacOS/PdfEdit" && echo "APP RUNNING" | tee -a shots/results.txt || echo "FAIL app not running" | tee -a shots/results.txt
+          osascript -e 'tell application "PdfEdit" to quit' || true
+          sleep 3; pkill -f "PdfEdit.app/Contents/MacOS/PdfEdit" || true
+          open -a dist/PdfEdit.app /tmp/sample.pdf
+          sleep 20
+          screencapture -x shots/21_opened_from_finder.png
+          pkill -f "PdfEdit.app/Contents/MacOS/PdfEdit" || true
+          ls ~/Library/Application\ Support/PdfEdit || true
+
+      - name: Zip the app
+        run: |
+          v=$(sed -n 's/^APP_VERSION = "\([0-9][0-9.]*\)".*/\1/p' pdfedit.py | head -1)
+          cd dist && ditto -c -k --keepParent PdfEdit.app "../PdfEdit-$v-mac.zip" && cd .. && ls -l *.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-shots
+          path: shots/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: PdfEdit-*-mac.zip
