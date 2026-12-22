@@ -61,8 +61,9 @@ USING IT
     pixels aren't changed (no quality lost) and other pages showing it keep theirs. Undo brings it back.
     Greyscale, Black & White: the picture in shades of grey, or black and white (a photo with
     uneven light, like a photographed signature, is evened out first so the paper stays clean).
-    Contrast, Brightness: a slider (Less - More, Darker - Lighter) with a preview. Auto first
-    stretches the picture: Contrast from black ink to white paper, Brightness the paper to white.
+    Contrast, Brightness: with a preview, either Auto (the app decides: Contrast stretches the
+    picture from black ink to white paper; Brightness makes the paper white and lifts a dark
+    picture) or the slider (Less - More, Darker - Lighter) to set it yourself.
     Hue: turns the picture's colours round the colour wheel, with a preview; the slider is marked
     with colour names (the colour red becomes).
     Colorize gives the whole picture one colour instead (Red, Yellow, Green, Cyan, Blue, Purple);
@@ -121,9 +122,10 @@ USING IT
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay. Pages chosen like in Delete.
   - Contrast: more or less contrast in scans and pictures (faded text darker, colours stronger),
-    with a slider, a preview of this page's scan and Auto (the full range, black ink to white paper),
-    then which pages. Each picture gets its own Auto.
-  - Brightness: scans and pictures lighter or darker, the same way; Auto first makes the paper white.
+    with a preview of this page's scan: Auto (the full range, black ink to white paper) or the
+    slider; then which pages. With Auto each picture gets its own.
+  - Brightness: scans and pictures lighter or darker, the same way; Auto makes the paper white and
+    lifts dark pictures.
   - Greyscale: text, drawings and pictures become shades of grey (pages chosen like in Delete).
   - Black & White: text and lines become pure black on white, pictures black and white - scans
     like a crisp photocopy, photos as fine dots (pages chosen the same way). Files get much smaller.

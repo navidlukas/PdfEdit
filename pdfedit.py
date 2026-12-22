@@ -2790,8 +2790,8 @@ def clean_background(doc, pages, progress=lambda text: None):
 CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
 
 def tone_levels(im):
-    """Auto: the picture's darkest ink and its paper (the tones 0.5% of it is darker / lighter than), kept from
-    a wild stretch on a nearly flat picture."""
+    """For Auto: the picture's darkest ink and its paper (the tones 0.5% of it is darker / lighter than; kept
+    from a wild stretch on a nearly flat picture), and its middle tone."""
     hist = im.convert("L").histogram(); total = sum(hist)
     def at(p):
         acc = 0
@@ -2799,17 +2799,20 @@ def tone_levels(im):
             acc += n
             if acc >= total * p: return v
         return 255
-    return min(at(0.005), 60), max(at(0.995), 200)
+    return min(at(0.005), 60), max(at(0.995), 200), at(0.5)
 
 def adjust_tones(im, kind, amount, levels=None):
-    """Contrast or Brightness (amount -100 to +100) on a picture (RGB or L); levels (tone_levels, for Auto) first
-    stretches it: Contrast from the darkest ink to black and the paper to white, Brightness only the paper to
-    white. More contrast darkens dark and middle tones (text towards black; near-white paper stays white) and
-    makes colours stronger; less brings the tones together. Brightness lightens or darkens the middle tones."""
+    """Contrast or Brightness on a picture (RGB or L): by hand (amount -100 to +100), or Auto (levels from
+    tone_levels: the app decides). More contrast darkens dark and middle tones (text towards black; near-white
+    paper stays white) and makes colours stronger; less brings the tones together; Auto stretches the picture
+    from its darkest ink to black and its paper to white. Brightness lightens or darkens the middle tones; Auto
+    makes the paper white and lifts a dark picture until its middle tone is mid-grey (it never darkens)."""
     from PIL import Image, ImageEnhance
-    lo, hi = levels or (0, 255)
-    if kind == "Brightness": lo = 0
-    a = amount / 100
+    lo, hi, mid = levels or (0, 255, 0)
+    a = 0 if levels else amount / 100                     # (Auto: the app decides)
+    if kind == "Brightness":
+        lo = 0
+        if levels and 0 < mid < hi / 2: a = max(-1, min(1, -math.log2(math.log(0.5) / math.log(mid / hi))))
     if kind == "Contrast" and a > 0:
         g = 1 + 0.7 * a; k = 0.85; kg = k ** g              # near-white (above k) eases into white: paper stays white
         f = lambda t: t ** g if t < k else kg + (t - k) * (1 - kg) / (1 - k)
@@ -4139,11 +4142,12 @@ def draw_path(dr, path, scale, colour, width):
 class Slider(tk.Canvas):
     """A maroon slider from lo to hi with named marks that hold the knob a little: drag or click it, or use
     the arrow keys. .value is the number (shown with unit); the line is maroon from origin (default lo) to the
-    knob; command() runs after each change."""
+    knob; command() runs after each change. .on = False greys it out (a click then goes to whatever else is bound)."""
     def __init__(self, parent, font, bold, value, marks, command, lo=1, hi=100, origin=None, unit="", chars=50):
         self.k = k = max(1.0, font.metrics("linespace") / 17)
         self.W = round(font.measure("0") * chars)
         self.font, self.bold, self.value, self.marks, self.command = font, bold, value, marks, command
+        self.on = True
         self.lo, self.hi, self.origin, self.unit = lo, hi, lo if origin is None else origin, unit
         room = max(bold.measure(self.shown(v)) for v in (lo, hi, -abs(hi)))     # (the widest number it shows)
         super().__init__(parent, width=self.W + round(8 * k) + room + 4, height=round(font.metrics("linespace") * 2.9),
@@ -4164,22 +4168,24 @@ class Slider(tk.Canvas):
         k, y, q, F = self.k, self.y, self.value, self.font
         self.delete("all")
         self.create_line(self.x0, y, self.x1, y, width=round(4 * k), fill=BORDER, capstyle="round")
-        self.create_line(self.xq(self.origin), y, self.xq(q), y, width=round(4 * k), fill=DIALOG_COLOR, capstyle="round")
+        c = DIALOG_COLOR if self.on else "#C9C2C3"
+        self.create_line(self.xq(self.origin), y, self.xq(q), y, width=round(4 * k), fill=c, capstyle="round")
         r = round(9 * k)
-        self.create_oval(self.xq(q) - r, y - r, self.xq(q) + r, y + r, fill="white", outline=DIALOG_COLOR, width=max(2, round(2 * k)))
-        self.create_text(self.W + round(8 * k), y, text=self.shown(q), font=self.bold, fill=DIALOG_COLOR, anchor="w")
+        self.create_oval(self.xq(q) - r, y - r, self.xq(q) + r, y + r, fill="white", outline=c, width=max(2, round(2 * k)))
+        self.create_text(self.W + round(8 * k), y, text=self.shown(q) if self.on else "", font=self.bold, fill=c, anchor="w")
         near = min((m for m, _ in self.marks), key=lambda m: abs(m - q))
         for m, name in self.marks:
             self.create_line(self.xq(m), y + round(13 * k), self.xq(m), y + round(17 * k), fill="#B5AEAF")
             half = F.measure(name) / 2                    # (a name at the very start begins there)
             self.create_text(self.xq(m) - (min(0, self.xq(m) - half)), y + round(17 * k) + F.metrics("linespace") * 0.65,
-                             text=name, font=F, fill=DIALOG_COLOR if m == near and abs(m - q) <= 5 else MUTED)
+                             text=name, font=F, fill=DIALOG_COLOR if self.on and m == near and abs(m - q) <= 5 else MUTED)
 
     def set(self, v):
         v = max(self.lo, min(self.hi, int(round(v))))
         if v != self.value: self.value = v; self.draw(); self.command()
 
     def drag(self, e):
+        if not self.on: return
         m = min((m for m, _ in self.marks), key=lambda m: abs(self.xq(m) - e.x))
         self.set(m if abs(self.xq(m) - e.x) <= 4 * self.k else self.lo + (e.x - self.x0) / (self.x1 - self.x0) * (self.hi - self.lo))
 
@@ -7030,6 +7036,8 @@ class App(tk.Tk):
         F, B = self.ui_font, self.ui_bold
         levels = tone_levels(im)                           # (Auto from the whole picture, also when zoomed in)
         render = lambda view: adjust_tones(view, kind, amount.value, levels if auto.get() else None)
+        def auto_changed():                                # Auto: the app decides, the slider is greyed out
+            amount.on = not auto.get(); amount.draw(); w.redraw()
         note = {"Contrast": "faded text darker and colours stronger, or softer",
                 "Brightness": "lighter or darker"}[kind]
         w = self.picture_window(kind, kind, note, im, alpha, render, source=source)
@@ -7037,10 +7045,14 @@ class App(tk.Tk):
         self.section(w.d, kind)
         amount = Slider(w.d, F, B, 0, self.TONE_MARKS[kind], w.redraw, lo=-100, hi=100, origin=0, chars=62)
         amount.pack(anchor="w", padx=24)
-        tk.Checkbutton(w.d, text={"Contrast": "Auto: first use the full range, from black ink to white paper",
-                                  "Brightness": "Auto: first make the paper white"}[kind],
-                       variable=auto, font=F, anchor="w", command=w.redraw).pack(fill="x", padx=24, pady=(10, 0))
-        def reset(): amount.value = 0; amount.draw(); auto.set(True); w.redraw()
+        amount.bind("<Button-1>", lambda e: auto.get() and (auto.set(False), auto_changed(), amount.drag(e)), add="+")
+        tk.Checkbutton(w.d, text={"Contrast": "Auto: the full range, from black ink to white paper",
+                                  "Brightness": "Auto: white paper, and a dark picture lifted"}[kind],
+                       variable=auto, font=F, anchor="w", command=auto_changed).pack(fill="x", padx=24, pady=(10, 0))
+        tk.Label(w.d, text="With Auto ticked the app decides; move the slider to set it yourself.", font=F, fg="#777",
+                 anchor="w").pack(fill="x", padx=24, pady=(4, 0))
+        auto_changed()
+        def reset(): amount.value = 0; auto.set(True); auto_changed()
         return self.picture_window_buttons(w, "Apply", reset, lambda: (amount.value, auto.get()), amount)
 
     def picture_tones(self, i, pic, kind):
