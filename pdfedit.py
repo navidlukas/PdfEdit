@@ -4844,13 +4844,13 @@ class App(tk.Tk):
     def _layout(self, z, W):
         """Page positions at zoom z for a window W wide: tops, lefts, sizes, the scroll area's left edge,
         its width and height. The left edge is below 0 while the pinned tool panel covers part of a page:
-        room to scroll the page out from under the panel."""
+        room to scroll the page out from under the panel, to the same grey margin as at the top."""
         y, tops, lefts, sizes, maxw = M, [], [], [], 0
         for p in self.doc:
             w, h = p.rect.width * z, p.rect.height * z
             tops.append(y); lefts.append(max(M, (W - w) // 2)); sizes.append((w, h))
             y += h + M; maxw = max(maxw, w)
-        x0 = min(0, min(lefts) - self.tools_w) if lefts and self.tools_pinned else 0
+        x0 = min(0, min(lefts) - self.tools_w - M) if lefts and self.tools_pinned else 0   # (the same grey margin as above)
         return tops, lefts, sizes, x0, max(W, maxw + 2 * M), y
 
     def view_to(self, x, y):
