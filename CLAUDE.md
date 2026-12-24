@@ -74,6 +74,11 @@
   Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
+- Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
+  in the printable area for Fit / Actual / Shrink, `turned` for landscape, `print_landscape` for Auto). `printers`,
+  `printer_info`; Windows: `printer_setup` (DEVMODE, also the printer's own Settings window), `setup_with`,
+  `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
+  Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel and of Print.
 - Mac (Apple silicon) uses the same `pdfedit.py`; Windows behaviour must stay exactly as it is. `MAC` flag;
   `DATA_DIR` (Mac: ~/Library/Application Support/PdfEdit; Windows: `APP_DIR`) holds passwords.txt, settings.json,
   fonts\ and update\; `MOD` (Command / Control) for key bindings, `keys(text)` turns "Ctrl+S" into "⌘S" in shown

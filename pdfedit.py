@@ -2168,6 +2168,202 @@ def libreoffice_path():
         if os.path.exists(p): return p
     return None
 
+# ---------- printing. Windows: each page goes straight to the printer (GDI) as a picture, PRINT_DPI fine at most,
+# a band of rows at a time (memory stays small); nothing goes through another program. Mac (and Linux): a PDF of
+# the pages goes to the system's printing (CUPS: lp). ----------
+PRINT_DPI = {True: 300, False: 600}                      # colour / black & white (1 byte a dot: finer for the same size)
+PRINT_BAND = 1000                                        # rows of dots sent at a time
+_WP = None
+
+def win_print_api():
+    """Windows' printing functions, with their argument types (handles are 64-bit). Once."""
+    global _WP
+    if _WP: return _WP
+    import ctypes
+    from ctypes import wintypes as W
+    g, s, P, I = ctypes.windll.gdi32, ctypes.WinDLL("winspool.drv"), ctypes.c_void_p, ctypes.c_int
+    U = ctypes.POINTER(W.DWORD)
+    for f, res, args in ((g.CreateDCW, P, (W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, P)), (g.CreateICW, P, (W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, P)),
+                         (g.ResetDCW, P, (P, P)), (g.StartDocW, I, (P, P)), (g.StartPage, I, (P,)), (g.EndPage, I, (P,)),
+                         (g.EndDoc, I, (P,)), (g.AbortDoc, I, (P,)), (g.DeleteDC, W.BOOL, (P,)), (g.GetDeviceCaps, I, (P, I)),
+                         (g.SetStretchBltMode, I, (P, I)), (g.SetBrushOrgEx, W.BOOL, (P, I, I, P)),
+                         (g.StretchDIBits, I, (P,) + (I,) * 8 + (P, P, W.UINT, W.DWORD)),
+                         (s.OpenPrinterW, W.BOOL, (W.LPCWSTR, ctypes.POINTER(W.HANDLE), P)), (s.ClosePrinter, W.BOOL, (W.HANDLE,)),
+                         (s.DocumentPropertiesW, W.LONG, (W.HWND, W.HANDLE, W.LPCWSTR, P, P, W.DWORD)),
+                         (s.DeviceCapabilitiesW, I, (W.LPCWSTR, W.LPCWSTR, W.WORD, P, P)),
+                         (s.EnumPrintersW, W.BOOL, (W.DWORD, W.LPCWSTR, W.DWORD, P, W.DWORD, U, U)),
+                         (s.GetDefaultPrinterW, W.BOOL, (W.LPWSTR, U))):
+        f.restype, f.argtypes = res, args
+    _WP = types.SimpleNamespace(g=g, s=s, ct=ctypes)
+    return _WP
+
+def run_quiet(args):
+    """A command's output ("" if it can't run)."""
+    import subprocess
+    try: return subprocess.run(args, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError): return ""
+
+def printers():
+    """The printers' names, and the default one's (or None)."""
+    if sys.platform != "win32":
+        names = run_quiet(["lpstat", "-e"]).split()
+        d = run_quiet(["lpstat", "-d"]).rpartition(":")[2].strip()
+        return names, d if d in names else None
+    A = win_print_api(); ct = A.ct
+    need, count = ct.c_ulong(), ct.c_ulong()
+    A.s.EnumPrintersW(6, None, 4, None, 0, ct.byref(need), ct.byref(count))    # local and network printers
+    buf = ct.create_string_buffer(need.value or 1)
+    if not A.s.EnumPrintersW(6, None, 4, buf, need, ct.byref(need), ct.byref(count)): return [], None
+    step = 3 * ct.sizeof(ct.c_void_p)                    # PRINTER_INFO_4: its name first
+    names = [ct.wstring_at(ct.c_void_p.from_buffer(buf, k * step).value) for k in range(count.value)]
+    n = ct.c_ulong(0); A.s.GetDefaultPrinterW(None, ct.byref(n))
+    d = ct.create_unicode_buffer(n.value or 1)
+    return names, d.value if n.value and A.s.GetDefaultPrinterW(d, ct.byref(n)) and d.value in names else None
+
+def printer_setup(name, setup=None, window=None):
+    """Windows: a printer's setup (its DEVMODE, as bytes): the printer's own, or setup changed in the printer's own
+    window (window: the pop-up it opens over; None if Cancel is clicked there)."""
+    A = win_print_api(); ct = A.ct
+    h = ct.c_void_p()
+    if not A.s.OpenPrinterW(name, ct.byref(h), None): raise OSError(f"{name} can't be reached")
+    try:
+        size = A.s.DocumentPropertiesW(None, h, name, None, None, 0)
+        if size <= 0: raise OSError(f"{name} doesn't give its settings")
+        out = ct.create_string_buffer(size)
+        given = ct.create_string_buffer(setup, max(size, len(setup))) if setup else None
+        r = A.s.DocumentPropertiesW(window, h, name, out, given, 2 | (8 if setup else 0) | (4 if window else 0))
+    finally: A.s.ClosePrinter(h)
+    return None if r != 1 else out.raw                   # (1: OK)
+
+def setup_with(setup, landscape=None, colour=None, duplex=None):
+    """A copy of a printer setup (DEVMODE) with these set, and one copy (PdfEdit sends each copy itself)."""
+    import struct
+    b = bytearray(setup)
+    fields = struct.unpack_from("<I", b, 72)[0] | 0x100  # dmFields: copies, and what is set
+    struct.pack_into("<h", b, 86, 1)
+    for value, at, flag in ((landscape, 76, 0x1), (colour, 92, 0x800), (duplex, 94, 0x1000)):
+        if value is not None: struct.pack_into("<h", b, at, 2 if value else 1); fields |= flag
+    struct.pack_into("<I", b, 72, fields)
+    return bytes(b)
+
+def setup_choices(setup):
+    """Colour and both sides as a printer setup has them."""
+    import struct
+    colour, duplex = struct.unpack_from("<hh", setup, 92)
+    return colour != 1, duplex > 1
+
+def dc_paper(dc):
+    """A printer's page (Windows): its paper and printable area in points, and its dots per point."""
+    g = win_print_api().g
+    pw, ph, ox, oy, hr, vr, dx, dy = (g.GetDeviceCaps(dc, k) for k in (110, 111, 112, 113, 8, 10, 88, 90))
+    return {"paper": (pw * 72 / dx, ph * 72 / dy), "area": (ox * 72 / dx, oy * 72 / dy, (ox + hr) * 72 / dx, (oy + vr) * 72 / dy),
+            "dots": (dx / 72, dy / 72)}
+
+def printer_info(name, setup=None):
+    """What a printer prints on, upright: {"paper": (w, h), "area": printable (x0, y0, x1, y1), in points;
+    "colour", "duplex": whether it can}. (Mac and Linux: the paper set for it, a small margin, both can.)"""
+    if sys.platform != "win32":
+        opts = run_quiet(["lpoptions", "-p", name])
+        m = re.search(r"media=\S*?(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(mm|in)", opts)
+        got = re.search(r"media=(\w+)", opts)
+        w, h = ((float(m[1]) * (72 if m[3] == "in" else 72 / 25.4), float(m[2]) * (72 if m[3] == "in" else 72 / 25.4)) if m else
+                next((size for size, n in PAPER.items() if got and n.lower() == got[1].lower()), (595, 842)))
+        return {"paper": (w, h), "area": (12, 12, w - 12, h - 12), "colour": True, "duplex": True}
+    A = win_print_api()
+    dc = A.g.CreateICW("WINSPOOL", name, None, A.ct.create_string_buffer(setup_with(setup, landscape=False), len(setup)))
+    if not dc: raise OSError(f"{name} doesn't answer")
+    try: info = dc_paper(dc)
+    finally: A.g.DeleteDC(dc)
+    info.update(colour=A.s.DeviceCapabilitiesW(name, None, 32, None, None) == 1,       # DC_COLORDEVICE
+                duplex=A.s.DeviceCapabilitiesW(name, None, 7, None, None) == 1)        # DC_DUPLEX
+    return info
+
+def turned(info):
+    """The same paper the other way up (its printable area turned with it)."""
+    (w, h), (x0, y0, x1, y1) = info["paper"], info["area"]
+    return {**info, "paper": (h, w), "area": (y0, w - x1, y1, w - x0)}
+
+def print_landscape(page, orient):
+    return orient == "landscape" or orient == "auto" and page.rect.width > page.rect.height
+
+def print_place(page_w, page_h, info, size):
+    """Where a page goes on the paper (x0, y0, x1, y1 in points), in the middle of its printable area: as large as
+    fits (fit), its real size (actual), or its real size unless that doesn't fit (shrink)."""
+    x0, y0, x1, y1 = info["area"]
+    s = min((x1 - x0) / page_w, (y1 - y0) / page_h)
+    if size == "actual" or size == "shrink" and s > 1: s = 1
+    cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, page_w * s / 2, page_h * s / 2
+    return cx - w, cy - h, cx + w, cy + h
+
+def print_pages(doc, pages, printer, opt, title, progress):
+    """Print pages (0-based, in order) of doc. opt: setup (Windows), size, orient, colour, duplex, copies, collate."""
+    order = [k for c in range(opt["copies"]) for k in pages] if opt["collate"] else [k for k in pages for c in range(opt["copies"])]
+    if sys.platform != "win32":                          # a PDF of the pages to the system's printing
+        import subprocess, tempfile
+        part = pymupdf.open("pdf", doc.tobytes()); part.select(pages)
+        fd, path = tempfile.mkstemp(suffix=".pdf"); os.close(fd)
+        try:
+            part.save(path)
+            args = ["lp", "-d", printer, "-t", title, "-n", str(opt["copies"]), "-o", "collate=" + str(opt["collate"]).lower(),
+                    "-o", "print-scaling=" + {"fit": "fit", "actual": "none", "shrink": "auto-fit"}[opt["size"]],
+                    "-o", "sides=" + ("two-sided-long-edge" if opt["duplex"] else "one-sided")]
+            if opt["orient"] != "auto": args += ["-o", "orientation-requested=" + ("4" if opt["orient"] == "landscape" else "3")]
+            if not opt["colour"]: args += ["-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray"]
+            progress("sending\u2026")
+            r = subprocess.run(args + [path], capture_output=True, text=True, timeout=120)
+            if r.returncode: raise OSError(r.stderr.strip() or "the printer didn't take the pages")
+        finally: os.remove(path)
+        return
+    from PIL import Image
+    import struct
+    A = win_print_api(); g, ct = A.g, A.ct
+    grey = not opt["colour"]
+    def setup(landscape):
+        b = setup_with(opt["setup"], landscape=landscape, colour=opt["colour"], duplex=opt["duplex"])
+        return ct.create_string_buffer(b, len(b))
+    class DOCINFO(ct.Structure):
+        _fields_ = [("size", ct.c_int), ("name", ct.c_wchar_p), ("output", ct.c_wchar_p), ("kind", ct.c_wchar_p), ("flags", ct.c_ulong)]
+    di = DOCINFO(ct.sizeof(DOCINFO), title, None, None, 0)
+    landscape = print_landscape(doc[order[0]], opt["orient"])
+    dc = g.CreateDCW("WINSPOOL", printer, None, setup(landscape))
+    if not dc: raise OSError(f"{printer} doesn't answer")
+    palette = b"".join(bytes((v, v, v, 0)) for v in range(256)) if grey else b""
+    try:
+        if g.StartDocW(dc, ct.byref(di)) <= 0: raise OSError("the printer didn't start the job")
+        for done, k in enumerate(order, 1):
+            progress(f"page {done} of {len(order)}\u2026")
+            page = doc[k]
+            if print_landscape(page, opt["orient"]) != landscape:        # (turned between pages)
+                landscape = not landscape; g.ResetDCW(dc, setup(landscape))
+            if g.StartPage(dc) <= 0: raise OSError("the printer didn't take a page")
+            g.SetStretchBltMode(dc, 4); g.SetBrushOrgEx(dc, 0, 0, None)  # (HALFTONE: smooth when stretched)
+            info = dc_paper(dc); (dx, dy), (ax, ay) = info["dots"], info["area"][:2]
+            pw, ph = page.rect.width, page.rect.height
+            x0, y0, x1, y1 = print_place(pw, ph, info, opt["size"])
+            s = (x1 - x0) / pw                            # points on the paper for each point of the page
+            z = min(s * dx, PRINT_DPI[not grey] / 72)    # the picture's dots for each point of the page
+            band = PRINT_BAND / z
+            left, right = round((x0 - ax) * dx), round((x1 - ax) * dx)
+            t = 0
+            while t < ph - 0.01:
+                b = min(ph, t + band)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(z, z), clip=pymupdf.Rect(0, t, pw, b),
+                                      colorspace=pymupdf.csGRAY if grey else pymupdf.csRGB, alpha=False)
+                w, h = pix.width, pix.height
+                im = Image.frombytes("L" if grey else "RGB", (w, h), pix.samples)
+                stride = (w * (1 if grey else 3) + 3) // 4 * 4                 # (rows of 4-byte steps)
+                bits = im.tobytes("raw", "L" if grey else "BGR", stride, 1)
+                head = struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 8 if grey else 24, 0, 0, 0, 0, 256 if grey else 0, 0)
+                top, bottom = round((y0 + t * s - ay) * dy), round((y0 + b * s - ay) * dy)
+                if not g.StretchDIBits(dc, left, top, right - left, bottom - top, 0, 0, w, h, bits, head + palette, 0, 0x00CC0020):
+                    raise OSError("the printer didn't take a page's picture")
+                t = b
+            if g.EndPage(dc) <= 0: raise OSError("the printer didn't finish a page")
+        if g.EndDoc(dc) <= 0: raise OSError("the printer didn't finish the job")
+    except Exception:
+        g.AbortDoc(dc); raise
+    finally: g.DeleteDC(dc)
+
 WORD_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -4620,6 +4816,7 @@ TIPS = {
     "Open...": "Open a PDF file (Ctrl+O).",
     "Save": "Save the changes to this file (Ctrl+S).",
     "Save As...": "Save the PDF with a new name or in another folder (Ctrl+Shift+S).",
+    "Print...": "Print the PDF: the printer, pages, copies, size, colour and sides, with each page shown as it comes out (Ctrl+P).",
     "Document Properties": "Everything about this PDF: title, author, dates, security, pages, fonts and more (Ctrl+I).",
     "Set As Default": "Make PdfEdit the app that opens PDF files in Windows.",
     "Right-click Menu (Convert / Combine)": "Add \u201cConvert to PDF\u201d and \u201cCombine PDF files\u201d to the right-click menu in File Explorer.",
@@ -4678,6 +4875,7 @@ class App(tk.Tk):
         menu.add_command(label="Open...", accelerator=acc("O"), command=self.open)
         menu.add_command(label="Save", accelerator=acc("S"), command=self.save)
         menu.add_command(label="Save As...", accelerator=acc("Shift+S"), command=self.save_as)
+        menu.add_command(label="Print...", accelerator=acc("P"), command=self.print_pdf)
         menu.add_separator()
         menu.add_command(label="Document Properties", accelerator=acc("I"), command=self.show_info)
         menu.add_separator()
@@ -4782,7 +4980,7 @@ class App(tk.Tk):
         self.bind(f"<{MOD}-o>", lambda e: self.open())        # works with no PDF open too
         for k, f in {f"<{MOD}-s>": self.save, f"<{MOD}-S>": self.save_as, f"<{MOD}-z>": self.do_undo,
                      "<Command-Z>" if MAC else "<Control-y>": self.do_redo, f"<{MOD}-0>": lambda: self.set_zoom(None),
-                     f"<{MOD}-i>": self.show_info, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
+                     f"<{MOD}-i>": self.show_info, f"<{MOD}-p>": self.print_pdf, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
                      f"<{MOD}-v>": self.paste_key, f"<{MOD}-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
@@ -6318,6 +6516,7 @@ class App(tk.Tk):
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Downsample": self.downsample, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         self.tool_icons = {}
+        self.print_setups = {}                             # (Windows: each printer's setup, as changed in its Settings)
         icon = self.icon_image
         # the edge strip: always there, the mouse on it opens the panel
         edge = tk.Frame(self, bg=DIALOG_COLOR, width=TOOLS_EDGE, cursor="hand2")
@@ -6837,6 +7036,157 @@ class App(tk.Tk):
         self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
         return True
 
+    def print_pdf(self):
+        """File > Print (Ctrl+P): the settings on the left, on the right each page as it comes out on the paper
+        (print_pages prints it)."""
+        if not self.doc: return
+        self.config(cursor="watch"); self.update_idletasks()
+        try: names, default = printers()
+        finally: self.config(cursor="")
+        if not names: return self.info("Print", "No printer is set up on this computer.")
+        doc, n, here, F, B = self.doc, len(self.doc), self.current(), self.ui_font, self.ui_bold
+        saved, setups = load_settings().get("print", {}), self.print_setups
+        st = {"printer": saved.get("printer") if saved.get("printer") in names else default or names[0], "at": 0, "info": None,
+              "size": saved.get("size", "fit"), "orient": saved.get("orient", "auto"),
+              "colour": saved.get("colour", True), "duplex": saved.get("duplex", False)}
+        d = Dialog(self); d.title("Print"); d.transient(self)
+        body = tk.Frame(d); body.pack(fill="both")
+        left = tk.Frame(body); left.pack(side="left", fill="y", pady=(4, 0))
+        chosen, entry = (self.pages_choice(left, n, here, lambda: show(), first="all", verb="print") if n > 1
+                         else ((lambda: [0]), None))
+        # the printer: picked from a list; on Windows its own settings too
+        self.section(left, "Printer")
+        row = tk.Frame(left); row.pack(fill="x", padx=24)
+        pick = tk.Label(row, anchor="w", bg="white", bd=0, highlightthickness=1, highlightbackground=BORDER, padx=8, pady=5,
+                        cursor="hand2"); pick.no_theme = True; pick.pack(side="left", fill="x", expand=True)
+        which = tk.StringVar(d, value=st["printer"])
+        plain = lambda name: name if sys.platform == "win32" else name.replace("_", " ")   # (Mac: "Office_LaserJet")
+        shown = lambda name: plain(name) + ("  (default)" if name == default else "")
+        menu = tk.Menu(self, tearoff=0, font=F, bg="white", fg=TEXT, activebackground=HOVER_BG, activeforeground=DIALOG_COLOR)
+        d.bind("<Destroy>", lambda e: e.widget is d and menu.destroy(), add="+")
+        for name in names:
+            menu.add_radiobutton(label=shown(name), value=name, variable=which,
+                                 command=lambda: set_printer(which.get()))
+        pick.bind("<Button-1>", lambda e: menu.tk_popup(pick.winfo_rootx(), pick.winfo_rooty() + pick.winfo_height()))
+        if sys.platform == "win32":
+            link = tk.Label(row, text="Settings\u2026", fg=DIALOG_COLOR, cursor="hand2"); link.pack(side="left", padx=(12, 0))
+            link.bind("<Button-1>", lambda e: printer_window())
+        about = tk.Label(left, text="", fg="#777", anchor="w"); about.pack(fill="x", padx=24, pady=(6, 0))
+        self.section(left, "Copies")
+        row = tk.Frame(left); row.pack(fill="x", padx=24)
+        many = tk.StringVar(d, value="1")
+        copies = tk.Spinbox(row, from_=1, to=999, width=4, justify="center", textvariable=many); copies.pack(side="left", ipady=2)
+        collate = tk.BooleanVar(d, value=saved.get("collate", True))
+        tk.Checkbutton(row, text="Collate (1, 2, 3 \u2026 1, 2, 3)", variable=collate).pack(side="left", padx=(14, 0))
+        chips = {}
+        def choose(key, value): st[key] = value; paint(); show()
+        for key, title, opts in (("size", "Size", (("fit", "Fit"), ("actual", "Actual size"), ("shrink", "Shrink large pages"))),
+                                 ("orient", "Orientation", (("auto", "Auto"), ("portrait", "Portrait"), ("landscape", "Landscape"))),
+                                 ("colour", "Colour", ((True, "Colour"), (False, "Black & white"))),
+                                 ("duplex", "Sides", ((False, "One side"), (True, "Both sides")))):
+            self.section(left, title)
+            row = tk.Frame(left); row.pack(fill="x", padx=24)
+            for v, t in opts:
+                chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
+        def paint():                                       # (what the printer can't do: greyed out)
+            for (k, v), b in chips.items():
+                off = v is True and k in ("colour", "duplex") and not st["info"][k]
+                b.config(state="disabled" if off else "normal"); self.paint_chip(b, st[k] == v)
+                if off: b.config(fg="#BBB")
+        # the page as it comes out on the paper
+        right = tk.Frame(body, bg=SOFT_BG); right.no_theme = True
+        right.pack(side="left", fill="both", expand=True, padx=(8, 24), pady=(22, 0))
+        side = F.metrics("linespace") * 22
+        cv = tk.Canvas(right, width=round(side * 0.78), height=side, bg=SOFT_BG, highlightthickness=0); cv.pack(padx=20, pady=(18, 4))
+        nav = tk.Frame(right, bg=SOFT_BG); nav.no_theme = True; nav.pack(pady=(4, 6))
+        arrows = []
+        for t, step in (("\u2039", -1), (None, 0), ("\u203a", 1)):
+            lb = tk.Label(nav, text=t or "", font=B if t else F, bg=SOFT_BG, fg=TEXT, padx=8, cursor="hand2" if t else "")
+            lb.pack(side="left"); arrows.append(lb)
+            if t: lb.bind("<Button-1>", lambda e, step=step: (st.update(at=st["at"] + step), show()))
+        caption = tk.Label(right, text="", bg=SOFT_BG, fg="#777"); caption.pack(pady=(0, 14))
+        def pages_now():
+            got = chosen()
+            return got if isinstance(got, list) else [here]
+        def show():
+            pages = pages_now()
+            st["at"] = max(0, min(st["at"], len(pages) - 1)); k = pages[st["at"]]; page = doc[k]
+            paper = turned(st["info"]) if print_landscape(page, st["orient"]) else st["info"]
+            (w, h), W, H = paper["paper"], int(cv["width"]), int(cv["height"])
+            sc = min((W - 8) / w, (H - 8) / h); ox, oy = (W - w * sc) / 2, (H - h * sc) / 2
+            cv.delete("all")
+            cv.create_rectangle(ox + 3, oy + 3, ox + w * sc + 3, oy + h * sc + 3, fill="#D8D4CF", outline="")
+            cv.create_rectangle(ox, oy, ox + w * sc, oy + h * sc, fill="white", outline="#BBB")
+            pw, ph = page.rect.width, page.rect.height
+            x0, y0, x1, y1 = print_place(pw, ph, paper, st["size"]); s = (x1 - x0) / pw
+            seen = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)          # (actual size: what is on the paper)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(s * sc, s * sc), alpha=False,
+                                  colorspace=pymupdf.csRGB if st["colour"] else pymupdf.csGRAY,
+                                  clip=pymupdf.Rect((seen[0] - x0) / s, (seen[1] - y0) / s, (seen[2] - x0) / s, (seen[3] - y0) / s))
+            cv.img = tk.PhotoImage(data=pix.tobytes("ppm"))
+            cv.create_image(ox + seen[0] * sc, oy + seen[1] * sc, image=cv.img, anchor="nw")
+            arrows[1].config(text=f"Page {k + 1} of {n}" if len(pages) == n else f"Page {k + 1}  ({st['at'] + 1} of {len(pages)})")
+            arrows[0].config(fg=TEXT if st["at"] > 0 else "#CCC"); arrows[2].config(fg=TEXT if st["at"] < len(pages) - 1 else "#CCC")
+            cut = seen != (x0, y0, x1, y1)
+            caption.config(text=f"{paper_name(*paper['paper']) or 'This'} paper  \u00b7  " + (
+                "fits the paper" if st["size"] == "fit" or st["size"] == "shrink" and s < 1 else
+                "real size: part is cut off" if cut else "real size"))
+            count()
+        def count():                                       # the pages and copies, by the buttons
+            got = chosen()
+            try: c = int(copies.get())
+            except ValueError: c = 0
+            note.config(text="" if isinstance(got, str) else "Copies: 1 to 999" if not 1 <= c <= 999 else
+                        f"{len(got)} page{'s' if len(got) != 1 else ''}  \u00b7  {c} cop{'ies' if c != 1 else 'y'}",
+                        fg="#777" if 1 <= c <= 999 else ERROR)                # (wrong pages: said by the box)
+        def set_printer(name):
+            st["printer"], ok = name, True
+            try:
+                if sys.platform == "win32" and name not in setups: setups[name] = printer_setup(name)
+                st["info"] = printer_info(name, setups.get(name))
+            except OSError:
+                ok, st["info"] = False, {"paper": (595, 842), "area": (18, 18, 577, 824), "colour": True, "duplex": True}
+            info = st["info"]
+            st["colour"] &= info["colour"]; st["duplex"] &= info["duplex"]
+            pick.config(text=shown(name) + "   \u25be")
+            paper = paper_name(*info["paper"]) or "{:.0f} \u00d7 {:.0f} mm".format(*(v / 72 * 25.4 for v in info["paper"]))
+            about.config(fg=ERROR if not ok else "#777", text="This printer can't be reached." if not ok else
+                         f"{paper} paper" if sys.platform != "win32" else f"{paper} paper  \u00b7  " +
+                         ("colour" if info["colour"] else "black & white only") + "  \u00b7  " +
+                         ("prints both sides" if info["duplex"] else "one side only"))
+            go_b.config(state="normal" if ok else "disabled"); paint(); show()
+        def printer_window():                              # (Windows) the printer's own settings: tray, quality...
+            name = st["printer"]
+            try: got = printer_setup(name, setups.get(name), window=int(d.wm_frame(), 16))
+            except OSError as ex: return self.error("Print", f"Could not open the printer's settings:\n{ex}", parent=d)
+            if got:
+                setups[name] = got; st["colour"], st["duplex"] = setup_choices(got); set_printer(name)
+        def go():
+            got = chosen()
+            try: c = int(copies.get())
+            except ValueError: c = 0
+            if isinstance(got, str): return entry.focus_set()
+            if not 1 <= c <= 999 or str(go_b.cget("state")) == "disabled": return copies.focus_set()
+            keep = {k: st[k] for k in ("size", "orient", "colour", "duplex")}
+            save_setting("print", {"printer": st["printer"], "collate": collate.get(), **keep})
+            d.destroy()
+            self.config(cursor="watch")
+            try:
+                print_pages(doc, got, st["printer"], {**keep, "copies": c, "collate": collate.get(), "setup": setups.get(st["printer"])},
+                            os.path.basename(self.path) if self.path else "PdfEdit", self.progress_to("Print"))
+            except Exception as ex:
+                self.config(cursor=""); self.status.config(text="")
+                return self.error("Print", f"Could not print:\n{ex}")
+            self.config(cursor="")
+            self.say(f"Sent {len(got)} page{'s' if len(got) != 1 else ''} to {plain(st['printer'])}")
+        ft = self.footer(d)
+        go_b = tk.Button(ft, text="Print", width=10, command=go); go_b.primary = True; go_b.pack(side="right", padx=(8, 0))
+        tk.Button(ft, text="Cancel", width=10, command=d.destroy).pack(side="right")
+        note = tk.Label(ft, text="", fg="#777", bg=SOFT_BG); note.pack(side="left")
+        set_printer(st["printer"]); many.trace_add("write", lambda *a: count())
+        d.bind("<Return>", lambda e: go())
+        d.show(go_b)
+
     def show_info(self):
         """File > Document Properties: everything about the open PDF in a window that can be copied."""
         if not self.doc: return self.say("Open a PDF first")
@@ -7216,31 +7566,10 @@ class App(tk.Tk):
             if e.job: self.after_cancel(e.job)
             e.job = self.after(120, self.edit_preview)
         body = tk.Frame(f); body.pack(fill="x")
-        e.pages = lambda: [e.i]                            # the pages chosen (0-based), or what is wrong with them
+        e.pages, entry = (lambda: [e.i]), None             # the pages chosen (0-based), or what is wrong with them
         if pages and n > 1:                                # Pages: this page, all, or the pages typed
             pg = tk.Frame(f); pg.pack(fill="x")
-            self.section(pg, "Pages")
-            which, typed = tk.StringVar(f, value="this"), tk.StringVar(f)
-            def pages_changed(*a):
-                got = e.pages()
-                hint.config(text=got[0].upper() + got[1:] if isinstance(got, str) else "e.g. 1-3, 7",
-                            fg=ERROR if isinstance(got, str) else "#777")
-                if e.on_pages: e.on_pages()
-            for value, text in (("this", "This page"), ("all", f"All pages ({n})")):
-                tk.Radiobutton(pg, text=text, variable=which, value=value, anchor="w",
-                               command=pages_changed).pack(fill="x", padx=24, pady=(0, 4))
-            row = tk.Frame(pg); row.pack(fill="x", padx=24)
-            tk.Radiobutton(row, text="Pages", variable=which, value="some",
-                           command=lambda: (entry.focus_set(), pages_changed())).pack(side="left")
-            entry = tk.Entry(row, textvariable=typed, width=12); entry.pack(side="left", padx=(8, 0), ipady=1)
-            hint = tk.Label(row, text="e.g. 1-3, 7", fg="#777"); hint.pack(side="left", padx=(8, 0))
-            typed.trace_add("write", lambda *a: (which.set("some"), pages_changed()))
-            def chosen():
-                if which.get() == "this": return [e.i]
-                if which.get() == "all": return list(range(n))
-                try: return [p - 1 for p in parse_pages(typed.get(), n, allow_all=True, verb="change")]
-                except ValueError as ex: return str(ex)
-            e.pages = chosen
+            e.pages, entry = self.pages_choice(pg, n, e.i, lambda: e.on_pages and e.on_pages())
         hold = tk.Label(f, text="  Hold to compare with the original", fg=MUTED, anchor="w", compound="left", cursor="hand2",
                         image=self.icon_image("original", MUTED))
         hold.pack(fill="x", padx=24, pady=(18, 0))
@@ -7267,6 +7596,34 @@ class App(tk.Tk):
         self._theme(f, PANEL_BG)
         self.relayout(); self.edit_preview()
         (focus or b).focus_set()
+
+    def pages_choice(self, parent, n, i, changed=None, first="this", verb="change"):
+        """The Pages section in parent: this page (i), all pages, or the pages typed (first: the one chosen at first).
+        changed() hears each change. Returns chosen() (the pages, 0-based, or what is wrong with them) and the box
+        the pages are typed in."""
+        self.section(parent, "Pages")
+        which, typed = tk.StringVar(parent, value=first), tk.StringVar(parent)
+        def pages_changed(*a):
+            got = chosen()
+            hint.config(text=got[0].upper() + got[1:] if isinstance(got, str) else "e.g. 1-3, 7",
+                        fg=ERROR if isinstance(got, str) else "#777")
+            if changed: changed()
+        choices = (("this", "This page"), ("all", f"All pages ({n})"))
+        for value, text in choices if first == "this" else choices[::-1]:
+            tk.Radiobutton(parent, text=text, variable=which, value=value, anchor="w",
+                           command=pages_changed).pack(fill="x", padx=24, pady=(0, 4))
+        row = tk.Frame(parent); row.pack(fill="x", padx=24)
+        tk.Radiobutton(row, text="Pages", variable=which, value="some",
+                       command=lambda: (entry.focus_set(), pages_changed())).pack(side="left")
+        entry = tk.Entry(row, textvariable=typed, width=12); entry.pack(side="left", padx=(8, 0), ipady=1)
+        hint = tk.Label(row, text="e.g. 1-3, 7", fg="#777"); hint.pack(side="left", padx=(8, 0))
+        typed.trace_add("write", lambda *a: (which.set("some"), pages_changed()))
+        def chosen():
+            if which.get() == "this": return [i]
+            if which.get() == "all": return list(range(n))
+            try: return [p - 1 for p in parse_pages(typed.get(), n, allow_all=True, verb=verb)]
+            except ValueError as ex: return str(ex)
+        return chosen, entry
 
     def descendants(self, w):
         for c in w.winfo_children(): yield c; yield from self.descendants(c)
