@@ -2375,6 +2375,8 @@ POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPoli
 
 # ---------- Scan (Windows): Windows' own scanner support (WIA) gives the pictures, PdfEdit makes the pages ----------
 SCAN_SOURCES = {"glass": 2, "feeder": 1, "duplex": 5}   # WIA document handling: flatbed, feeder, feeder + both sides
+SCAN_PAPERS = {n: {"width": w * 1000 // 72, "height": h * 1000 // 72}          # the paper's area, in 1/1000 inch
+               for (w, h), n in PAPER.items() if n in ("A4", "Letter", "Legal")}
 SCAN_JPEG = 85                                         # scanned pages: JPEG about as scanners save them
 SCAN_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -2402,11 +2404,21 @@ if (-not $info) { "ERROR`tThe scanner can't be found. Is it switched on and conn
 try { $dev = $info.Connect() } catch { "ERROR`tThe scanner doesn't answer (it may be busy or asleep): " + $_.Exception.Message; exit }
 $source = [int]$env:PDFEDIT_SOURCE
 Set-Prop $dev.Properties 3088 $source              # glass / feeder / feeder, both sides
-if ($source -ne 2) { Set-Prop $dev.Properties 3096 0 }   # the feeder: every page in it
+if ($source -ne 2) { Set-Prop $dev.Properties 3096 1 }   # the feeder: a page at a time, until it's empty (some refuse 0: all)
 $item = $dev.Items.Item(1)
+$dpi = [int]$env:PDFEDIT_DPI
 Set-Prop $item.Properties 6146 ([int]$env:PDFEDIT_INTENT)   # colour / greyscale
-Set-Prop $item.Properties 6147 ([int]$env:PDFEDIT_DPI)
-Set-Prop $item.Properties 6148 ([int]$env:PDFEDIT_DPI)
+Set-Prop $item.Properties 6147 $dpi
+Set-Prop $item.Properties 6148 $dpi
+$reg = Prop $dev.Properties $(if ($source -eq 2) { 3079 } else { 3078 })   # where the paper lies: left, centre or right
+foreach ($a in @(@(6149, 6151, $env:PDFEDIT_WIDTH, $(if ($reg) { $reg.Value } else { 0 })), @(6150, 6152, $env:PDFEDIT_HEIGHT, 0))) {
+  $ext = Prop $item.Properties $a[1]                 # the paper's area only (a scanner reads its longest page)
+  if ($ext -and $ext.SubType -eq 1) {
+    $max = $ext.SubTypeMax; $size = [Math]::Min($max, [int]([double]$a[2] * $dpi / 1000))
+    Set-Prop $item.Properties $a[0] 0; Set-Prop $item.Properties $a[1] $size
+    Set-Prop $item.Properties $a[0] ([int](($max - $size) * $a[3] / 2))
+  }
+}
 $format = '{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}'      # BMP, which every scanner gives, or the scanner's own choice
 $p = Prop $item.Properties 4105; if ($p -and $p.Value) { $format = $p.Value }
 $n = 0
@@ -7243,7 +7255,7 @@ class App(tk.Tk):
         names = {f[0]: f[1] for f in found}
         st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
               "source": saved.get("source", "glass"), "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
-              "pos": None, "kept": None, "count": 0}
+              "paper": saved.get("paper", "A4"), "pos": None, "kept": None, "count": 0}
         d = Dialog(self); d.title("Scan"); d.transient(self)
         tk.Label(d, text="Scan pages", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="Put the page on the scanner (or the pages in its feeder), then Scan.", fg="#555",
@@ -7269,6 +7281,7 @@ class App(tk.Tk):
         chips = {}
         def choose(key, value): st[key] = value; self.paint_choices(chips, st, off)
         for key, title, opts in (("source", "Source", (("glass", "Glass"), ("feeder", "Feeder"), ("duplex", "Feeder, both sides"))),
+                                 ("paper", "Paper", tuple((n, n) for n in SCAN_PAPERS)),
                                  ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
                                  ("dpi", "Resolution", ((150, "150"), (200, "200"), (300, "300"), (600, "600 dpi")))):
             self.section(d, title)
@@ -7299,13 +7312,14 @@ class App(tk.Tk):
             self.checkpoint(); self.doc.insert_pdf(got, start_at=st["pos"])
             reset_cache(); self.reset(); self.goto(st["pos"]); st["pos"] += n
         def go():
-            save_setting("scan", {k: st[k] for k in ("device", "source", "tone", "dpi")} |
+            save_setting("scan", {k: st[k] for k in ("device", "source", "paper", "tone", "dpi")} |
                          {"straighten": straighten.get(), "clean": clean.get()})
             for w in (go_b, close_b): w.config(state="disabled")
             note.config(text="Scanning\u2026", fg="#777"); d.config(cursor="watch")
             out = {}
             t = threading.Thread(target=lambda: out.update(r=run_scan(device=st["device"], source=SCAN_SOURCES[st["source"]],
-                                 intent=1 if st["tone"] == "colour" else 2, dpi=st["dpi"])), daemon=True)
+                                 intent=1 if st["tone"] == "colour" else 2, dpi=st["dpi"],
+                                 **SCAN_PAPERS[st["paper"]])), daemon=True)
             t.start()
             while t.is_alive(): self.update(); time.sleep(0.05)
             work, lines = out["r"]

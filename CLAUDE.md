@@ -81,7 +81,9 @@
   Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel, Print and Export (`chosen.ranges()`: each part typed).
   Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
   Scan (File > Scan, Windows only, `scan`): `run_scan` runs `SCAN_SCRIPT` (PowerShell + WIA, `POWERSHELL` as for Word)
-  for the scanner list and the pictures; `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen).
+  for the scanner list (with each one's resolutions and sources: greyed out with `paint_choices`, as in Print) and the
+  pictures (the scanner's own format, BMP if it names none; feeder one page per transfer, as some refuse 'all';
+  only the `SCAN_PAPERS` area, placed by the scanner's registration); `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen).
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
   The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
