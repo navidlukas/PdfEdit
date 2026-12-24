@@ -1,4 +1,4 @@
-PDFEDIT  v1.4.0  (portable PDF editor for Windows and Mac)
+PDFEDIT  v1.5.0  (portable PDF editor for Windows and Mac)
 ==========================================================
 
 A small, portable PDF editor: click any text to edit it in its original font, erase

@@ -72,7 +72,7 @@ jobs:
         run: |
           v=${{ steps.ver.outputs.version }}
           {
-            echo "Portable PDF editor for Windows. Download **PdfEdit-$v.zip**, unzip it anywhere and run **PdfEdit.exe**. Nothing to install."
+            echo "Portable PDF editor for Windows and Mac. **Windows**: download **PdfEdit-$v.zip**, unzip it anywhere and run **PdfEdit.exe**. Nothing to install."
             echo
             echo "Windows may show \"Windows protected your PC\" the first time (the app isn't code-signed): click **More info**, then **Run anyway**."
             echo
