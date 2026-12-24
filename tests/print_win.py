@@ -69,6 +69,9 @@ try:
     px = d[0].get_pixmap(matrix=pymupdf.Matrix(0.3, 0.3)); s = px.samples
     ok(all(s[i] == s[i + 1] == s[i + 2] for i in range(0, len(s), 3)), "greyscale has no colour")
     ok(len(set(s)) > 8, "greyscale keeps shades")
+    d, _ = job([0], tone="bw"); d.save(os.path.join(OUT, "bw.pdf"))
+    vals = set(d[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), colorspace=pymupdf.csGRAY).samples)
+    ok(sum(1 for v in vals if 30 < v < 225) < 40, f"black & white: (almost) only black and white ({len(vals)} levels)")
     d, _ = job([0, 1], copies=2, collate=True)
     ok(len(d) == 4 and d[1].rect.width > d[1].rect.height and d[2].rect.width < d[2].rect.height, "2 copies collated: 1, 2, 1, 2")
     # the Print window on Windows
