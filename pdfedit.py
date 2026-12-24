@@ -874,8 +874,9 @@ def move_span(doc, pno, span, dx, dy):
     return edit_span(doc, pno, span, span["text"], shift=(d.x, d.y))
 
 FLATTEN_MODES = {      # Flatten window: options from the smallest file to the largest
-    "standard": ("Standard (small)",
-                 "Resolution: capped at 300 DPI.\nCompression: high-quality JPEG; text-only pages black and white.\nFile size: smallest."),
+    "standard": ("Standard (smallest)",
+                 "Resolution: capped at 300 DPI.\nCompression: high-quality JPEG; text-only pages black and white,\n"
+                 "packed as scanners and fax machines do (Group 4).\nFile size: smallest."),
     "document": ("As current document (medium)",
                  "Resolution: unchanged (300\u2013600 DPI).\nCompression: high-quality JPEG.\nFile size: medium."),
     "lossless": ("Lossless (best)",
@@ -925,7 +926,7 @@ def flatten_page(page, mode="document"):
     white, or few colours), about 20 KB instead of about 650 KB; the image is then a tuple for insert_page_image."""
     if mode == "standard" and not image_dpi(page)[0]:
         img = flatten_page_jpeg(page, RASTER_DPI, JPEG_QUALITY)
-        fmt = "jpeg" if img[0] == "jpeg" else "black and white" if img[1][2] == 1 else "few colours"
+        fmt = img[0] if img[0] == "jpeg" else "black and white" if img[0] == "g4" or img[1][2] == 1 else "few colours"
         return img, RASTER_DPI, fmt
     dpi, fmt = page_plan(page, mode)
     pix = page.get_pixmap(dpi=dpi, annots=True, alpha=False, colorspace=pymupdf.csRGB)
@@ -3640,8 +3641,22 @@ def stored_length(doc, xref):
     try: return int(float(v))
     except ValueError: return len(doc.xref_stream_raw(xref) or b"")
 
+def g4_pack(bw):
+    """A black-and-white picture (PIL mode "1") packed as scanners and fax machines do (CCITT Group 4), about a
+    third smaller than Flate for pages of text: (bytes, DecodeParms) for a PDF picture with /Filter
+    /CCITTFaxDecode, or None if this Pillow can't (no libtiff)."""
+    import io
+    from PIL import Image
+    try:
+        buf = io.BytesIO(); bw.save(buf, "TIFF", compression="group4", strip_size=bw.width * bw.height)   # (one strip)
+        t = Image.open(buf); (at,), (n,) = t.tag_v2[273], t.tag_v2[279]
+        black1 = "true" if t.tag_v2.get(262, 0) == 1 else "false"                    # (how the TIFF has black)
+    except Exception:
+        return None
+    return buf.getvalue()[at:at + n], f"<</K -1/Columns {bw.width}/Rows {bw.height}/BlackIs1 {black1}>>"
+
 def encode_image(img, src_dpi, dpi, quality, colour):
-    """(stream bytes, width, height, colour space, bits, filter) for one picture at one level."""
+    """(stream bytes, width, height, colour space, bits, filter, DecodeParms or None) for one picture at one level."""
     import io, zlib
     from PIL import Image
     if src_dpi > dpi * 1.05:                              # only ever make pictures smaller, never larger
@@ -3650,11 +3665,13 @@ def encode_image(img, src_dpi, dpi, quality, colour):
     if colour == "bw":
         g = img.convert("L")
         bw = g.point(lambda v: 255 if v > 150 else 0).convert("1", dither=Image.NONE)
-        return zlib.compress(bw.tobytes(), 9), bw.width, bw.height, "/DeviceGray", 1, "/FlateDecode"
+        flate, g4 = zlib.compress(bw.tobytes(), 9), g4_pack(bw)
+        if g4 and len(g4[0]) < len(flate): return g4[0], bw.width, bw.height, "/DeviceGray", 1, "/CCITTFaxDecode", g4[1]
+        return flate, bw.width, bw.height, "/DeviceGray", 1, "/FlateDecode", None
     if colour == "gray" and img.mode != "L": img = img.convert("L")
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality, optimize=True)
-    return buf.getvalue(), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode"
+    return buf.getvalue(), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode", None
 
 def plan_level(images, level, colour):
     """New streams for every picture at this level: {xref: encoded}, and the bytes saved."""
@@ -3667,13 +3684,14 @@ def plan_level(images, level, colour):
     return plan, saved
 
 def apply_plan(doc, plan):
-    for x, (data, w, h, cs, bpc, flt) in plan.items():
+    for x, (data, w, h, cs, bpc, flt, parms) in plan.items():
         doc.update_stream(x, data, compress=False)
         for k, v in (("Filter", flt), ("Width", str(w)), ("Height", str(h)), ("ColorSpace", cs),
                      ("BitsPerComponent", str(bpc))):
             doc.xref_set_key(x, k, v)
         for k in ("DecodeParms", "Decode", "SMaskInData", "Intent"):
             if doc.xref_get_key(x, k)[0] != "null": drop_key(doc, x, k)
+        if parms: doc.xref_set_key(x, "DecodeParms", parms)
 
 # --- large documents: estimate from a sample, then process one picture / page at a time ---
 EXACT_LIMIT_MPX = 120          # pictures up to this many megapixels in total: exact search (all kept in memory)
@@ -3892,11 +3910,14 @@ def remove_picture_background(doc, pno, pic, strength, soft=True, inside=True, p
     if old: alpha = ImageChops.darker(alpha, old)          # what was see-through already stays so
     set_soft_mask(doc, x, alpha)
 
+BW_FROM_DPI = 200              # Flatten: pages of text black and white from this resolution (16 greys below it)
+
 def flatten_page_jpeg(page, dpi, quality):
     """One page as a picture at this resolution, in whichever format is smallest (Flatten with a size limit):
-    pages with only text and drawings as a picture with few colours (black and white from 200 dpi, 16 greys
+    pages with only text and drawings as a picture with few colours (black and white from BW_FROM_DPI, 16 greys
     below that, or 64 colours), which keeps text sharp and is far smaller than JPEG; pages with photos as JPEG at this quality (greyscale if the page has
-    no colour). Returns ("jpeg", bytes) or ("palette", (width, height, bits, palette, compressed pixels))."""
+    no colour). Returns ("jpeg", bytes), ("g4", (width, height, bytes, DecodeParms)) for black and white (g4_pack),
+    or ("palette", (width, height, bits, palette, compressed pixels))."""
     from io import BytesIO
     from PIL import Image, ImageChops
     pix = page.get_pixmap(dpi=dpi, annots=True, alpha=False, colorspace=pymupdf.csRGB)
@@ -3907,7 +3928,9 @@ def flatten_page_jpeg(page, dpi, quality):
     buf = BytesIO(); im.save(buf, "JPEG", quality=quality, optimize=True)
     best = ("jpeg", buf.getvalue())
     if not image_dpi(page)[0]:                            # no photos on the page: few colours
-        if grey and dpi >= 200:                            # black and white: crisp at 200 dpi and more, tiny
+        if grey and dpi >= BW_FROM_DPI:                    # black and white: crisp at 200 dpi and more, tiny
+            g4 = g4_pack(im.point(lambda v: 255 if v > 160 else 0).convert("1", dither=Image.NONE))
+            if g4: best = min(best, ("g4", (*im.size, *g4)), key=page_image_size)
             pal = Image.frombytes("P", im.size, im.point(lambda v: 1 if v > 160 else 0).tobytes())
             pal.putpalette([0, 0, 0, 255, 255, 255]); bits = 1
         elif grey:                                         # 16 greys: smooth letter edges at lower resolutions
@@ -3916,11 +3939,11 @@ def flatten_page_jpeg(page, dpi, quality):
             pal, bits = im.quantize(64), 8
         buf = BytesIO(); pal.save(buf, "PNG", bits=bits, optimize=True)
         parts = png_parts(buf.getvalue())
-        if parts and len(parts[4]) < len(best[1]): best = ("palette", parts)
+        if parts: best = min(best, ("palette", parts), key=page_image_size)     # (the smallest of the ways)
     return best
 
 def page_image_size(img):
-    return len(img[1]) if img[0] == "jpeg" else len(img[1][4]) + len(img[1][3])
+    return len(img[1]) if img[0] == "jpeg" else len(img[1][2]) if img[0] == "g4" else len(img[1][4]) + len(img[1][3])
 
 def png_parts(png):
     """(width, height, bits, palette bytes, compressed pixel data) of a palette PNG, or None. The pixel data
@@ -3937,18 +3960,22 @@ def png_parts(png):
     return ihdr[0], ihdr[1], ihdr[2], plte, b"".join(idat)
 
 def insert_page_image(page, img):
-    """Put a page picture from flatten_page_jpeg on a new page, covering it. A few-colour picture is written
-    as its own image object (each page its own, never shared), using the PNG's compressed pixels unchanged."""
+    """Put a page picture from flatten_page_jpeg on a new page, covering it. A black-and-white or few-colour picture
+    is written as its own image object (each page its own, never shared), its packed pixels used unchanged."""
     if img[0] == "jpeg":
         page.insert_image(page.rect, stream=img[1]); return
-    w, h, bits, plte, idat = img[1]
+    if img[0] == "g4":
+        (w, h, data, parms), bits, cs, flt = img[1], 1, "/DeviceGray", "/CCITTFaxDecode"
+    else:
+        w, h, bits, plte, data = img[1]
+        cs, flt = f"[/Indexed/DeviceRGB {len(plte) // 3 - 1}<{plte.hex()}>]", "/FlateDecode"
+        parms = f"<</Predictor 15/Colors 1/BitsPerComponent {bits}/Columns {w}>>"
     doc = page.parent
     xref = doc.get_new_xref()
-    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent {bits}"
-                            f"/ColorSpace[/Indexed/DeviceRGB {len(plte) // 3 - 1}<{plte.hex()}>]>>")
-    doc.update_stream(xref, idat, compress=False)          # (this drops any /Filter: set it afterwards)
-    doc.xref_set_key(xref, "Filter", "/FlateDecode")
-    doc.xref_set_key(xref, "DecodeParms", f"<</Predictor 15/Colors 1/BitsPerComponent {bits}/Columns {w}>>")
+    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent {bits}/ColorSpace{cs}>>")
+    doc.update_stream(xref, data, compress=False)          # (this drops any /Filter: set it afterwards)
+    doc.xref_set_key(xref, "Filter", flt)
+    doc.xref_set_key(xref, "DecodeParms", parms)
     page.insert_image(page.rect, xref=xref, keep_proportion=False)
 
 def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
@@ -3966,7 +3993,12 @@ def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
         sample = sum(page_image_size(r) for r in workers.map(_w_flatten_size, local, [(i, *level) for i in idx]))
         return sample * n / len(idx) + overhead <= target * margin
     try:
-      level, _ = search_levels(levels, fits, progress, "Testing quality on sample pages:")
+      # pages of text are black and white from BW_FROM_DPI and 16 greys below it, which can be larger: the size
+      # doesn't fall steadily with the resolution, so the levels from BW_FROM_DPI are searched first
+      for part in ([lv for lv in levels if lv[0] >= BW_FROM_DPI], [lv for lv in levels if lv[0] < BW_FROM_DPI]):
+          if not part: continue
+          level, found = search_levels(part, fits, progress, "Testing quality on sample pages:")
+          if found: break
       for attempt in range(MAX_RETRIES + 1):
         out = pymupdf.open()
         pics = workers.map(_w_flatten_size, local, [(i, *level) for i in range(n)])
@@ -4898,6 +4930,7 @@ class App(tk.Tk):
         menu.bind("<<MenuSelect>>", menu_tip)
         menu.bind("<Unmap>", lambda e: self.hide_tip(), add="+")
         self.dirty = False                                 # changes not yet saved
+        self.new_size = None                               # after Flatten, Shrink, Downsample: the size once saved
         self.compact = False                               # save with compact file structure (after Shrink)
         self.is_new = False                                # a new PDF (Combine / Convert) not saved yet
         self.protocol("WM_DELETE_WINDOW", self.on_close)   # closing the window asks to save first
@@ -5011,7 +5044,7 @@ class App(tk.Tk):
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
-        self.dirty = self.is_new
+        self.dirty, self.new_size = self.is_new, None
         self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
         self.compact = doc.xref_get_key(-1, "Type")[1] == "/XRef"         # saved compactly (object streams)?
         self.set_title()
@@ -5028,9 +5061,12 @@ class App(tk.Tk):
         return bool(self.doc and (self.password or self.doc.metadata.get("encryption")))
 
     def set_title(self):
-        """The window's title: PdfEdit, the file's name and its size on disk (as last saved), and its protection."""
+        """The window's title: PdfEdit, the file's name and its size on disk (as last saved), after Flatten, Shrink
+        or Downsample the size it will have once saved, and its protection."""
         lock = "   (password protected)" if self.password else "   (restricted)" if self.protected() else ""
         size = "" if self.is_new or not os.path.exists(self.path) else "  \u00b7  " + nice_size(os.path.getsize(self.path), short=True)
+        if self.new_size and self.dirty:
+            size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size, short=True)} when saved"
         self.title("PdfEdit - " + os.path.basename(self.path) + size + ("   (not saved)" if self.is_new else "") + lock)
         self.show_lock()
 
@@ -6891,6 +6927,7 @@ class App(tk.Tk):
         fmts = " + ".join(sorted({f.upper() for _, f in used}))
         self.say(f"Flattened {len(self.doc)} page(s): {FLATTEN_MODES[mode][0]}, {res}, {fmts}"
                                 f"   (Undo to revert, Save to keep)")
+        self.size_when_saved(pdf_size(self.doc, self.password))
 
     def ask_flatten(self):
         """Choose how to flatten: returns (mode, size limit in bytes or None), or None if cancelled.
@@ -6900,7 +6937,8 @@ class App(tk.Tk):
         tk.Label(d, text=f"Turn all {len(self.doc)} page(s) into images", font=self.ui_title,
                  anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="Text will no longer be selectable, searchable or editable; OCR is needed to read it again.\n"
-                         "Links, comments and form fields become part of the picture. You can Undo until you save.",
+                         "Links, comments and form fields become part of the picture. You can Undo until you save.\n"
+                         "A PDF made from text usually gets bigger: each page becomes a picture.",
                  font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=24, pady=(0, 12))
         mode_widgets = []
         for key, (title, text) in FLATTEN_MODES.items():
@@ -6973,7 +7011,7 @@ class App(tk.Tk):
         self.doc = doc; self.compact = True
         reset_cache(); self.reset(); self.cv.yview_moveto(pos)
         self.say(f"Flattened {len(self.doc)} page(s) to about {nice_mb(after)}{note}: {what}.   (Undo to revert, Save to keep)")
-        self._note_until = time.time() + 12
+        self._note_until = time.time() + 12; self.size_when_saved(after)
 
     def tool_ready(self):
         """A tool starts: it needs an open PDF, and Erase mode and Transform / Crop end first."""
@@ -6999,6 +7037,7 @@ class App(tk.Tk):
         A protected PDF is copied with its protection: copying it unprotected would damage the open
         document's protection data, and the next Save would be broken."""
         self.dirty = True                                  # called before every change (and by Undo / Redo)
+        self.new_size = None                               # (what the title shows would be out of date)
         return self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True), self.password
 
     def do_undo(self): self.step(self.undo, self.redo, "Undo")
@@ -7195,6 +7234,10 @@ class App(tk.Tk):
         d.bind("<Return>", lambda e: go())
         d.show(go_b)
 
+    def size_when_saved(self, size):
+        """Flatten, Shrink, Downsample: show in the title the size the file will have once saved."""
+        self.new_size = size; self.set_title()
+
     def show_info(self):
         """File > Document Properties: everything about the open PDF in a window that can be copied."""
         if not self.doc: return self.say("Open a PDF first")
@@ -7313,7 +7356,7 @@ class App(tk.Tk):
             self.info("Shrink", f"{nice_mb(target)} can't be reached without making the text unreadable.\n\n"
                                 f"The smallest PdfEdit can make it is about {nice_mb(after)} ({what}).\n\n"
                                 "Save to keep it, or Undo to go back.", parent=self)
-        self.say(msg); self._note_until = time.time() + 12
+        self.say(msg); self._note_until = time.time() + 12; self.size_when_saved(after)
 
     def downsample(self, picture=None):
         """Downsample, in the panel: pictures to a resolution (dpi) and JPEG quality picked for the size on the Size
@@ -7548,7 +7591,7 @@ class App(tk.Tk):
             pics = f"{len(done)} picture" + ("s" if len(done) > 1 else "")
             self.say(f"Downsampled {pics} on {describe_pages([p + 1 for p in shown_on])} to {dpi} dpi, quality {q}: "
                      f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
-            self._note_until = time.time() + 12
+            self._note_until = time.time() + 12; self.size_when_saved(after)
         i = picture[0] if picture else self.current()
         self.edit_panel("Downsample", f"Picture on page {i + 1}" if picture else f"Page {i + 1}", i, build, run, apply,
                         pic=picture and picture[1], pages=not picture, main="Downsample")

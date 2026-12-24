@@ -165,6 +165,8 @@ USING IT
     like a crisp photocopy, photos as fine dots. Files get much smaller.
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+    After Flatten, Shrink or Downsample the window's title also shows the size the file will
+    have once saved.
   - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
     picks the sharpest resolution and best quality that fit it (shown under the slider). Or click
     "Set resolution and quality myself" to choose them yourself (300, 200, 150, 96, 72 or any
@@ -176,8 +178,10 @@ USING IT
 
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
-    Choose Standard (small), As current document (medium) or Lossless (best), or limit the
-    result to a file size in MB.
+    Choose Standard (smallest), As current document (medium) or Lossless (best), or limit the
+    result to a file size in MB. Black-and-white pages are packed as scanners and fax machines
+    do (CCITT Group 4) when that is smaller. A PDF made from text usually gets bigger when
+    flattened: each page becomes a picture.
   - Unlock: removes the password and all restrictions when you save.
   - Sanitize: removes all hidden document information when you save: title, author, dates,
     program names, XMP data and the file ID.
