@@ -2728,6 +2728,10 @@ def _w_flatten(args):                                     # (page number, mode)
 def _w_flatten_size(args):                                # (page number, dpi, quality)
     return flatten_page_jpeg(_WDOC[args[0]], args[1], args[2])
 
+def _w_change(args, doc=None):                            # (xref, dpi, change): here too, with doc
+    try: return changed_pixels(doc or _WDOC, *args)
+    except Exception: return None                         # (a picture that can't be changed is left as it is)
+
 def _w_encode(args):                                      # (xref, shown dpi, dpi, quality, colour)
     x, src_dpi, dpi, q, colour = args
     img = decode_image(_WDOC, x)
@@ -2736,10 +2740,10 @@ def _w_encode(args):                                      # (xref, shown dpi, dp
 class Workers:
     """Run many small jobs on several cores (each worker with its own copy of the document), or here, one at
     a time, when there are few jobs, one core, or the workers can't be started."""
-    def __init__(self, doc, password=None, jobs=0):
+    def __init__(self, doc, password=None, jobs=0, least=MIN_PARALLEL_JOBS):
         self.pool, self.tmp = None, None
         n = worker_count()
-        if n < 2 or jobs < MIN_PARALLEL_JOBS: return
+        if n < 2 or jobs < least: return
         try:
             import tempfile, concurrent.futures as cf, multiprocessing as mp
             fd, self.tmp = tempfile.mkstemp(prefix="pdfedit_work_", suffix=".pdf"); os.close(fd)
@@ -2816,10 +2820,11 @@ def detect_skew(page):
     im = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(lambda v: 255 if v > 150 else 0)
     if im.getextrema()[0] == 255: return None                # blank page
     inv = im.point(lambda v: 255 - v)                        # ink white: rotating adds black (no ink) corners
-    def sharpness(angle):
-        rows = list(inv.rotate(angle, resample=Image.BILINEAR).resize((1, inv.height), Image.BOX).getdata())
+    half = inv.resize((inv.width // 2, inv.height // 2), Image.BOX)   # the rough search: a quarter of the work
+    def sharpness(angle, of=inv):
+        rows = list(of.rotate(angle, resample=Image.BILINEAR).resize((1, of.height), Image.BOX).getdata())
         return sum((b - a) ** 2 for a, b in zip(rows, rows[1:]))
-    best = max((a / 2 for a in range(int(-SKEW_MAX * 2), int(SKEW_MAX * 2) + 1)), key=sharpness)
+    best = max((a / 2 for a in range(int(-SKEW_MAX * 2), int(SKEW_MAX * 2) + 1)), key=lambda a: sharpness(a, half))
     fine = max((best + a / 20 for a in range(-10, 11)), key=sharpness)
     if abs(fine) < SKEW_MIN: return 0.0                      # already straight
     if sharpness(fine) < sharpness(0) * 1.02: return None    # no clear improvement: no real text lines
@@ -3259,23 +3264,32 @@ def _clean_scan(im, dpi=300):
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     return out
 
+HEAVY_JOBS = 3                                            # pictures for heavy changes (Clean Background) on several cores
+
 def change_page_pictures(doc, pages, min_share, change, quality, progress):
     """change(picture, dpi) -> new picture, for every picture covering at least min_share of its page, on these
-    pages (a picture shared with other pages gets its own copy first). Returns the pages with no such picture."""
-    skipped = []
-    for k, i in enumerate(pages, 1):
-        page, done = doc[i], False
-        area = abs(page.rect)
+    pages (a picture shared with other pages gets its own copy first), on several cores when change can be sent
+    to them (a module function, not a closure). Returns the pages with no such picture."""
+    import pickle
+    todo = []                                              # (page, xref, dpi)
+    for i in pages:
+        page, area = doc[i], abs(doc[i].rect)
         for im in page.get_images(full=True):
             try:
                 rects = page.get_image_rects(im[0])
                 if not rects or max(abs(r & page.rect) for r in rects) < min_share * area: continue
-                done = change_picture(doc, page, im[0], change, quality) or done
+                got = picture_plan(doc, page, im[0])
+                if got: todo.append((i, *got))
             except Exception:
                 continue
-        if not done: skipped.append(i)
-        progress(f"Page {k} / {len(pages)}\u2026")
-    return skipped
+    try: pickle.dumps(change); jobs = len(todo)
+    except Exception: jobs = 0
+    done, at = set(), {i: k for k, i in enumerate(pages, 1)}
+    with Workers(doc, jobs=jobs, least=HEAVY_JOBS) as w:
+        for (i, x, _), got in zip(todo, w.map(_w_change, lambda a: _w_change(a, doc), [(x, dpi, change) for _, x, dpi in todo])):
+            if got: _set_image_pixels(doc, x, *got, False, quality=quality); done.add(i)
+            progress(f"Page {at[i]} / {len(pages)}\u2026")
+    return [i for i in pages if i not in done]
 
 def preview_copy(doc, i, xref, zoom):
     """A one-page copy of page i, to show a change on quickly: its pictures that are bigger than they show at zoom
@@ -3302,16 +3316,26 @@ def preview_copy(doc, i, xref, zoom):
 def change_picture(doc, page, xref, change, quality):
     """change(picture, dpi) -> new picture (RGB or L) for one picture of this page (a picture shared with other
     pages gets its own copy first: they keep theirs). Returns False for pictures that can't be changed."""
-    if doc.xref_get_key(xref, "ImageMask")[1] == "true": return False
+    plan = picture_plan(doc, page, xref)
+    got = plan and changed_pixels(doc, *plan, change)
+    if not got: return False
+    _set_image_pixels(doc, plan[0], *got, False, quality=quality)
+    return True
+
+def picture_plan(doc, page, xref):
+    """A picture of this page to change: (its xref, a copy of its own if other pages share it; its dpi there),
+    or None for a mask."""
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true": return None
     rects = page.get_image_rects(xref)
     xref = _private_image(doc, page, xref)
-    got = picture_pixels(doc, xref)
-    if not got: return False
-    pic, _, jpeg = got
+    size = max(int(doc.xref_get_key(xref, k)[1] or 0) for k in ("Width", "Height"))
     inch = max((max(q.width, q.height) for q in rects), default=0) / 72
-    dpi = max(pic.width, pic.height) / inch if inch else 300
-    _set_image_pixels(doc, xref, change(pic, dpi), jpeg, False, quality=quality)
-    return True
+    return xref, size / inch if inch else 300
+
+def changed_pixels(doc, xref, dpi, change):
+    """(change(picture, dpi), stored as JPEG) for one picture, or None if its pixels can't be read."""
+    got = picture_pixels(doc, xref)
+    return got and (change(got[0], dpi), got[2])
 
 def picture_pixels(doc, xref):
     """A picture's pixels: (Pillow image, RGB or L; its transparency, L, or None; stored as JPEG), or None."""

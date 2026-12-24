@@ -54,6 +54,9 @@
   another tool, Undo, a new document; `e.click` gets clicks on the page, `e.on_pages` hears the Pages choice, `e.main` is
   the main button). `picture_tool(kind, i, pic)`: Auto Enhance, Contrast, Brightness, Greyscale, Black & White
   (`picture_change` / `pages_change`); also `hue`, `remove_background`, `downsample`, `clean_background`.
+  `change_page_pictures` plans each picture (`picture_plan`) and changes it (`changed_pixels`) on several cores (`Workers`,
+  `_w_change`) when the change is a module function and there are `HEAVY_JOBS` pictures (closures, e.g. Contrast, stay here);
+  `detect_skew` searches roughly on a half-size copy, finely at full size.
   `run_on_pages(...)` applies a page tool (Undo, message); `picture_sub`, `reset_link`, `edit_slider`, `icon_image`.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out; `text=` shows words in place of the number), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.change_one_picture` (apply + Undo).
