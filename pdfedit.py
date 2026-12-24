@@ -2688,12 +2688,16 @@ def parse_pages(text, n, allow_all=False, verb="delete"):
     if len(pages) == n and not allow_all: raise ValueError("a PDF needs at least one page: you can't delete them all")
     return sorted(pages)
 
-def describe_pages(pages):
-    """[1, 4, 7, 8, 9] -> 'pages 1, 4, 7\u20139'"""
+def page_runs(pages, dash="\u2013"):
+    """[1, 4, 7, 8, 9] -> '1, 4, 7\u20139' (pages in order, 1-based)"""
     runs, start = [], pages[0]
     for a, b in zip(pages, pages[1:] + [None]):
-        if b != a + 1: runs.append(str(start) if start == a else f"{start}\u2013{a}"); start = b
-    return ("page " if len(pages) == 1 else "pages ") + ", ".join(runs)
+        if b != a + 1: runs.append(str(start) if start == a else f"{start}{dash}{a}"); start = b
+    return ", ".join(runs)
+
+def describe_pages(pages):
+    """[1, 4, 7, 8, 9] -> 'pages 1, 4, 7\u20139'"""
+    return ("page " if len(pages) == 1 else "pages ") + page_runs(pages)
 
 SKEW_MAX, SKEW_MIN = 8.0, 0.1          # degrees: larger tilts are left alone (probably on purpose), smaller ones don't matter
 
@@ -4565,6 +4569,7 @@ TOOL_ICONS = {
     "Rotate Left": "M4 8V3m0 5h5M4.5 8A8 8 0 1 1 6 18", "Rotate Right": "M20 8V3m0 5h-5M19.5 8A8 8 0 1 0 18 18",
     "Auto Rotate": "M4 12a8 8 0 0 1 14-5l2 2M20 12a8 8 0 0 1-14 5l-2-2M20 4v5h-5M4 20v-5h5",
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    "Export": "M14 3h-8v18h12V7zM14 3v4h4M12 10v7M9 14l3 3 3-3",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
     "Auto Enhance": "M4 20L14 10M16 3v4M14 5h4M20 9v3M18.5 10.5h3M9.5 3v2M8.5 4h2",
     "Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
@@ -4842,7 +4847,7 @@ def badge_icon(kind, px):
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark")),
-    ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete")),
+    ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
     ("Quality", ("Clean Background", "Auto Enhance", "Contrast", "Brightness", "Greyscale", "Black & White", "Shrink", "Downsample")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
@@ -4863,7 +4868,7 @@ TIPS = {
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: see it on the page first, then this page or all pages.",
     "section Quality": "How it looks and how big the file is: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White, Shrink and Downsample.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
-    "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew and Delete.",
+    "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete and Export.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
     "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
@@ -4876,6 +4881,7 @@ TIPS = {
                 "and colours stronger. Auto first uses the full range, from black ink to white paper.",
     "Brightness": "Make scans and pictures lighter or darker, shown on the page as you set it. Auto first makes the paper white.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
+    "Export": "Save pages as new PDF files: in one PDF, one PDF for each range typed, or one PDF for each page. This PDF stays as it is.",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
@@ -6593,7 +6599,7 @@ class App(tk.Tk):
         cmds = {"Add Text": self.add_text_mode, "Add Image": self.add_image, "Copy Area": self.copy_area_mode, "Erase": self.erase,
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
-                "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages,
+                "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
                 "Clean Background": self.clean_background, "Auto Enhance": lambda: self.picture_tool("Auto Enhance"),
                 "Contrast": lambda: self.picture_tool("Contrast"), "Brightness": lambda: self.picture_tool("Brightness"),
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
@@ -7697,8 +7703,8 @@ class App(tk.Tk):
 
     def pages_choice(self, parent, n, i, changed=None, first="this", verb="change"):
         """The Pages section in parent: this page (i), all pages, or the pages typed (first: the one chosen at first).
-        changed() hears each change. Returns chosen() (the pages, 0-based, or what is wrong with them) and the box
-        the pages are typed in."""
+        changed() hears each change. Returns chosen() (the pages, 0-based, or what is wrong with them; chosen.ranges():
+        each part typed as its own list of pages) and the box the pages are typed in."""
         self.section(parent, "Pages")
         which, typed = tk.StringVar(parent, value=first), tk.StringVar(parent)
         def pages_changed(*a):
@@ -7721,6 +7727,12 @@ class App(tk.Tk):
             if which.get() == "all": return list(range(n))
             try: return [p - 1 for p in parse_pages(typed.get(), n, allow_all=True, verb=verb)]
             except ValueError as ex: return str(ex)
+        def ranges():                                      # (Export) each part typed on its own: [[0, 1, 2], [4]]
+            got = chosen()
+            if isinstance(got, str) or which.get() != "some": return got if isinstance(got, str) else [got]
+            return [[p - 1 for p in parse_pages(part, n, allow_all=True, verb=verb)]
+                    for part in re.split(r"[,;]", typed.get()) if part.strip()]
+        chosen.ranges = ranges
         return chosen, entry
 
     def descendants(self, w):
@@ -8026,6 +8038,79 @@ class App(tk.Tk):
         d.bind("<Return>", ok)
         d.show(en)
         return res[0]
+
+    def export_pages(self):
+        """Export: pages to new PDF files (this one stays as it is; unsaved changes included): all in one PDF, one PDF
+        for each range typed, or one PDF for each page; protection and metadata as this PDF has them."""
+        if not self.tool_ready(): return
+        n, base = len(self.doc), os.path.splitext(os.path.basename(self.path))[0]
+        d = Dialog(self); d.title("Export pages"); d.transient(self)
+        tk.Label(d, text="Export pages to new PDF files", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
+        tk.Label(d, text="This PDF stays as it is. Unsaved changes are included.", fg="#555", anchor="w").pack(fill="x", padx=24)
+        chosen, entry = self.pages_choice(d, n, self.current(), lambda: show(), first="all" if n > 1 else "this", verb="export")
+        self.section(d, "Save as")
+        how, notes = tk.StringVar(d, value=load_settings().get("export", "one")), {}
+        for value, text in (("one", "One PDF"), ("range", "One PDF per range"), ("page", "One PDF per page")):
+            tk.Radiobutton(d, text=text, variable=how, value=value, anchor="w", command=lambda: show()).pack(fill="x", padx=24)
+            notes[value] = tk.Label(d, text="", fg="#777", anchor="w"); notes[value].pack(fill="x", padx=(52, 24), pady=(0, 8))
+        name = lambda pages: f"{base} p{page_runs([p + 1 for p in pages], '-')}.pdf"
+        def files():                                       # [(file name, pages)] for the choice, or what is wrong
+            got = chosen.ranges()
+            if isinstance(got, str): return got
+            pages = [p for part in got for p in part]
+            groups = {"one": [sorted(set(pages))], "range": got, "page": [[p] for p in sorted(set(pages))]}
+            return {k: [(name(g), g) for g in v] for k, v in groups.items()}
+        def show():
+            got = files()
+            for k, lb in notes.items():
+                if isinstance(got, str): lb.config(text=""); continue
+                f = got[k]
+                lb.config(text=f[0][0] if len(f) == 1 else f"{len(f)} files: {f[0][0]}, " +
+                          ("" if len(f) == 2 else "\u2026 ") + f[-1][0][len(base) + 1:])
+            if isinstance(got, str): return count.config(text="")
+            f = got[how.get()]
+            k = len({p for _, g in f for p in g})
+            count.config(text=f"{k} page{'s' if k != 1 else ''}  \u00b7  " +
+                              ("1 file" if len(f) == 1 else f"{len(f)} files, in a folder you choose next"))
+        def ok(e=None):
+            got = files()
+            if isinstance(got, str): return entry.focus_set()
+            save_setting("export", how.get()); res[0] = got[how.get()]; d.destroy()
+        res = [None]
+        ft = self.footer(d)
+        b = tk.Button(ft, text="Export\u2026", width=10, command=ok); b.primary = True; b.pack(side="right", padx=(8, 0))
+        tk.Button(ft, text="Cancel", width=10, command=d.destroy).pack(side="right")
+        count = tk.Label(ft, text="", fg="#777", bg=SOFT_BG); count.pack(side="left")
+        show(); d.bind("<Return>", ok); d.show(b)
+        if not res[0]: return
+        folder = os.path.dirname(os.path.abspath(self.path))
+        if len(res[0]) == 1:                               # one file: its name (Windows asks before replacing one)
+            p = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
+                                             initialdir=folder, initialfile=res[0][0][0], title="Export pages")
+            if not p: return
+            jobs = [(p, res[0][0][1])]
+        else:                                              # several: a folder
+            folder = filedialog.askdirectory(parent=self, initialdir=folder, title="Export pages: choose a folder")
+            if not folder: return
+            jobs = [(os.path.join(folder, f), g) for f, g in res[0]]
+            there = [os.path.basename(p) for p, _ in jobs if os.path.exists(p)]
+            if there and not self.ask_yes_no("Export pages", f"{len(there)} of these files {'is' if len(there) == 1 else 'are'} already in this folder "
+                                             f"({there[0]}{', \u2026' if len(there) > 1 else ''}).\n\nReplace them?"):
+                return
+        self.config(cursor="watch"); progress = self.progress_to("Export")
+        try:
+            data = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True)
+            for k, (p, pages) in enumerate(jobs, 1):
+                progress(f"file {k} of {len(jobs)}\u2026")
+                part = pymupdf.open("pdf", data)
+                if part.needs_pass: part.authenticate(self.open_pw or self.password or "")
+                part.select(pages); save_pdf(part, p, self.password, self.compact)
+        except Exception as ex:
+            self.config(cursor=""); self.status.config(text="")
+            return self.error("Export pages", f"Could not export the pages:\n{ex}")
+        self.config(cursor="")
+        self.say(f"Exported {describe_pages(sorted({q + 1 for _, g in jobs for q in g}))} to " +
+                 (os.path.basename(jobs[0][0]) if len(jobs) == 1 else f"{len(jobs)} files in {os.path.basename(folder) or folder}"))
 
     def delete_pages(self):
         """Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""

@@ -70,15 +70,16 @@
   Colours live in one place (`TEXT`, `TITLE`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`).
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
-  settings). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
-  Rotate Right, Auto Rotate, Deskew, Delete), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
+  Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
+  Rotate Right, Auto Rotate, Deskew, Delete, Export), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
 - Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
   in the printable area for Fit / Actual / Shrink, `turned` for landscape, `print_landscape` for Auto). `printers`,
   `printer_info`; Windows: `printer_setup` (DEVMODE, also the printer's own Settings window), `setup_with`,
   `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
-  Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel and of Print.
+  Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel, Print and Export (`chosen.ranges()`: each part typed).
+  Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
   The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)

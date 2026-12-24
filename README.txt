@@ -143,6 +143,11 @@ USING IT
   - Deskew: straightens scanned pages that are slightly tilted (this page or all pages).
     The scan itself is not re-compressed, so no quality is lost.
   - Delete: delete one page (3), a range (3-7) or several (1, 4, 7-9).
+  - Export: save pages as new PDF files - all pages, this page, or the pages you type
+    (1-3, 5, 8-12) - as one PDF, one PDF for each range typed (here three files), or one PDF
+    for each page. The file names say which pages are in them (report p1-3.pdf). PdfEdit
+    asks before replacing a file. This PDF stays as it is; unsaved changes are included,
+    and the new files keep its password and its title and author.
 
   QUALITY
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
