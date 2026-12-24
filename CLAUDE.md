@@ -86,7 +86,8 @@
   Scan (File > Scan, Windows only, `scan`): `run_scan` runs `SCAN_SCRIPT` (PowerShell + WIA, `POWERSHELL` as for Word)
   for the scanner list (its sources and each source's resolutions: greyed out with `paint_choices`, as in Print) and the
   pictures (the scanner's own format, BMP if it names none; feeder one page per transfer, as some refuse 'all';
-  only the `SCAN_PAPERS` area, placed by the scanner's registration; pages sized from the resolution it reports using); `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen).
+  only the `SCAN_PAPERS` area, placed by the scanner's registration; pages sized from the resolution it reports using); `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen). The window
+  always opens on Glass with Straighten and Clean unticked (only scanner, paper, colour and resolution are remembered).
   Scanning and making the pages run in the background (`in_background` in `scan`: progress in the window, closing waits;
   the job never touches Tk).
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.

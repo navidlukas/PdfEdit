@@ -7283,7 +7283,7 @@ class App(tk.Tk):
         saved = load_settings().get("scan", {})
         names = {f[0]: f[1] for f in found}
         st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
-              "source": saved.get("source", "glass"), "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
+              "source": "glass", "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
               "paper": saved.get("paper", "A4"), "pos": None, "kept": None, "count": 0, "busy": False}
         d = Dialog(self); d.title("Scan"); d.transient(self)
         tk.Label(d, text="Scan pages", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
@@ -7324,7 +7324,7 @@ class App(tk.Tk):
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         set_device()
         self.section(d, "Then")
-        straighten, clean = tk.BooleanVar(d, value=saved.get("straighten", False)), tk.BooleanVar(d, value=saved.get("clean", False))
+        straighten, clean = tk.BooleanVar(d, value=False), tk.BooleanVar(d, value=False)   # (each scan: glass, nothing ticked)
         tk.Checkbutton(d, text="Straighten crooked pages (Deskew)", variable=straighten, anchor="w").pack(fill="x", padx=24)
         tk.Checkbutton(d, text="Clean the background (paper white, specks removed)", variable=clean, anchor="w").pack(fill="x", padx=24)
         self.section(d, "Put the pages")
@@ -7358,8 +7358,7 @@ class App(tk.Tk):
             if "err" in out: raise out["err"]
             return out["r"]
         def go():
-            save_setting("scan", {k: st[k] for k in ("device", "source", "paper", "tone", "dpi")} |
-                         {"straighten": straighten.get(), "clean": clean.get()})
+            save_setting("scan", {k: st[k] for k in ("device", "paper", "tone", "dpi")})
             for w in (go_b, close_b): w.config(state="disabled")
             note.config(text="Scanning\u2026", fg="#777"); d.config(cursor="watch")
             work, lines = in_background("Scanning", lambda progress: run_scan(device=st["device"], intent=1 if st["tone"] == "colour" else 2,
