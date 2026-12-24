@@ -2371,6 +2371,83 @@ def print_pages(doc, pages, printer, opt, title, progress):
         g.AbortDoc(dc); raise
     finally: g.DeleteDC(dc)
 
+POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+
+# ---------- Scan (Windows): Windows' own scanner support (WIA) gives the pictures, PdfEdit makes the pages ----------
+SCAN_SOURCES = {"glass": 2, "feeder": 1, "duplex": 5}   # WIA document handling: flatbed, feeder, feeder + both sides
+SCAN_JPEG = 85                                         # scanned pages: JPEG about as scanners save them
+SCAN_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$dm = New-Object -ComObject WIA.DeviceManager
+if ($env:PDFEDIT_SCAN -eq 'list') {
+  foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1) { "SCANNER`t" + $d.DeviceID + "`t" + $d.Properties.Item('Name').Value } }
+  exit
+}
+function Set-Prop($props, $id, $value) {          # (a setting the scanner doesn't have is left alone)
+  foreach ($p in $props) { if ($p.PropertyID -eq $id) { try { $p.Value = $value } catch {} ; return } }
+}
+$info = $null
+foreach ($d in $dm.DeviceInfos) { if ($d.DeviceID -eq $env:PDFEDIT_DEVICE) { $info = $d } }
+if (-not $info) { "ERROR`tThe scanner can't be found. Is it switched on and connected?"; exit }
+try { $dev = $info.Connect() } catch { "ERROR`tThe scanner doesn't answer (it may be busy or asleep): " + $_.Exception.Message; exit }
+$source = [int]$env:PDFEDIT_SOURCE
+Set-Prop $dev.Properties 3088 $source              # glass / feeder / feeder, both sides
+if ($source -ne 2) { Set-Prop $dev.Properties 3096 0 }   # the feeder: every page in it
+$item = $dev.Items.Item(1)
+Set-Prop $item.Properties 6146 ([int]$env:PDFEDIT_INTENT)   # colour / greyscale
+Set-Prop $item.Properties 6147 ([int]$env:PDFEDIT_DPI)
+Set-Prop $item.Properties 6148 ([int]$env:PDFEDIT_DPI)
+$n = 0
+while ($true) {
+  try { $img = $item.Transfer('{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}') }   # (as PNG)
+  catch {
+    $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }   # (PowerShell wraps the scanner's error)
+    if ($e.HResult -eq -2145320957) {                  # 0x80210003: no (more) paper in the feeder
+      if ($n -eq 0) { "ERROR`tThe feeder is empty: put the pages in it, then Scan." }
+      break
+    }
+    "ERROR`t" + $e.Message; break
+  }
+  $n++; $path = Join-Path $env:PDFEDIT_OUT ("page{0:D3}.img" -f $n)
+  $img.SaveFile($path); "PAGE`t" + $path
+  if ($source -eq 2) { break }                       # the glass: one page at a time
+}
+"""
+
+def run_scan(**settings):
+    """Run SCAN_SCRIPT with these settings (scan="list", or device, source, intent, dpi): the folder it wrote the
+    pictures in, and the lines it printed, split at tabs ([kind, ...])."""
+    import subprocess, tempfile
+    work = tempfile.mkdtemp(prefix="pdfedit_scan_")
+    script = os.path.join(work, "scan.ps1")
+    with open(script, "w", encoding="utf-8-sig") as f: f.write(SCAN_SCRIPT)
+    env = dict(os.environ, PDFEDIT_OUT=work, **{"PDFEDIT_" + k.upper(): str(v) for k, v in settings.items()})
+    try:
+        out = subprocess.run(POWERSHELL + [script], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                             creationflags=NO_WINDOW, timeout=900).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        out = f"ERROR\tWindows' scanning could not be started: {e}"
+    return work, [line.rstrip("\r").split("\t") for line in out.splitlines() if "\t" in line]
+
+def scan_pages(files, dpi, tone, straighten, clean, progress=lambda text: None):
+    """Scanned pictures (files) as a new PDF, a page each (its size from the resolution), then straightened
+    (Deskew), cleaned (Clean Background) and made black and white (tone "bw") as chosen."""
+    import io
+    from PIL import Image
+    doc = pymupdf.open()
+    for f in files:
+        im = Image.open(f); res = (im.info.get("dpi") or (dpi, dpi))[0] or dpi
+        im = im.convert("RGB" if tone == "colour" else "L")
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=SCAN_JPEG)
+        page = doc.new_page(width=im.width * 72 / res, height=im.height * 72 / res)
+        page.insert_image(page.rect, stream=buf.getvalue())
+    pages = list(range(len(doc)))
+    if straighten: deskew_pages(doc, pages, progress)
+    if clean: clean_background(doc, pages, progress)
+    if tone == "bw": convert_colours(doc, pages, "bw", progress)
+    return doc
+
 WORD_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -2452,8 +2529,7 @@ def word_to_pdf(pairs, cancel=None, status=lambda src, text: None):
     env = dict(os.environ, PDFEDIT_IN="\n".join(copies), PDFEDIT_OUT="\n".join(o for _, o in pairs))
     res = {s: "Word did not convert it" for s, _ in pairs}
     try:
-        proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                 "-File", script], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(POWERSHELL + [script], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     except Exception as e:
         shutil.rmtree(work, ignore_errors=True)
@@ -4899,6 +4975,7 @@ TIPS = {
     "Open...": "Open a PDF file (Ctrl+O).",
     "Save": "Save the changes to this file (Ctrl+S).",
     "Save As...": "Save the PDF with a new name or in another folder (Ctrl+Shift+S).",
+    "Scan...": "Scan pages from your scanner: into a new PDF or into this one, straightened and cleaned if you like.",
     "Print...": "Print the PDF: the printer, pages, copies, size, colour and sides, with each page shown as it comes out (Ctrl+P).",
     "Document Properties": "Everything about this PDF: title, author, dates, security, pages, fonts and more (Ctrl+I).",
     "Set As Default": "Make PdfEdit the app that opens PDF files in Windows.",
@@ -4959,6 +5036,7 @@ class App(tk.Tk):
         menu.add_command(label="Save", accelerator=acc("S"), command=self.save)
         menu.add_command(label="Save As...", accelerator=acc("Shift+S"), command=self.save_as)
         menu.add_command(label="Print...", accelerator=acc("P"), command=self.print_pdf)
+        if sys.platform == "win32": menu.add_command(label="Scan...", command=self.scan)   # (Windows' own scanning)
         menu.add_separator()
         menu.add_command(label="Document Properties", accelerator=acc("I"), command=self.show_info)
         menu.add_separator()
@@ -7127,6 +7205,118 @@ class App(tk.Tk):
         save_pdf(self.doc, p, self.password, self.compact); self.load(p, keep_zoom=True, password=self.password)
         self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
         return True
+
+    def scan(self):
+        """File > Scan (Windows): the scanner, glass or feeder, colour, resolution, then Deskew and Clean Background
+        as chosen; the pages go into a new PDF, after the current page or at the end. The window stays open: Scan
+        more, then Done. Each scan can be undone. A new PDF opens here, or, if this one has unsaved edits, in a new
+        window when Done is clicked (the edits stay)."""
+        import shutil
+        self.config(cursor="watch"); self.update_idletasks()
+        try: found = [l[1:] for l in run_scan(scan="list")[1] if l[0] == "SCANNER" and len(l) >= 3]
+        finally: self.config(cursor="")
+        if not found:
+            return self.info("Scan", "No scanner found. Is it switched on and connected? (Windows lists them in "
+                                     "Settings > Bluetooth & devices > Printers & scanners.)")
+        saved = load_settings().get("scan", {})
+        names = dict(found)
+        st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
+              "source": saved.get("source", "glass"), "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
+              "pos": None, "kept": None, "count": 0}
+        d = Dialog(self); d.title("Scan"); d.transient(self)
+        tk.Label(d, text="Scan pages", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
+        tk.Label(d, text="Put the page on the scanner (or the pages in its feeder), then Scan.", fg="#555",
+                 anchor="w").pack(fill="x", padx=24)
+        self.section(d, "Scanner")
+        pick = tk.Label(d, anchor="w", bg="white", bd=0, highlightthickness=1, highlightbackground=BORDER, padx=8, pady=5,
+                        cursor="hand2"); pick.no_theme = True; pick.pack(fill="x", padx=24)
+        which = tk.StringVar(d, value=st["device"])
+        menu = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
+                       activeforeground=DIALOG_COLOR)
+        d.bind("<Destroy>", lambda e: e.widget is d and menu.destroy(), add="+")
+        def set_device():
+            st["device"] = which.get(); pick.config(text=names[st["device"]] + "   \u25be")
+        for dev, name in found: menu.add_radiobutton(label=name, value=dev, variable=which, command=set_device)
+        pick.bind("<Button-1>", lambda e: menu.tk_popup(pick.winfo_rootx(), pick.winfo_rooty() + pick.winfo_height()))
+        set_device()
+        chips = {}
+        def choose(key, value):
+            st[key] = value
+            for (k, v), b in chips.items(): self.paint_chip(b, st[k] == v)
+        for key, title, opts in (("source", "Source", (("glass", "Glass"), ("feeder", "Feeder"), ("duplex", "Feeder, both sides"))),
+                                 ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
+                                 ("dpi", "Resolution", ((150, "150"), (200, "200"), (300, "300"), (600, "600 dpi")))):
+            self.section(d, title)
+            row = tk.Frame(d); row.pack(fill="x", padx=24)
+            for v, t in opts:
+                chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
+        choose("source", st["source"])
+        self.section(d, "Then")
+        straighten, clean = tk.BooleanVar(d, value=saved.get("straighten", True)), tk.BooleanVar(d, value=saved.get("clean", True))
+        tk.Checkbutton(d, text="Straighten crooked pages (Deskew)", variable=straighten, anchor="w").pack(fill="x", padx=24)
+        tk.Checkbutton(d, text="Clean the background (paper white, specks removed)", variable=clean, anchor="w").pack(fill="x", padx=24)
+        self.section(d, "Put the pages")
+        where = tk.StringVar(d, value="new")
+        here = self.current() if self.doc else 0
+        places = (("new", "In a new PDF"),) + ((("after", f"In this PDF, after page {here + 1} (of {len(self.doc)})"),
+                                                ("end", "At the end of this PDF")) if self.doc else ())
+        for value, text in places:
+            tk.Radiobutton(d, text=text, variable=where, value=value, anchor="w").pack(fill="x", padx=24)
+        def place(got):                                    # the scanned pages into a PDF (Undo for each scan)
+            n = len(got)
+            if st["pos"] is None:                          # the first scan decides where they all go
+                if where.get() != "new": st["pos"] = here + 1 if where.get() == "after" else len(self.doc)
+                elif self.doc and self.dirty: st["kept"] = got; st["pos"] = -1; return   # (opens on Done: edits stay)
+                else:
+                    self.load(time.strftime("Scan %Y-%m-%d %H%M.pdf"), data=got.tobytes(garbage=3, deflate=True))
+                    st["pos"] = n; return self.goto(0)
+            if st["pos"] < 0: return st["kept"].insert_pdf(got)
+            self.checkpoint(); self.doc.insert_pdf(got, start_at=st["pos"])
+            reset_cache(); self.reset(); self.goto(st["pos"]); st["pos"] += n
+        def go():
+            save_setting("scan", {k: st[k] for k in ("device", "source", "tone", "dpi")} |
+                         {"straighten": straighten.get(), "clean": clean.get()})
+            for w in (go_b, close_b): w.config(state="disabled")
+            note.config(text="Scanning\u2026", fg="#777"); d.config(cursor="watch")
+            out = {}
+            t = threading.Thread(target=lambda: out.update(r=run_scan(device=st["device"], source=SCAN_SOURCES[st["source"]],
+                                 intent=1 if st["tone"] == "colour" else 2, dpi=st["dpi"])), daemon=True)
+            t.start()
+            while t.is_alive(): self.update(); time.sleep(0.05)
+            work, lines = out["r"]
+            files = [l[1] for l in lines if l[0] == "PAGE"]
+            problem = next((l[1] for l in lines if l[0] == "ERROR"), None if files else "The scanner sent no page.")
+            try:
+                if files:
+                    note.config(text="Making the pages\u2026"); self.update_idletasks()
+                    place(scan_pages(files, st["dpi"], st["tone"], straighten.get(), clean.get()))
+                    st["count"] += len(files)
+            except Exception as ex:
+                problem = f"The scanned pages could not be added: {ex}"
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+                d.config(cursor="")
+                for w in (go_b, close_b): w.config(state="normal")
+            if st["count"]:
+                go_b.config(text="Scan more"); close_b.config(text="Done")
+                note.config(text=f"{st['count']} page{'s' if st['count'] != 1 else ''} scanned", fg="#777")
+            else: note.config(text="")
+            if problem: self.error("Scan", problem, parent=d)
+        def done():
+            d.destroy()
+            if st["kept"] is not None:                     # (a new PDF while this one has unsaved edits)
+                import tempfile
+                fd, tmp = tempfile.mkstemp(prefix="pdfedit_scan_", suffix=".pdf"); os.close(fd)
+                st["kept"].save(tmp, garbage=3, deflate=True)
+                open_in_new_window(tmp, time.strftime("Scan %Y-%m-%d %H%M.pdf"))
+            if st["count"]: self.say(f"Scanned {st['count']} page{'s' if st['count'] != 1 else ''}"
+                                     + ("" if st["kept"] is None else ": the new PDF opens in a new window"))
+        ft = self.footer(d)
+        go_b = tk.Button(ft, text="Scan", width=10, command=go); go_b.primary = True; go_b.pack(side="right", padx=(8, 0))
+        close_b = tk.Button(ft, text="Close", width=10, command=done); close_b.pack(side="right")
+        note = tk.Label(ft, text="After each scan: Scan more or Done", fg="#777", bg=SOFT_BG); note.pack(side="left")
+        d.protocol("WM_DELETE_WINDOW", done); d.bind("<Escape>", lambda e: done())
+        d.show(go_b)
 
     def print_pdf(self):
         """File > Print (Ctrl+P): the settings on the left, on the right each page as it comes out on the paper

@@ -80,6 +80,9 @@
   `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
   Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel, Print and Export (`chosen.ranges()`: each part typed).
   Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
+  Scan (File > Scan, Windows only, `scan`): `run_scan` runs `SCAN_SCRIPT` (PowerShell + WIA, `POWERSHELL` as for Word)
+  for the scanner list and the pictures; `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen).
+  The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
   The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)

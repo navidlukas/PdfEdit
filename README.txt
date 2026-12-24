@@ -210,6 +210,13 @@ FILE MENU
     quality; Windows). PdfEdit remembers your choices.
     Windows: each page goes straight to the printer as a fine picture (300 dpi in colour,
     600 in greyscale and black & white). Mac: the pages go to macOS's own printing.
+  - Scan (Windows): scan pages from your scanner or all-in-one printer (Windows' own scanner
+    support, nothing to install). Pick the scanner, the glass or the feeder (also both sides),
+    Colour, Greyscale or Black & white, and the resolution (300 dpi is sharp and not too big).
+    PdfEdit can straighten crooked pages and clean the background as they come in. The pages
+    go into a new PDF, into this one after the page you are on, or at the end. After each scan:
+    Scan more or Done; Undo takes a scan away. If this PDF has unsaved edits, a new PDF opens
+    in a new window when you click Done, so your edits stay.
   - Document Properties (Ctrl+I): everything about the PDF - title, author, dates,
     security, pages, fonts and more.
   - Set As Default: makes PdfEdit the PDF app for your Windows user (opens Windows'
