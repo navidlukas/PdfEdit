@@ -95,7 +95,8 @@
   a scan's pixels), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Shrink (`shrink`): always opens on "As small as possible, still looking good" (`shrink_doc(..., good=True)`: one
-  level, `SHRINK_GOOD`, no target) or "At most" a size in KB or MB (not remembered).
+  level, `SHRINK_GOOD`, no target) or "At most" a size in KB or MB (not remembered). Every typed size (Shrink, Flatten's
+  limit) uses `size_box` (KB / MB buttons, the unit as `nice_size` would show the file; `SIZE_HINT`).
 - Compact scans (`compact_scans`; Shrink's tick, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
   ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
   the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs

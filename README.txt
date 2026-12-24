@@ -194,7 +194,7 @@ USING IT
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.
     Choose Standard (smallest), As current document (medium) or Lossless (best), or limit the
-    result to a file size in MB. Black-and-white pages are packed as scanners and fax machines
+    result to a file size in KB or MB. Black-and-white pages are packed as scanners and fax machines
     do (CCITT Group 4) when that is smaller. A PDF made from text usually gets bigger when
     flattened: each page becomes a picture.
   - Unlock: removes the password and all restrictions when you save.

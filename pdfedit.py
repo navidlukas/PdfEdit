@@ -4381,6 +4381,7 @@ def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=
 
 # ---------- lock indicator ----------
 LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D4F"
+SIZE_HINT = "Please enter a size, for example 2 MB or 500 KB"   # (a size box with KB / MB: Shrink, Flatten)
 
 # ---------- settings (settings.json next to the program, so PdfEdit stays portable) ----------
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -5163,7 +5164,7 @@ TIPS = {
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
     "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans and flattened pages the marks are taken out and the background is rebuilt (patterns and lines continue).",
-    "Shrink": "Make the file smaller: enter the size you want in MB. Fonts and file structure first, pictures only as much as needed.",
+    "Shrink": "Make the file smaller: as small as possible while still looking good, or at most a size you choose (KB or MB).",
     "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Downsample": "Make the pictures smaller: drag to the file size you want and PdfEdit picks the resolution and quality, or set them yourself. Text is not changed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
@@ -5484,6 +5485,27 @@ class App(tk.Tk):
         F = self.ui_font
         tk.Label(d, text=" ".join(text.upper()), font=(F.actual()["family"], max(7, F.actual()["size"] - 2), "bold"),
                  fg=MUTED, anchor="w").pack(fill="x", padx=24, pady=(18, 8))
+
+    def size_box(self, row, n, changed, empty=False):
+        """A size box with KB / MB buttons after it, in row: (entry, size() -> bytes, None if empty or -1 if not a
+        size, paint(on) marking the unit). n: the size shown at first, in KB up to 1 MB as everywhere (empty: only
+        its unit). changed(): a unit clicked or the box typed in."""
+        unit = {"v": "KB" if n < 1048576 else "MB"}
+        v = tk.StringVar(row, value="" if empty else f"{max(1, round(n / 1024))}" if unit["v"] == "KB" else f"{n / 1048576:.1f}")
+        en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
+        chips = {}
+        def paint(on=True):
+            for u, b in chips.items(): self.paint_chip(b, on and unit["v"] == u)
+        def pick(u): unit["v"] = u; paint(); changed()
+        for u in ("KB", "MB"): chips[u] = self.chip(row, u, lambda u=u: pick(u), width=0)
+        def size():
+            t = v.get().replace(",", ".").strip()
+            if not t: return None
+            try: x = float(t)
+            except ValueError: return -1
+            return int(x * (1024 if unit["v"] == "KB" else 1048576)) if x > 0 else -1
+        paint(); v.trace_add("write", lambda *_: changed())
+        return en, size, paint
 
     def chip(self, parent, text, command, width=4):
         """One of a row of choice buttons (paint_chip shows which is chosen)."""
@@ -7294,23 +7316,16 @@ class App(tk.Tk):
         box = tk.Frame(d, bd=1, relief="groove"); box.pack(fill="x", padx=24, pady=(6, 4))
         row = tk.Frame(box); row.pack(fill="x", padx=14, pady=(10, 2))
         tk.Label(row, text="Limit file size to", font=self.ui_bold).pack(side="left")
-        lim = tk.StringVar()
-        en = tk.Entry(row, textvariable=lim, width=7, font=self.ui_title, justify="center"); en.pack(side="left", padx=8)
-        tk.Label(row, text="MB   (optional)", font=self.ui_font).pack(side="left")
+        on_disk = os.path.getsize(self.path) if self.path and os.path.exists(self.path) else pdf_size(self.doc, self.password)
+        en, limit, _ = self.size_box(row, on_disk, lambda: on_limit(), empty=True)   # (the unit as the file's size)
+        tk.Label(row, text="  (optional)", font=self.ui_font).pack(side="left")
         tk.Label(box, text="Leave empty for no limit. With a limit, PdfEdit picks the best quality that fits.",
                  font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=14, pady=(2, 10))
         err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=24)
-        def limit():
-            t = lim.get().replace(",", ".").strip()
-            if not t: return None
-            try: n = float(t)
-            except ValueError: return -1
-            return int(n * 1048576) if n > 0 else -1
-        def on_limit(*_):
-            on = bool(lim.get().strip())
+        def on_limit():
+            on = limit() is not None
             for w in mode_widgets: w.config(state="disabled" if on else "normal")
-            err.config(text="" if limit() != -1 else "Please enter a size in MB, for example 2 or 0.5")
-        lim.trace_add("write", on_limit)
+            err.config(text="" if limit() != -1 else SIZE_HINT)
         def ok(e=None):
             n = limit()
             if n == -1: return on_limit()
@@ -7803,12 +7818,9 @@ class App(tk.Tk):
                        anchor="w", command=lambda: mode()).pack(fill="x", padx=20, pady=(14, 0))
         row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(6, 4))
         tk.Radiobutton(row, text="At most", variable=how, value="size", font=self.ui_font, command=lambda: mode()).pack(side="left")
-        half = now / 2                                     # suggested: half the current size, in KB up to 1 MB (nice_size)
-        unit = {"v": "KB" if half < 1048576 else "MB"}
-        v = tk.StringVar(d, value=f"{max(1, round(half / 1024))}" if unit["v"] == "KB" else f"{half / 1048576:.1f}")
-        en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
-        en.bind("<Button-1>", lambda e: how.get() == "size" or (how.set("size"), mode()))   # (clicking the box picks it)
-        units = {u: self.chip(row, u, lambda u=u: (unit.update(v=u), how.set("size"), mode()), width=0) for u in ("KB", "MB")}
+        pick = lambda *_: how.get() == "size" or (how.set("size"), mode())   # (the box or a unit clicked: At most)
+        en, size, paint = self.size_box(row, now / 2, pick)  # suggested: half the current size
+        en.bind("<Button-1>", pick)
         tk.Label(row, text="  (for a limit, like an upload or email)", font=self.ui_font, fg="#777").pack(side="left")
         gray, bw, compact = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()   # none ticked: colours stay as they are
         scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, self.doc)) if scan and dpi > MRC_BG_DPI * 1.1]
@@ -7827,8 +7839,7 @@ class App(tk.Tk):
         err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
         def mode():
             good = how.get() == "good"
-            en.config(state="disabled" if good else "normal")
-            for u, b in units.items(): self.paint_chip(b, not good and unit["v"] == u)
+            en.config(state="disabled" if good else "normal"); paint(not good)
             note.config(text=f"Fonts and file structure are made smaller (no quality lost){', scans compacted' if compact.get() else ''}.\n"
                              f"Other pictures are brought down to {SHRINK_GOOD[0]} dpi where they are sharper. Text stays sharp." if good else
                              "Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
@@ -7837,12 +7848,9 @@ class App(tk.Tk):
         mode()
         res = [None]
         def ok(e=None):
-            try: n = float(v.get().replace(",", ".").strip()) if how.get() == "size" else 1
-            except ValueError: n = 0
-            if n <= 0: return err.config(text="Please enter a size, for example 2 MB or 500 KB")
-            res[0] = (int(n * (1024 if unit["v"] == "KB" else 1048576)) if how.get() == "size" else None,
-                      "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get())
-            d.destroy()
+            n = size() if how.get() == "size" else None
+            if how.get() == "size" and (n is None or n < 0): return err.config(text=SIZE_HINT)
+            res[0] = (n, "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get()); d.destroy()
         bf = self.footer(d, gap=8)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
