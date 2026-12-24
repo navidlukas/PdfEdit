@@ -94,6 +94,12 @@
   The top bar: File, Open, Save, Print, then Undo / Redo; the page label adds `page_info` (paper, dpi; tooltip: exact size,
   a scan's pixels), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
+- Compact scans (`compact_scans`; Shrink's tick, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
+  ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
+  the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs
+  them (in `Workers`), `_store_mrc` turns the scan picture into a Form drawing them in its square (drawing order, OCR
+  text, notes kept), only if smaller. A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).
+  `jpeg_bytes` and `image_object` are shared with Shrink and Flatten.
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)
   or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole
   picture, plus `_faint_ink` for light text judged against the paper next to it (`BW_FAINT`, `BW_NEAR`, `BW_TOWARDS`);

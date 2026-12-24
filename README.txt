@@ -173,6 +173,11 @@ USING IT
     smaller, except with photos (fine dots take more room).
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+    For a PDF with scanned pages, "Compact the scanned pages" makes them much smaller first (often
+    a tenth of their size): the text stays sharp in black and white at the scan's resolution, while
+    paper, shading and photos are kept at 150 dpi, and the colours of the ink are kept. Searchable
+    text, notes and anything drawn on the pages stay as they were. Pages that aren't scans, scans
+    of 150 dpi or less and pages that wouldn't get smaller are left alone.
     After Flatten, Shrink or Downsample the window's title also shows the size the file will
     have once saved.
   - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
@@ -215,7 +220,8 @@ FILE MENU
     support, nothing to install). Pick the scanner, the glass or the feeder (also both sides),
     the paper (A4, Letter or Legal: only that area is scanned), Colour, Greyscale or
     Black & white, and the resolution (300 dpi is sharp and not too big; what your scanner
-    can't do is greyed out). PdfEdit can straighten crooked pages and clean the background as they come in. The pages
+    can't do is greyed out). PdfEdit can straighten crooked pages, clean the background and make the
+    file much smaller (as Shrink's "Compact the scanned pages") as they come in. The pages
     go into a new PDF, into this one after the page you are on, or at the end. After each scan:
     Scan more or Done; Undo takes a scan away. If this PDF has unsaved edits, a new PDF opens
     in a new window when you click Done, so your edits stay.

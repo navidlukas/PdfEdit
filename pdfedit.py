@@ -883,6 +883,8 @@ FLATTEN_MODES = {      # Flatten window: options from the smallest file to the l
                  "Resolution: unchanged (300\u2013600 DPI).\nCompression: lossless PNG.\nFile size: largest."),
 }
 
+SCAN_COVER = 0.85       # a page is a scan when one picture covers this share of it
+
 def image_dpi(page):
     """(highest image resolution on the page in dpi or 0, True if the page is a scan:
     one image covering most of the page)."""
@@ -892,7 +894,7 @@ def image_dpi(page):
         if r.is_empty or r.width < 18 or r.height < 18: continue          # ignore icons under 1/4 inch
         dpi = max(im["width"] / (r.width / 72), im["height"] / (r.height / 72))
         best = max(best, dpi)
-        if abs(r) > 0.85 * area: scan = True
+        if abs(r) > SCAN_COVER * area: scan = True
     return round(best), scan
 
 def page_plan(page, mode):
@@ -2471,14 +2473,14 @@ def run_scan(**settings):
         out = f"ERROR\tWindows' scanning could not be started: {e}"
     return work, [line.rstrip("\r").split("\t") for line in out.splitlines() if "\t" in line]
 
-def scan_pages(files, dpi, tone, straighten, clean, progress=lambda text: None):
-    """Scanned pictures (files) as a new PDF, a page each (its size from the resolution), then straightened
-    (Deskew), cleaned (Clean Background) and made black and white (tone "bw") as chosen."""
+def scan_pages(files, dpi, tone, straighten, clean, compact=False, progress=lambda text: None):
+    """Scanned pictures (files) as a new PDF, a page each (its size from the resolution dpi the scanner used), then straightened
+    (Deskew), cleaned (Clean Background) and made black and white (tone "bw") or compact (Compact scans) as chosen."""
     import io
     from PIL import Image
     doc = pymupdf.open()
     for f in files:
-        im = Image.open(f); res = (im.info.get("dpi") or (dpi, dpi))[0] or dpi
+        im = Image.open(f); res = dpi or (im.info.get("dpi") or (300, 300))[0]   # (the scanner's word first)
         im = im.convert("RGB" if tone == "colour" else "L")
         buf = io.BytesIO(); im.save(buf, "JPEG", quality=SCAN_JPEG)
         page = doc.new_page(width=im.width * 72 / res, height=im.height * 72 / res)
@@ -2487,6 +2489,7 @@ def scan_pages(files, dpi, tone, straighten, clean, progress=lambda text: None):
     if straighten: deskew_pages(doc, pages, progress)
     if clean: clean_background(doc, pages, progress)
     if tone == "bw": convert_colours(doc, pages, "bw", progress)
+    elif compact: compact_scans(doc, pages, progress)
     return doc
 
 WORD_SCRIPT = r"""
@@ -3280,10 +3283,11 @@ def _clean_scan(im, dpi=300):
 
 HEAVY_JOBS = 3                                            # pictures for heavy changes (Clean Background) on several cores
 
-def change_page_pictures(doc, pages, min_share, change, quality, progress):
+def change_page_pictures(doc, pages, min_share, change, quality, progress, store=None):
     """change(picture, dpi) -> new picture, for every picture covering at least min_share of its page, on these
     pages (a picture shared with other pages gets its own copy first), on several cores when change can be sent
-    to them (a module function, not a closure). Returns the pages with no such picture."""
+    to them (a module function, not a closure). store(doc, xref, (what change gave, stored as JPEG)) -> True if
+    stored, in place of keeping the new pixels. Returns the pages with no such picture (or none stored)."""
     import pickle
     todo = []                                              # (page, xref, dpi)
     for i in pages:
@@ -3301,7 +3305,8 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress):
     done, at = set(), {i: k for k, i in enumerate(pages, 1)}
     with Workers(doc, jobs=jobs, least=HEAVY_JOBS) as w:
         for (i, x, _), got in zip(todo, w.map(_w_change, lambda a: _w_change(a, doc), [(x, dpi, change) for _, x, dpi in todo])):
-            if got: _set_image_pixels(doc, x, *got, False, quality=quality); done.add(i)
+            if got and (store(doc, x, got) if store else _set_image_pixels(doc, x, *got, False, quality=quality) or True):
+                done.add(i)
             progress(f"Page {at[i]} / {len(pages)}\u2026")
     return [i for i in pages if i not in done]
 
@@ -3828,6 +3833,12 @@ def stored_length(doc, xref):
     try: return int(float(v))
     except ValueError: return len(doc.xref_stream_raw(xref) or b"")
 
+def jpeg_bytes(im, quality):
+    """A picture packed as JPEG at this quality (bytes)."""
+    import io
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
 def g4_pack(bw):
     """A black-and-white picture (PIL mode "1") packed as scanners and fax machines do (CCITT Group 4), about a
     third smaller than Flate for pages of text: (bytes, DecodeParms) for a PDF picture with /Filter
@@ -3842,9 +3853,129 @@ def g4_pack(bw):
         return None
     return buf.getvalue()[at:at + n], f"<</K -1/Columns {bw.width}/Rows {bw.height}/BlackIs1 {black1}>>"
 
+# ---------- Compact scans (mixed raster content, as Acrobat's scan optimiser): a scan becomes three layers ----------
+# the ink, sharp, black and white at the scan's resolution (Group 4); the paper, shading and photos, small and soft
+# (JPEG at MRC_BG_DPI); and the ink's colours, tiny, cut to the letters' shapes by the ink layer.
+MRC_INK = 40            # ink stands out from what's round it by at least this much
+MRC_DARK = 110          # a ground darker than this (judged over about 1 cm): light ink on it (white text on a dark banner)
+MRC_PHOTO = 0.22        # a block with this share of in-between tones is part of a photo (kept out of the ink layer)
+MRC_SOLID = 40          # a block this much darker than the paper round it: solid; it joins a photo it touches (a suit)
+MRC_PHOTO_MIN = 9       # blocks: smaller photos stay with the ink
+MRC_BLOCK = 32          # px at 300 dpi
+MRC_BG_DPI, MRC_BG_Q = 150, 45
+MRC_CELL, MRC_FG_Q = 8, 60   # px of the scan per cell of the ink colours (37 dpi at 300)
+
+def _above(a, b):
+    """255 where picture a is above picture (or number) b, else 0."""
+    from PIL import ImageMath
+    return ImageMath.lambda_eval(lambda x: (x["a"] > x["b"]) * 255, a=a, b=b).convert("L")
+
+def _mean_of(im, keep, cell, full=True):
+    """The average colour of the kept pixels (keep: 255) in each cell x cell square, worked out in fractions;
+    squares with almost none (under a tenth) take the average round them. full: back at the picture's size."""
+    from PIL import Image, ImageChops, ImageMath
+    w, h = im.size; cw, ch = max(1, w // cell), max(1, h // cell)
+    small = lambda x: x.convert("F").resize((cw, ch), Image.BOX)
+    blur = lambda x, k: x.resize((max(1, cw // k), max(1, ch // k)), Image.BOX).resize((cw, ch), Image.BILINEAR)
+    den = small(keep); ok = _above(den, 25.5); zero = Image.new("F", (cw, ch))
+    den = Image.composite(den, zero, ok)
+    nums = [Image.composite(small(Image.composite(b, Image.new("L", im.size), keep)), zero, ok) for b in im.split()]
+    for k in (3, 9, 27):                                   # wider each time, for squares still empty
+        empty = ok.point(lambda v: 0 if v else 255)
+        if not empty.getbbox(): break
+        d2 = blur(den, k)
+        nums = [Image.composite(blur(n, k), n, empty) for n in nums]
+        den = Image.composite(d2, den, empty); ok = ImageChops.lighter(_above(d2, 0.5), ok)
+    out = Image.merge(im.mode, [ImageMath.lambda_eval(lambda a: a["n"] * 255 / (a["d"] + (a["d"] == 0)), n=n, d=den)
+                                .convert("L") for n in nums])
+    return out.resize((w, h), Image.BILINEAR) if full else out
+
+def _ink_cut(diff, small_size):
+    """Where diff (how far a pixel stands out from what's round it) is over half the strongest nearby and at least
+    MRC_INK: the ink at its true thickness, strong or faint."""
+    from PIL import Image, ImageFilter
+    peak = diff.filter(ImageFilter.MaxFilter(3)).resize(small_size, Image.BOX).filter(ImageFilter.MaxFilter(5))
+    return _above(diff, peak.point(lambda v: max(MRC_INK, v // 2)).resize(diff.size, Image.BILINEAR))
+
+def _photo_boxes(diff, dpi):
+    """Rectangles (pixels) round the photos: blocks with many in-between tones, joined, gaps closed, with the solid
+    blocks touching them (a dark suit)."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    w, h = diff.size; b = max(8, round(MRC_BLOCK * dpi / 300)); bw, bh = max(1, w // b), max(1, h // b)
+    mid = diff.point(lambda v: 255 if 18 < v <= 70 else 0).resize((bw, bh), Image.BOX)
+    seed = mid.point(lambda v: 255 if v > MRC_PHOTO * 255 else 0).filter(ImageFilter.MedianFilter(3))
+    seed = seed.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(3))
+    area = ImageChops.lighter(seed, _above(diff.resize((bw, bh), Image.BOX), MRC_SOLID))   # what a photo may take in
+    boxes = []
+    while (bb := seed.getbbox()):
+        x, y = next((x, y) for y in range(bb[1], bb[3]) for x in range(bb[0], bb[2]) if seed.getpixel((x, y)))
+        part = area.copy(); ImageDraw.floodfill(part, (x, y), 128)
+        part = part.point(lambda v: 255 if v == 128 else 0); pb = part.getbbox()
+        seed = ImageChops.subtract(seed, part); area = ImageChops.subtract(area, part)
+        seed.paste(0, pb)                                  # (other seeds inside: the same photo)
+        if (pb[2] - pb[0]) * (pb[3] - pb[1]) >= MRC_PHOTO_MIN:
+            boxes.append(tuple(min(lim, max(0, v * b + d)) for v, lim, d in zip(pb, (w, h, w, h), (-b // 2, -b // 2, b // 2, b // 2))))
+    return boxes
+
+def mrc_layers(im, dpi):
+    """A scan (RGB or L) as (ink: 255 where ink; background at MRC_BG_DPI; ink colours, small). Photos stay in the
+    background; light ink on dark grounds (a white figure on a dark banner) is ink too."""
+    from PIL import Image, ImageChops, ImageFilter
+    w, h = im.size; g = im.convert("L")
+    s = max(1, round(dpi / 37)); ss = (max(1, w // s), max(1, h // s))
+    small = g.resize(ss, Image.BOX)
+    round_of = lambda f: small.filter(f(5)).filter(ImageFilter.MedianFilter(5)).resize((w, h), Image.BILINEAR)
+    dark = _above(Image.new("L", ss, MRC_DARK), small.filter(ImageFilter.MedianFilter(15))).resize((w, h), Image.BILINEAR)
+    dark = dark.point(lambda v: 255 if v > 127 else 0)
+    darker = ImageChops.subtract(round_of(ImageFilter.MaxFilter), g)     # dark ink on light paper
+    lighter = ImageChops.subtract(g, round_of(ImageFilter.MinFilter))    # light ink on a dark ground
+    ink = ImageChops.lighter(ImageChops.subtract(_ink_cut(darker, ss), dark), ImageChops.multiply(_ink_cut(lighter, ss), dark))
+    for box in _photo_boxes(darker, dpi): ink.paste(0, box)
+    ink = ImageChops.multiply(ink, ink.filter(ImageFilter.BoxBlur(1)).point(lambda v: 255 if v >= 85 else 0))   # specks
+    keep = ink.filter(ImageFilter.MaxFilter(5)).point(lambda v: 0 if v else 255)   # under the ink: the colour round it
+    bg = Image.composite(im, _mean_of(im, keep, s), keep)
+    if dpi > MRC_BG_DPI * 1.05:
+        bg = bg.resize((max(1, round(w * MRC_BG_DPI / dpi)), max(1, round(h * MRC_BG_DPI / dpi))), Image.LANCZOS)
+    core = ImageChops.multiply(ink, ink.filter(ImageFilter.MinFilter(3)))          # ink colour from the strokes' middle
+    has = core.resize((max(1, w // MRC_CELL), max(1, h // MRC_CELL)), Image.BOX).point(lambda v: 255 if v else 0)
+    core = Image.composite(core, ink, has.resize((w, h), Image.NEAREST))           # (thin strokes: all their ink)
+    return ink, bg, _mean_of(im, core, MRC_CELL, full=False)
+
+def mrc_parts(pic, dpi):
+    """For change_page_pictures: a scan packed as its three layers ((background JPEG, w, h), (ink Group 4, w, h,
+    DecodeParms), (colours JPEG, w, h), grey), or None for a picture too coarse to gain (MRC_BG_DPI or less)."""
+    if dpi <= MRC_BG_DPI * 1.1: return None
+    ink, bg, fg = mrc_layers(pic, dpi)
+    g4 = g4_pack(ink.point(lambda v: 0 if v else 255).convert("1"))   # (ink black: decodes to 0, painted)
+    if not g4: return None
+    return (jpeg_bytes(bg, MRC_BG_Q), bg.width, bg.height), (g4[0], ink.width, ink.height, g4[1]), \
+           (jpeg_bytes(fg, MRC_FG_Q), fg.width, fg.height), pic.mode == "L"
+
+def _store_mrc(doc, xref, got):
+    """Put the three layers in place of scan picture xref, which becomes a drawing of them in its square (so the
+    page draws them exactly where, and in the order, it drew the scan). False if it wouldn't be smaller."""
+    parts = got[0]
+    if not parts or doc.xref_get_key(xref, "SMask")[0] != "null" or doc.xref_get_key(xref, "Mask")[0] != "null":
+        return False
+    (bg, bw, bh), (ink, iw, ih, parms), (fg, fw, fh), grey = parts
+    if len(bg) + len(ink) + len(fg) >= len(doc.xref_stream_raw(xref)): return False
+    cs = "/ColorSpace/DeviceGray" if grey else "/ColorSpace/DeviceRGB"
+    b = image_object(doc, bw, bh, 8, cs, "/DCTDecode", bg)
+    m = image_object(doc, iw, ih, 1, "/ImageMask true", "/CCITTFaxDecode", ink, parms)
+    f = image_object(doc, fw, fh, 8, f"{cs}/Mask {m} 0 R", "/DCTDecode", fg)
+    doc.update_object(xref, f"<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</B {b} 0 R/F {f} 0 R>>>>>>")
+    doc.update_stream(xref, b"q /B Do Q /F Do")
+    return True
+
+def compact_scans(doc, pages, progress=lambda text: None):
+    """Compact scans: the scanned pages among pages (0-based) as three layers, much smaller, text sharp. Pages
+    that aren't scans, are too coarse, or wouldn't get smaller stay as they are. Returns the pages changed."""
+    left = set(change_page_pictures(doc, pages, SCAN_COVER, mrc_parts, None, progress, store=_store_mrc))
+    return [i for i in pages if i not in left]
+
 def encode_image(img, src_dpi, dpi, quality, colour):
     """(stream bytes, width, height, colour space, bits, filter, DecodeParms or None) for one picture at one level."""
-    import io, zlib
+    import zlib
     from PIL import Image
     if src_dpi > dpi * 1.05:                              # only ever make pictures smaller, never larger
         f = dpi / src_dpi
@@ -3856,9 +3987,7 @@ def encode_image(img, src_dpi, dpi, quality, colour):
         if g4 and len(g4[0]) < len(flate): return g4[0], bw.width, bw.height, "/DeviceGray", 1, "/CCITTFaxDecode", g4[1]
         return flate, bw.width, bw.height, "/DeviceGray", 1, "/FlateDecode", None
     if colour == "gray" and img.mode != "L": img = img.convert("L")
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=quality, optimize=True)
-    return buf.getvalue(), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode", None
+    return jpeg_bytes(img, quality), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode", None
 
 def plan_level(images, level, colour):
     """New streams for every picture at this level: {xref: encoded}, and the bytes saved."""
@@ -4112,8 +4241,7 @@ def flatten_page_jpeg(page, dpi, quality):
     r, g, b = im.split()
     grey = ImageChops.difference(r, g).getextrema()[1] < 16 and ImageChops.difference(g, b).getextrema()[1] < 16
     if grey: im = im.convert("L")
-    buf = BytesIO(); im.save(buf, "JPEG", quality=quality, optimize=True)
-    best = ("jpeg", buf.getvalue())
+    best = ("jpeg", jpeg_bytes(im, quality))
     if not image_dpi(page)[0]:                            # no photos on the page: few colours
         if grey and dpi >= BW_FROM_DPI:                    # black and white: crisp at 200 dpi and more, tiny
             g4 = g4_pack(im.point(lambda v: 255 if v > 160 else 0).convert("1", dither=Image.NONE))
@@ -4157,13 +4285,17 @@ def insert_page_image(page, img):
         w, h, bits, plte, data = img[1]
         cs, flt = f"[/Indexed/DeviceRGB {len(plte) // 3 - 1}<{plte.hex()}>]", "/FlateDecode"
         parms = f"<</Predictor 15/Colors 1/BitsPerComponent {bits}/Columns {w}>>"
-    doc = page.parent
+    page.insert_image(page.rect, xref=image_object(page.parent, w, h, bits, f"/ColorSpace{cs}", flt, data, parms),
+                      keep_proportion=False)
+
+def image_object(doc, w, h, bits, more, flt, data, parms=None):
+    """A new picture object of packed pixels used as they are (more: its colour space, or /ImageMask true, ...)."""
     xref = doc.get_new_xref()
-    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent {bits}/ColorSpace{cs}>>")
+    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent {bits}{more}>>")
     doc.update_stream(xref, data, compress=False)          # (this drops any /Filter: set it afterwards)
     doc.xref_set_key(xref, "Filter", flt)
-    doc.xref_set_key(xref, "DecodeParms", parms)
-    page.insert_image(page.rect, xref=xref, keep_proportion=False)
+    if parms: doc.xref_set_key(xref, "DecodeParms", parms)
+    return xref
 
 def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
     """Flatten so the result is at most target bytes: the quality is chosen from a sample of pages, then every
@@ -7330,6 +7462,8 @@ class App(tk.Tk):
                 ok = [v for v in SCAN_DPIS if not off("dpi", v)] or [SCAN_DPIS[0]]
                 st["dpi"] = max([v for v in ok if v <= st["dpi"]] or ok[:1])
             if chips: self.paint_choices(chips, st, off)
+            if tick: tick["compact"].config(state="disabled" if st["tone"] == "bw" else "normal")   # (bw: already smallest)
+        tick = {}
         def set_device():
             st["device"] = which.get(); pick.config(text=names[st["device"]] + "   \u25be"); fit()
         for dev, name, *_ in found: menu.add_radiobutton(label=name, value=dev, variable=which, command=set_device)
@@ -7346,9 +7480,12 @@ class App(tk.Tk):
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         set_device()
         self.section(d, "Then")
-        straighten, clean = tk.BooleanVar(d, value=False), tk.BooleanVar(d, value=False)   # (each scan: glass, nothing ticked)
-        tk.Checkbutton(d, text="Straighten crooked pages (Deskew)", variable=straighten, anchor="w").pack(fill="x", padx=24)
-        tk.Checkbutton(d, text="Clean the background (paper white, specks removed)", variable=clean, anchor="w").pack(fill="x", padx=24)
+        straighten, clean, compact = (tk.BooleanVar(d, value=False) for _ in range(3))   # (each scan: glass, nothing ticked)
+        for name, var, text in (("straighten", straighten, "Straighten crooked pages (Deskew)"),
+                                ("clean", clean, "Clean the background (paper white, specks removed)"),
+                                ("compact", compact, "Make the file much smaller (sharp text, photos at 150 dpi)")):
+            tick[name] = tk.Checkbutton(d, text=text, variable=var, anchor="w"); tick[name].pack(fill="x", padx=24)
+        fit()
         self.section(d, "Put the pages")
         where = tk.StringVar(d, value="new")
         here = self.current() if self.doc else 0
@@ -7390,7 +7527,7 @@ class App(tk.Tk):
             try:
                 if files:
                     used = next((int(l[1]) for l in lines if l[0] == "DPI" and l[1].isdigit()), st["dpi"])
-                    steps = straighten.get(), clean.get()       # (read here: the window isn't touched from the job)
+                    steps = straighten.get(), clean.get(), compact.get()   # (read here: the job doesn't touch the window)
                     place(in_background("Making the pages", lambda progress: scan_pages(files, used, st["tone"], *steps, progress)))
                     st["count"] += len(files)
             except Exception as ex:
@@ -7662,12 +7799,19 @@ class App(tk.Tk):
         v = tk.StringVar(value=f"{suggest:.1f}" if suggest >= 0.1 else f"{max(suggest, 0.01):.2f}")
         en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
         tk.Label(row, text="MB", font=self.ui_font).pack(side="left")
-        gray, bw = tk.BooleanVar(), tk.BooleanVar()        # neither ticked: colours stay as they are
+        gray, bw, compact = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()   # none ticked: colours stay as they are
+        scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, self.doc)) if scan and dpi > MRC_BG_DPI * 1.1]
         cf = tk.Frame(d); cf.pack(fill="x", padx=20, pady=(12, 0))
+        def ticked():
+            if scans: pack_cb.config(state="disabled" if bw.get() else "normal")   # (black and white: already smallest)
         tk.Checkbutton(cf, text="Greyscale", variable=gray, font=self.ui_font,
-                       command=lambda: gray.get() and bw.set(False)).pack(side="left", padx=(0, 14))
+                       command=lambda: (gray.get() and bw.set(False), ticked())).pack(side="left", padx=(0, 14))
         tk.Checkbutton(cf, text="Black and white", variable=bw, font=self.ui_font,
-                       command=lambda: bw.get() and gray.set(False)).pack(side="left")
+                       command=lambda: (bw.get() and gray.set(False), ticked())).pack(side="left")
+        if scans:                                          # compact scans first: their big saving, text sharp
+            pack_cb = tk.Checkbutton(d, text=f"Compact the scanned pages ({len(scans)}): sharp text, photos at 150 dpi",
+                                     variable=compact, font=self.ui_font, anchor="w")
+            pack_cb.pack(fill="x", padx=20, pady=(6, 0))
         tk.Label(d, text="Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
                          "reduced only as much as needed to reach the size. Text stays sharp.",
                  font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=20, pady=(12, 0))
@@ -7677,19 +7821,22 @@ class App(tk.Tk):
             try: n = float(v.get().replace(",", ".").strip())
             except ValueError: n = 0
             if n <= 0: return err.config(text="Please enter a size in MB, for example 2 or 0.5")
-            res[0] = (int(n * 1048576), "bw" if bw.get() else "gray" if gray.get() else "color"); d.destroy()
+            res[0] = (int(n * 1048576), "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get())
+            d.destroy()
         bf = self.footer(d, gap=8)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok)
         d.show(en)
         if not res[0]: return
-        target, colour = res[0]
+        target, colour, pack = res[0]
         self.checkpoint()
         self.config(cursor="watch")
         progress = self.progress_to("Shrink")
         try:
+            packed = compact_scans(self.doc, scans, progress) if pack else []
             self.doc, before, after, what = shrink_doc(self.doc, target, colour, progress, password=self.password)
+            if packed: what = f"{len(packed)} scanned page{'s' if len(packed) != 1 else ''} compacted, {what}"
         except Exception as e:
             self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
             return self.error("Shrink", f"Could not shrink this PDF:\n{e}", parent=self)
