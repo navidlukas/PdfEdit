@@ -79,6 +79,7 @@
   `printer_info`; Windows: `printer_setup` (DEVMODE, also the printer's own Settings window), `setup_with`,
   `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
   Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel and of Print.
+  The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n, short=True)`).
 - Mac (Apple silicon) uses the same `pdfedit.py`; Windows behaviour must stay exactly as it is. `MAC` flag;
   `DATA_DIR` (Mac: ~/Library/Application Support/PdfEdit; Windows: `APP_DIR`) holds passwords.txt, settings.json,
   fonts\ and update\; `MOD` (Command / Control) for key bindings, `keys(text)` turns "Ctrl+S" into "⌘S" in shown

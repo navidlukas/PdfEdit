@@ -187,10 +187,11 @@ USING IT
   Normal saves never add, remove or change the PDF's metadata (dates, author, file ID ...);
   only Sanitize does.
   Hover over any button for 3 seconds to see what it does.
+  The window's title shows the file's name and its size on disk (as last saved).
 
 FILE MENU
   - Open / Save / Save As
-  - Print (Ctrl+P): pick the printer, the pages, copies (collated or not), the size
+  - Print (Ctrl+P, or Print in the top bar): pick the printer, the pages, copies (collated or not), the size
     (fit the paper, actual size, or shrink only pages too large), the orientation (Auto
     turns each page to fit), colour or greyscale, and one or both sides. The right side
     shows each page as it will come out on the paper. Settings... opens the printer's own settings (paper tray,

@@ -1127,10 +1127,12 @@ PERMISSIONS = [("PDF_PERM_PRINT", "Print"), ("PDF_PERM_PRINT_HQ", "Print in high
                ("PDF_PERM_ANNOTATE", "Add comments"), ("PDF_PERM_FORM", "Fill in form fields"),
                ("PDF_PERM_ACCESSIBILITY", "Extract for accessibility"), ("PDF_PERM_ASSEMBLE", "Insert, rotate, delete pages")]
 
-def nice_size(n):
+def nice_size(n, short=False):
+    """2.2 KB  (2,300 bytes), 1.1 MB  (1,153,433 bytes); short: just 2.2 KB, 1.1 MB."""
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
-            return f"{n:,} bytes" if unit == "bytes" else f"{n:,.1f} {unit}  ({int(n * 1024 ** ('bytes KB MB GB'.split().index(unit))):,} bytes)"
+            if unit == "bytes": return f"{n:,} bytes"
+            return f"{n:,.1f} {unit}" + ("" if short else f"  ({int(n * 1024 ** ('bytes KB MB GB'.split().index(unit))):,} bytes)")
         n /= 1024
 
 def pdf_date(s):
@@ -4912,10 +4914,10 @@ class App(tk.Tk):
         # line 1: File Undo Redo - + 1:1 on the left; lock indicator and page / status on the right
         self.bar_tips = {fm: TIPS.get("File", "")}
         self.bar_text_btns = [fm]
-        for txt, cmd in (("Open", self.open), ("Save", self.save)):
+        for txt, cmd, tip in (("Open", self.open, "Open..."), ("Save", self.save, "Save"), ("Print", self.print_pdf, "Print...")):
             b = BarButton(bar, cmd, text=txt, font=self.bar_font, fg="#555555")
             self.bar_items.append(b); self.bar_text_btns.append(b)
-            self.bar_tips[b] = TIPS.get(txt + ("..." if txt == "Open" else ""), "")
+            self.bar_tips[b] = TIPS.get(tip, "")
         self.bar_sep = tk.Frame(bar, width=1, height=20, bg=LINE); self.bar_sep.margin = 6   # (6 px each side)
         self.bar_items.append(self.bar_sep)
         self.bar_icon_btns = []
@@ -5026,8 +5028,10 @@ class App(tk.Tk):
         return bool(self.doc and (self.password or self.doc.metadata.get("encryption")))
 
     def set_title(self):
+        """The window's title: PdfEdit, the file's name and its size on disk (as last saved), and its protection."""
         lock = "   (password protected)" if self.password else "   (restricted)" if self.protected() else ""
-        self.title("PdfEdit - " + os.path.basename(self.path) + ("   (not saved)" if self.is_new else "") + lock)
+        size = "" if self.is_new or not os.path.exists(self.path) else "  \u00b7  " + nice_size(os.path.getsize(self.path), short=True)
+        self.title("PdfEdit - " + os.path.basename(self.path) + size + ("   (not saved)" if self.is_new else "") + lock)
         self.show_lock()
 
     def layout_bar(self, e=None):
