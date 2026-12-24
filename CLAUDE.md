@@ -94,18 +94,22 @@
   The top bar: File, Open, Save, Print, then Undo / Redo; the page label adds `page_info` (paper, dpi; tooltip: exact size,
   a scan's pixels), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
-- Shrink (`shrink`): always opens on "As small as possible, still looking good" (`shrink_doc(..., good=True)`: one
-  level, `SHRINK_GOOD`, no target) or "At most" a size in KB or MB (not remembered). Every typed size (Shrink, Flatten's
-  limit) uses `size_box` (KB / MB buttons, the unit as `nice_size` would show the file; `SIZE_HINT`).
+- Shrink (`shrink`): one click, no window (`shrink_smart`): fonts subset, scans compacted (`compact_scans`), then each
+  other picture packed by `smart_level` (in `Workers`, `_w_smart`): the strongest of `SHRINK_LEVELS` that `looks_same`
+  as the original, else left as it is. `looks_same(orig, new, size)`: SSIM of the worst 1% of 8 x 8 squares
+  (`SAME_SSIM`) at the shown size (`SAME_DPI`); calm squares' colour (`SAME_COLOUR`); smooth artwork without bands
+  (`SAME_STEP`, judged at the new picture's own size). Flatten's limit uses `size_box` (KB / MB, the unit as
+  `nice_size` would show the file; `SIZE_HINT`).
 - Blend (`blend`, panel): `blend_pages(doc, pages, level)`; `blend_pictures` (High): each stamp / signature (ink on light
   paper: `_ink_on_paper`, `BLEND_PAPER`; not scans, photos or already blended) gets white paper and its picture becomes
   a Form drawing it with /BM /Multiply (as `_store_mrc`). Medium / Low / Very low (`BLEND_LEVELS`): each page also
   one picture at a share of `picture_dpi` (the real document's, also for the preview copy), blurred, grain, JPEG.
-- Compact scans (`compact_scans`; Shrink's tick, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
+- Compact scans (`compact_scans`; Shrink, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
   ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
   the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs
   them (in `Workers`), `_store_mrc` turns the scan picture into a Form drawing them in its square (drawing order, OCR
-  text, notes kept), only if smaller. A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).
+  text, notes kept), only if smaller; `mrc_parts` keeps a scan whose rebuilt layers don't look the same
+  (`looks_same` at `MRC_BG_DPI`, `MRC_SAME`). A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).
   `jpeg_bytes` and `image_object` are shared with Shrink and Flatten.
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)
   or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole

@@ -3809,7 +3809,6 @@ def _edit_picture_drawing(doc, page, pic, change):
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
 SHRINK_LEVELS = [(300, 85), (250, 82), (200, 80), (170, 76), (150, 72), (150, 62), (130, 56), (110, 50),
                  (96, 45), (80, 40), (72, 35), (60, 30), (50, 25)]          # (dpi, JPEG quality), best first
-SHRINK_GOOD = (150, 72)                          # Shrink "as small as possible, still looking good": pictures at most this
 BW_LEVELS = [(400, 0), (300, 0), (250, 0), (200, 0), (150, 0), (120, 0), (100, 0), (80, 0)]
 COMPACT = dict(garbage=4, deflate=True, use_objstms=1, no_new_id=True)
 
@@ -3911,6 +3910,51 @@ def blend_pages(doc, pages, level, dpi=None, progress=lambda text: None):
         p.insert_image(p.rect, stream=jpeg_bytes(im, quality))
         doc.insert_pdf(one, start_at=i); doc.delete_page(i + 1)          # (the page, now one picture)
     return []
+
+# ---------- "looks the same": a changed picture against the original, at the size it is seen ----------
+SAME_SSIM = 0.90        # structural similarity (1: the same) of the 1% least alike 8 x 8 squares, at least
+SAME_COLOUR = 4         # the average colour of a calm square (flat, as a bar) changes by at most this (0-255)
+SAME_CALM = 6           # a square is calm when its tones vary less than this
+SAME_STEP = 2           # smooth artwork (a gradient or flat bar, steps of at most 1) keeps its steps this small
+SAME_DPI = 200          # pictures are compared at the size they are shown at this resolution
+MRC_SAME = 0.7          # compact scans: crisper text counts as a change, so less; a broken page is far lower
+
+def looks_same(orig, new, size, least=SAME_SSIM, colour=SAME_COLOUR):
+    """True when new looks like orig at size (pixels): every 8 x 8 square alike in its tones (SSIM; the 1% least
+    alike at least `least`) and, unless colour is None, no calm square's colour changed by more than `colour`
+    (JPEG turns smooth bars and gradients into patches: cloudy), and smooth artwork keeps no visible steps
+    (banding: judged at new's own size, where a resize can't hide them)."""
+    from PIL import Image, ImageChops, ImageFilter, ImageMath
+    a, b = orig.convert("RGB").resize(size, Image.LANCZOS), new.convert("RGB").resize(size, Image.LANCZOS)
+    s = (max(1, size[0] // 8), max(1, size[1] // 8))
+    A, B = a.convert("L").convert("F"), b.convert("L").convert("F")
+    m = lambda im: im.resize(s, Image.BOX)
+    sq = lambda x, y: m(ImageMath.lambda_eval(lambda v: v["x"] * v["y"], x=x, y=y))
+    ma, mb, aa, bb, ab = m(A), m(B), sq(A, A), sq(B, B), sq(A, B)
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    ssim = ImageMath.lambda_eval(lambda v: ((2 * v["ma"] * v["mb"] + c1) * (2 * (v["ab"] - v["ma"] * v["mb"]) + c2)) /
+                                 ((v["ma"] * v["ma"] + v["mb"] * v["mb"] + c1) * (v["aa"] - v["ma"] * v["ma"] + v["bb"] - v["mb"] * v["mb"] + c2)),
+                                 ma=ma, mb=mb, aa=aa, bb=bb, ab=ab)
+    worst = sorted(ssim.get_flattened_data())
+    if worst[len(worst) // 100] < least: return False
+    if colour is None: return True
+    var = ImageMath.lambda_eval(lambda v: v["aa"] - v["ma"] * v["ma"], aa=aa, ma=ma).get_flattened_data()
+    pa, pb = m(a).get_flattened_data(), m(b).get_flattened_data()
+    if any(max(abs(x - y) for x, y in zip(p, q)) > colour for p, q, v in zip(pa, pb, var) if v < SAME_CALM ** 2):
+        return False
+    a, b = orig.convert("RGB").resize(new.size, Image.LANCZOS), new.convert("RGB")
+    g = a.convert("L")                                    # (smooth: no change within 7 pixels; three 3 x 3 = 7 x 7, faster)
+    near = lambda f: g.filter(f(3)).filter(f(3)).filter(f(3))
+    calm = ImageChops.subtract(near(ImageFilter.MaxFilter), near(ImageFilter.MinFilter)).point(lambda v: 255 if v < 5 else 0)
+    def steps(im):                                        # the 1% largest steps to the next pixel, across and down
+        out = 0
+        for d in (ImageChops.difference(im, ImageChops.offset(im, 1, 0)), ImageChops.difference(im, ImageChops.offset(im, 0, 1))):
+            h, acc = ImageChops.lighter(ImageChops.lighter(*d.split()[:2]), d.getchannel(2)).histogram(calm), 0
+            for v in range(255, -1, -1):
+                acc += h[v]
+                if acc > sum(h) / 100: out = max(out, v); break
+        return out
+    return steps(a) > 1 or steps(b) <= SAME_STEP
 
 def jpeg_bytes(im, quality):
     """A picture packed as JPEG at this quality (bytes)."""
@@ -4022,9 +4066,15 @@ def mrc_layers(im, dpi):
 
 def mrc_parts(pic, dpi):
     """For change_page_pictures: a scan packed as its three layers ((background JPEG, w, h), (ink Group 4, w, h,
-    DecodeParms), (colours JPEG, w, h), grey), or None for a picture too coarse to gain (MRC_BG_DPI or less)."""
+    DecodeParms), (colours JPEG, w, h), grey), or None for a picture too coarse to gain (MRC_BG_DPI or less) or
+    one that wouldn't look the same (MRC_SAME)."""
     if dpi <= MRC_BG_DPI * 1.1: return None
+    from PIL import Image
     ink, bg, fg = mrc_layers(pic, dpi)
+    shown = Image.composite(fg.resize(ink.size, Image.BILINEAR), bg.resize(ink.size, Image.BILINEAR), ink)   # (as read)
+    k = MRC_BG_DPI / dpi                                  # (compared as sharp as the background: a page that came out
+    if not looks_same(pic, shown, (max(1, round(pic.width * k)), max(1, round(pic.height * k))), MRC_SAME, None):
+        return None                                       # wrong, such as speckled badges or bars, stays a scan)
     g4 = g4_pack(ink.point(lambda v: 0 if v else 255).convert("1"))   # (ink black: decodes to 0, painted)
     if not g4: return None
     return (jpeg_bytes(bg, MRC_BG_Q), bg.width, bg.height), (g4[0], ink.width, ink.height, g4[1]), \
@@ -4068,16 +4118,6 @@ def encode_image(img, src_dpi, dpi, quality, colour):
     if colour == "gray" and img.mode != "L": img = img.convert("L")
     return jpeg_bytes(img, quality), img.width, img.height, "/DeviceGray" if img.mode == "L" else "/DeviceRGB", 8, "/DCTDecode", None
 
-def plan_level(images, level, colour):
-    """New streams for every picture at this level: {xref: encoded}, and the bytes saved."""
-    dpi, q = level
-    plan, saved = {}, 0
-    for x, src_dpi, img, old in images:
-        enc = encode_image(img, src_dpi, dpi, q, colour)
-        if colour == "color" and len(enc[0]) >= old: continue          # no gain: keep the original
-        plan[x] = enc; saved += old - len(enc[0])
-    return plan, saved
-
 def apply_plan(doc, plan):
     for x, (data, w, h, cs, bpc, flt, parms) in plan.items():
         doc.update_stream(x, data, compress=False)
@@ -4089,7 +4129,6 @@ def apply_plan(doc, plan):
         if parms: doc.xref_set_key(x, "DecodeParms", parms)
 
 # --- large documents: estimate from a sample, then process one picture / page at a time ---
-EXACT_LIMIT_MPX = 120          # pictures up to this many megapixels in total: exact search (all kept in memory)
 SAMPLE_SIZE = 12               # otherwise: pictures (or pages) tried per quality level
 SAFETY = 0.95                  # aim this much under the target when estimating from a sample
 MAX_RETRIES = 3
@@ -4158,43 +4197,6 @@ def next_lower(levels, level):
     """The next coarser level after level, or None."""
     lower = [lv for lv in levels if (lv[0], lv[1]) < (level[0], level[1])]
     return max(lower) if lower else None
-
-def shrink_large(doc, target, colour, progress, levels, base, items, password=None):
-    """Shrink for documents with many / large pictures: estimate from a sample, apply one picture at a
-    time (low memory), check the real size and step down if it came out too big. Returns (doc, after, level)."""
-    total_old = sum(it[2] for it in items)
-    sample = spread(items, SAMPLE_SIZE); sample_old = sum(it[2] for it in sample) or 1
-    workers = Workers(doc, password, jobs=len(items))      # pictures on several cores
-    src = doc
-    def local(a):
-        img = decode_image(src, a[0])
-        return None if img is None else encode_image(img, a[1], a[2], a[3], a[4])
-    def fits(level):
-        new = 0
-        encs = workers.map(_w_encode, local, [(x, dpi, level[0], level[1], colour) for x, dpi, old, _ in sample])
-        for (x, dpi, old, _), enc in zip(sample, encs):
-            new += old if enc is None or colour == "color" and len(enc[0]) >= old else len(enc[0])
-        return base - total_old + new * total_old / sample_old <= target * SAFETY
-    try:
-      level, _ = search_levels(levels, fits, progress, "Trying pictures at")
-      original = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True)
-      for attempt in range(MAX_RETRIES + 1):
-        encs = workers.map(_w_encode, local, [(x, dpi, level[0], level[1], colour) for x, dpi, old, _ in items])
-        for i, ((x, dpi, old, _), enc) in enumerate(zip(items, encs), 1):
-            if i % 5 == 1 or i == len(items): progress(f"Pictures {i} / {len(items)} at {level[0]} dpi\u2026")
-            if enc is None or colour == "color" and len(enc[0]) >= old: continue
-            apply_plan(doc, {x: enc})
-        after = pdf_size(doc, password)
-        lower = next_lower(levels, level)
-        if after <= target or lower is None or attempt == MAX_RETRIES: return doc, after, level
-        progress(f"A little too big ({nice_size(after)}), trying again smaller\u2026")
-        doc = pymupdf.open("pdf", original)                # start again from the unchanged pictures
-        if doc.needs_pass: doc.authenticate(password or "")
-        src = doc
-        level = lower
-    finally:
-      workers.close()
-    return doc, after, level
 
 # ---------- Downsample (pictures to a chosen resolution and JPEG quality) ----------
 DOWNSAMPLE_DPIS = (300, 200, 150, 96, 72)   # the quick choices; any other number can be typed
@@ -4416,50 +4418,55 @@ def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
       workers.close()
     return out, after, f"pages at {level[0]} dpi (text pages sharp with few colours, photos JPEG quality {level[1]})", after <= target
 
-def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=0, password=None, good=False):
-    """Make doc smaller, aiming at target bytes. colour: "color", "gray" or "bw". min_dpi: never make pictures
-    coarser than this. good: as small as possible still looking good (pictures at most SHRINK_GOOD; no target).
-    Small documents: exact search with every picture in memory. Large ones (many or big pictures): estimate from
-    a sample and process one picture at a time, so memory stays low.
-    Returns (document (may be a new one), size before, size after, what was done)."""
-    if good: target = 0
+def smart_level(img, src_dpi, old):
+    """The smallest packing of a picture that still looks the same at the size it is shown (SAME_DPI): the
+    strongest of SHRINK_LEVELS that passes looks_same (searched by halves), if it saves at least 5%; else None
+    (also at once when even the strongest wouldn't save that)."""
+    import io
+    from PIL import Image
+    if len(encode_image(img, src_dpi, *SHRINK_LEVELS[-1], "color")[0]) >= old * 0.95: return None   # (already small)
+    f = min(1, SAME_DPI / src_dpi)
+    size = (max(1, round(img.width * f)), max(1, round(img.height * f)))
+    best, lo, hi = None, 0, len(SHRINK_LEVELS) - 1          # (the levels go from gentle to strong)
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        enc = encode_image(img, src_dpi, *SHRINK_LEVELS[mid], "color")
+        if looks_same(img, Image.open(io.BytesIO(enc[0])), size): best, lo = enc, mid + 1
+        else: hi = mid - 1
+    return best if best and len(best[0]) < old * 0.95 else None
+
+def _w_smart(args, doc=None):                             # (xref, shown dpi, stored size): here too, with doc
+    try:
+        img = decode_image(doc or _WDOC, args[0])
+        return None if img is None else smart_level(img, args[1], args[2])
+    except Exception: return None                         # (left as it is)
+
+def shrink_smart(doc, progress=lambda text: None, password=None):
+    """Shrink, one click: fonts and file structure packed (no change to the look); scanned pages compacted where
+    they still look the same (MRC_SAME); every other picture packed as small as it can be while it looks the same
+    as before (smart_level), on several cores, or left as it is. Returns (size before, after, what was done)."""
     before = pdf_size(doc, password)
     progress("Making fonts smaller\u2026")
     try: doc.subset_fonts()
     except Exception: pass
-    if colour in ("gray", "bw"):
-        progress("Converting to greyscale\u2026")
-        doc.recolor(1)
-    base = pdf_size(doc, password)
-    if base <= target and colour == "color":
-        return doc, before, base, "fonts and file structure only (pictures unchanged)"
-    progress("Reading pictures\u2026")
-    items = image_items(doc)
-    if not items:
-        return doc, before, base, "fonts and file structure (no pictures to shrink)"
-    levels = [lv for lv in (BW_LEVELS if colour == "bw" else SHRINK_LEVELS) if lv[0] >= min_dpi]
-    if good: levels = [(SHRINK_GOOD[0], 0) if colour == "bw" else SHRINK_GOOD]
-    describe_level = lambda lv: f"pictures at up to {lv[0]} dpi" + (f", JPEG quality {lv[1]}" if lv[1] else ", black and white")
-    if sum(it[3] for it in items) > EXACT_LIMIT_MPX * 1_000_000:
-        doc, after, level = shrink_large(doc, target, colour, progress, levels, base, items, password)
-        return doc, before, after, describe_level(level)
-    images = []                                            # small enough: every picture in memory, exact sizes
-    for x, dpi, old, _ in items:
-        img = decode_image(doc, x)
-        if img is not None: images.append((x, dpi, img, old))
-    cache = {}
-    def fits(level):
-        if level not in cache: cache[level] = plan_level(images, level, colour)
-        return base - cache[level][1] <= target
-    level, _ = search_levels(levels, fits, progress, "Trying pictures at")
-    fits(level)
-    progress("Applying\u2026")
-    apply_plan(doc, cache[level][0])
-    return doc, before, pdf_size(doc, password), describe_level(level)
+    scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, doc)) if scan and dpi > MRC_BG_DPI * 1.1]
+    packed = compact_scans(doc, scans, progress) if scans else []
+    layers = {im[0] for i in packed for im in doc[i].get_images(full=True)}   # (already packed: left as they are)
+    items = [it for it in image_items(doc) if it[0] not in layers]
+    smaller = 0
+    with Workers(doc, password, jobs=len(items), least=HEAVY_JOBS) as w:
+        for k, ((x, dpi, old, _), enc) in enumerate(zip(items, w.map(_w_smart, lambda a: _w_smart(a, doc),
+                                                                     [(x, dpi, old) for x, dpi, old, _ in items])), 1):
+            progress(f"Pictures {k} / {len(items)}\u2026")
+            if enc: apply_plan(doc, {x: enc}); smaller += 1
+    done = [f"{len(packed)} scanned page{'s' if len(packed) != 1 else ''} compacted"] if packed else []
+    if smaller: done.append(f"{smaller} of {len(items)} picture{'s' if len(items) != 1 else ''} smaller, each looking the same")
+    elif items: done.append("pictures kept: any smaller would change how they look")
+    return before, pdf_size(doc, password), ", ".join(done) or "fonts and file structure"
 
 # ---------- lock indicator ----------
 LOCKED_COLOR, UNLOCKED_COLOR = "#9E1B24", "#2E7D4F"
-SIZE_HINT = "Please enter a size, for example 2 MB or 500 KB"   # (a size box with KB / MB: Shrink, Flatten)
+SIZE_HINT = "Please enter a size, for example 2 MB or 500 KB"   # (Flatten's size box, KB or MB)
 
 # ---------- settings (settings.json next to the program, so PdfEdit stays portable) ----------
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -5245,7 +5252,7 @@ TIPS = {
     "Redo": "Redo the change you just undid (Ctrl+Y).",
     "Erase": "Drag a rectangle over the page: everything inside it is removed for good (text, pictures, lines). Undo brings it back until you save.",
     "Smart Erase": "Drag a rectangle: text, stamps, signatures and pictures on top are removed, the background stays. On scans and flattened pages the marks are taken out and the background is rebuilt (patterns and lines continue).",
-    "Shrink": "Make the file smaller: as small as possible while still looking good, or at most a size you choose (KB or MB).",
+    "Shrink": "Make the file as small as it can be while every page still looks the same. One click: each picture is checked.",
     "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Downsample": "Make the pictures smaller: drag to the file size you want and PdfEdit picks the resolution and quality, or set them yourself. Text is not changed.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
@@ -5569,14 +5576,14 @@ class App(tk.Tk):
 
     def size_box(self, row, n, changed, empty=False):
         """A size box with KB / MB buttons after it, in row: (entry, size() -> bytes, None if empty or -1 if not a
-        size, paint(on) marking the unit). n: the size shown at first, in KB up to 1 MB as everywhere (empty: only
+        size). n: the size shown at first, in KB up to 1 MB as everywhere (empty: only
         its unit). changed(): a unit clicked or the box typed in."""
         unit = {"v": "KB" if n < 1048576 else "MB"}
         v = tk.StringVar(row, value="" if empty else f"{max(1, round(n / 1024))}" if unit["v"] == "KB" else f"{n / 1048576:.1f}")
         en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
         chips = {}
-        def paint(on=True):
-            for u, b in chips.items(): self.paint_chip(b, on and unit["v"] == u)
+        def paint():
+            for u, b in chips.items(): self.paint_chip(b, unit["v"] == u)
         def pick(u): unit["v"] = u; paint(); changed()
         for u in ("KB", "MB"): chips[u] = self.chip(row, u, lambda u=u: pick(u), width=0)
         def size():
@@ -5586,7 +5593,7 @@ class App(tk.Tk):
             except ValueError: return -1
             return int(x * (1024 if unit["v"] == "KB" else 1048576)) if x > 0 else -1
         paint(); v.trace_add("write", lambda *_: changed())
-        return en, size, paint
+        return en, size
 
     def chip(self, parent, text, command, width=4):
         """One of a row of choice buttons (paint_chip shows which is chosen)."""
@@ -7398,7 +7405,7 @@ class App(tk.Tk):
         row = tk.Frame(box); row.pack(fill="x", padx=14, pady=(10, 2))
         tk.Label(row, text="Limit file size to", font=self.ui_bold).pack(side="left")
         on_disk = os.path.getsize(self.path) if self.path and os.path.exists(self.path) else pdf_size(self.doc, self.password)
-        en, limit, _ = self.size_box(row, on_disk, lambda: on_limit(), empty=True)   # (the unit as the file's size)
+        en, limit = self.size_box(row, on_disk, lambda: on_limit(), empty=True)   # (the unit as the file's size)
         tk.Label(row, text="  (optional)", font=self.ui_font).pack(side="left")
         tk.Label(box, text="Leave empty for no limit. With a limit, PdfEdit picks the best quality that fits.",
                  font=self.ui_font, fg="#555", anchor="w").pack(fill="x", padx=14, pady=(2, 10))
@@ -7882,82 +7889,19 @@ class App(tk.Tk):
                 continue
 
     def shrink(self):
-        """Shrink: as small as possible still looking good (always offered first), or at most a size (KB or MB);
-        colour/greyscale/black and white; scanned pages compacted if ticked. Fonts and structure first, pictures
-        only as much as needed."""
+        """Shrink, one click (shrink_smart): as small as it can be while every page looks the same."""
         if not self.tool_ready(): return
-        self.config(cursor="watch"); self.update_idletasks()
-        try: now = pdf_size(self.doc, self.password)
-        finally: self.config(cursor="")
-        disk = os.path.getsize(self.path) if os.path.exists(self.path) else now
-        d = Dialog(self); d.title("Shrink - PdfEdit"); d.transient(self); d.resizable(False, False)
-        tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 4))
-        tk.Label(d, text=f"Now: {nice_size(disk)}" + (f"   (about {nice_size(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
-                 font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20)
-        how = tk.StringVar(d, value="good")                # (always first: as small as possible, still looking good)
-        tk.Radiobutton(d, text="As small as possible, still looking good", variable=how, value="good", font=self.ui_font,
-                       anchor="w", command=lambda: mode()).pack(fill="x", padx=20, pady=(14, 0))
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(6, 4))
-        tk.Radiobutton(row, text="At most", variable=how, value="size", font=self.ui_font, command=lambda: mode()).pack(side="left")
-        pick = lambda *_: how.get() == "size" or (how.set("size"), mode())   # (the box or a unit clicked: At most)
-        en, size, paint = self.size_box(row, now / 2, pick)  # suggested: half the current size
-        en.bind("<Button-1>", pick)
-        tk.Label(row, text="  (for a limit, like an upload or email)", font=self.ui_font, fg="#777").pack(side="left")
-        gray, bw, compact = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()   # none ticked: colours stay as they are
-        scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, self.doc)) if scan and dpi > MRC_BG_DPI * 1.1]
-        cf = tk.Frame(d); cf.pack(fill="x", padx=20, pady=(12, 0))
-        def ticked():
-            if scans: pack_cb.config(state="disabled" if bw.get() else "normal")   # (black and white: already smallest)
-        tk.Checkbutton(cf, text="Greyscale", variable=gray, font=self.ui_font,
-                       command=lambda: (gray.get() and bw.set(False), ticked())).pack(side="left", padx=(0, 14))
-        tk.Checkbutton(cf, text="Black and white", variable=bw, font=self.ui_font,
-                       command=lambda: (bw.get() and gray.set(False), ticked())).pack(side="left")
-        if scans:                                          # compact scans first: their big saving, text sharp
-            pack_cb = tk.Checkbutton(d, text=f"Compact the scanned pages ({len(scans)}): sharp text, photos at 150 dpi",
-                                     variable=compact, font=self.ui_font, anchor="w", command=lambda: mode())
-            pack_cb.pack(fill="x", padx=20, pady=(6, 0))
-        note = tk.Label(d, font=self.ui_font, fg="#555", justify="left", anchor="w"); note.pack(fill="x", padx=20, pady=(12, 0))
-        err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
-        def mode():
-            good = how.get() == "good"
-            en.config(state="disabled" if good else "normal"); paint(not good)
-            note.config(text=f"Fonts and file structure are made smaller (no quality lost){', scans compacted' if compact.get() else ''}.\n"
-                             f"Other pictures are brought down to {SHRINK_GOOD[0]} dpi where they are sharper. Text stays sharp." if good else
-                             "Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
-                             "reduced only as much as needed to reach the size. Text stays sharp.")
-            if not good: en.focus_set(); en.select_range(0, "end")
-        mode()
-        res = [None]
-        def ok(e=None):
-            n = size() if how.get() == "size" else None
-            if how.get() == "size" and (n is None or n < 0): return err.config(text=SIZE_HINT)
-            res[0] = (n, "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get()); d.destroy()
-        bf = self.footer(d, gap=8)
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
-        b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
-        d.bind("<Return>", ok)
-        d.show(b)
-        if not res[0]: return
-        target, colour, pack = res[0]
+        disk = os.path.getsize(self.path) if os.path.exists(self.path) else None
         self.checkpoint()
         self.config(cursor="watch")
-        progress = self.progress_to("Shrink")
-        try:
-            packed = compact_scans(self.doc, scans, progress) if pack else []
-            self.doc, before, after, what = shrink_doc(self.doc, target or 0, colour, progress, password=self.password,
-                                                       good=target is None)
-            if packed: what = f"{len(packed)} scanned page{'s' if len(packed) != 1 else ''} compacted, {what}"
+        try: before, after, what = shrink_smart(self.doc, self.progress_to("Shrink"), self.password)
         except Exception as e:
             self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
             return self.error("Shrink", f"Could not shrink this PDF:\n{e}", parent=self)
         self.config(cursor="")
         self.compact = True; reset_cache(); self.reset()
-        msg = f"Shrunk: {nice_size(disk)} \u2192 about {nice_size(after)}   ({what}).   Save to keep it, or Undo."
-        if target and after > target:
-            self.info("Shrink", f"{nice_size(target)} can't be reached without making the text unreadable.\n\n"
-                                f"The smallest PdfEdit can make it is about {nice_size(after)} ({what}).\n\n"
-                                "Save to keep it, or Undo to go back.", parent=self)
-        self.say(msg); self._note_until = time.time() + 12; self.size_when_saved(after)
+        self.say(f"Shrunk: {nice_size(disk or before)} \u2192 about {nice_size(after)}   ({what}).   Save to keep it, or Undo.")
+        self._note_until = time.time() + 12; self.size_when_saved(after)
 
     def downsample(self, picture=None):
         """Downsample, in the panel: pictures to a resolution (dpi) and JPEG quality picked for the size on the Size

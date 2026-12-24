@@ -176,15 +176,18 @@ USING IT
     like a crisp photocopy, photos as fine dots (like a newspaper photo), with any text on them
     kept crisp. Light grey text turns solid black too, also next to dark text. Files get much
     smaller, except with photos (fine dots take more room).
-  - Shrink: "As small as possible, still looking good" (always offered first): fonts and file
-    structure are compacted and pictures brought down to 150 dpi where they are sharper. Or "At
-    most" a size, in KB or MB, for a limit (an upload or email): fonts and file structure first,
-    pictures reduced only as much as needed. Optionally greyscale or black and white.
-    For a PDF with scanned pages, "Compact the scanned pages" makes them much smaller first (often
-    a tenth of their size): the text stays sharp in black and white at the scan's resolution, while
-    paper, shading and photos are kept at 150 dpi, and the colours of the ink are kept. Searchable
-    text, notes and anything drawn on the pages stay as they were. Pages that aren't scans, scans
-    of 150 dpi or less and pages that wouldn't get smaller are left alone.
+  - Shrink: one click, no questions. Fonts and file structure are compacted, then PdfEdit makes
+    every picture as small as it can while it still looks the same: it tries stronger packing,
+    compares each try with the original at the size the picture is shown (shapes and detail,
+    flat colours, and smooth bars and gradients staying smooth, without bands or cloudy patches)
+    and keeps the strongest that looks the same. A picture that can't get smaller without
+    changing how it looks is left as it is.
+    Scanned pages are compacted first (often a tenth of their size): the text stays sharp in black
+    and white at the scan's resolution, while paper, shading and photos are kept at 150 dpi, and
+    the colours of the ink are kept. Each compacted page is checked against the scan, and one that
+    wouldn't look the same (a speckled logo, ragged bars) stays as the scan. Searchable text, notes
+    and anything drawn on the pages stay as they were.
+    For a file that must fit a limit (an upload or email), use Flatten with a size.
     After Flatten, Shrink or Downsample the window's title also shows the size the file will
     have once saved.
   - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
@@ -228,7 +231,7 @@ FILE MENU
     the paper (A4, Letter or Legal: only that area is scanned), Colour, Greyscale or
     Black & white, and the resolution (300 dpi is sharp and not too big; what your scanner
     can't do is greyed out). PdfEdit can straighten crooked pages, clean the background and make the
-    file much smaller (as Shrink's "Compact the scanned pages") as they come in. The pages
+    file much smaller (compacted, as Shrink does with scans) as they come in. The pages
     go into a new PDF, into this one after the page you are on, or at the end. After each scan:
     Scan more or Done; Undo takes a scan away. If this PDF has unsaved edits, a new PDF opens
     in a new window when you click Done, so your edits stay.
