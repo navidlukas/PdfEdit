@@ -20,7 +20,7 @@ src.save(os.path.join(OUT, "source.pdf"))
 
 def job(pages, **o):
     if os.path.exists(FILE): os.remove(FILE)
-    opt = {"size": "fit", "orient": "auto", "colour": True, "duplex": False, "copies": 1, "collate": True, "setup": setup, **o}
+    opt = {"size": "fit", "orient": "auto", "tone": "colour", "duplex": False, "copies": 1, "collate": True, "setup": setup, **o}
     t = time.time(); P.print_pages(src, pages, PRN, opt, "PdfEdit test", lambda s: None)
     for _ in range(120):                                   # the spooler writes the file a moment later
         if os.path.exists(FILE) and os.path.getsize(FILE) > 0:
@@ -63,11 +63,15 @@ try:
     ok(all(p.rect.width > p.rect.height for p in d), "Landscape: every page landscape")
     for j, k in enumerate((2, 3)):
         diff = like(d[j], k, "shrink"); ok(diff < 6, f"shrink page {k + 1} (difference {diff:.2f})")
-    d, _ = job([0, 1], colour=False, copies=2, collate=False); d.save(os.path.join(OUT, "bw_2copies.pdf"))
+    d, _ = job([0, 1], tone="grey", copies=2, collate=False); d.save(os.path.join(OUT, "grey_2copies.pdf"))
     ok(len(d) == 4, "2 copies, not collated: 4 pages")
     ok([round(p.rect.width) for p in d][0] == [round(p.rect.width) for p in d][1] and d[1].rect.width < d[2].rect.width, "order 1, 1, 2, 2")
     px = d[0].get_pixmap(matrix=pymupdf.Matrix(0.3, 0.3)); s = px.samples
-    ok(all(s[i] == s[i + 1] == s[i + 2] for i in range(0, len(s), 3)), "black & white has no colour")
+    ok(all(s[i] == s[i + 1] == s[i + 2] for i in range(0, len(s), 3)), "greyscale has no colour")
+    ok(len(set(s)) > 8, "greyscale keeps shades")
+    d, _ = job([0], tone="bw"); d.save(os.path.join(OUT, "bw.pdf"))
+    vals = set(d[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), colorspace=pymupdf.csGRAY).samples)
+    ok(sum(1 for v in vals if 30 < v < 225) < 40, f"black & white: (almost) only black and white ({len(vals)} levels)")
     d, _ = job([0, 1], copies=2, collate=True)
     ok(len(d) == 4 and d[1].rect.width > d[1].rect.height and d[2].rect.width < d[2].rect.height, "2 copies collated: 1, 2, 1, 2")
     # the Print window on Windows

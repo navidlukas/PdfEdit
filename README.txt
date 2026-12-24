@@ -192,11 +192,12 @@ FILE MENU
   - Open / Save / Save As
   - Print (Ctrl+P): pick the printer, the pages, copies (collated or not), the size
     (fit the paper, actual size, or shrink only pages too large), the orientation (Auto
-    turns each page to fit), colour or black & white, and one or both sides. The right
-    side shows each page as it will come out on the paper. Settings... opens the
-    printer's own settings (paper tray, quality; Windows). PdfEdit remembers your choices.
+    turns each page to fit), colour, greyscale or black & white (as the Black & White
+    tool makes it), and one or both sides. The right side shows each page as it will
+    come out on the paper. Settings... opens the printer's own settings (paper tray,
+    quality; Windows). PdfEdit remembers your choices.
     Windows: each page goes straight to the printer as a fine picture (300 dpi in colour,
-    600 in black & white). Mac: the pages go to macOS's own printing.
+    600 in greyscale and black & white). Mac: the pages go to macOS's own printing.
   - Document Properties (Ctrl+I): everything about the PDF - title, author, dates,
     security, pages, fonts and more.
   - Set As Default: makes PdfEdit the PDF app for your Windows user (opens Windows'

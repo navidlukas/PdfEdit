@@ -2171,7 +2171,7 @@ def libreoffice_path():
 # ---------- printing. Windows: each page goes straight to the printer (GDI) as a picture, PRINT_DPI fine at most,
 # a band of rows at a time (memory stays small); nothing goes through another program. Mac (and Linux): a PDF of
 # the pages goes to the system's printing (CUPS: lp). ----------
-PRINT_DPI = {True: 300, False: 600}                      # colour / black & white (1 byte a dot: finer for the same size)
+PRINT_DPI = {True: 300, False: 600}                      # colour / grey (1 byte a dot: finer for the same size)
 PRINT_BAND = 1000                                        # rows of dots sent at a time
 _WP = None
 
@@ -2296,7 +2296,10 @@ def print_place(page_w, page_h, info, size):
     return cx - w, cy - h, cx + w, cy + h
 
 def print_pages(doc, pages, printer, opt, title, progress):
-    """Print pages (0-based, in order) of doc. opt: setup (Windows), size, orient, colour, duplex, copies, collate."""
+    """Print pages (0-based, in order) of doc. opt: setup (Windows), size, orient, tone (colour, grey, or bw: made
+    black and white first, as the Black & White tool does, on a copy), duplex, copies, collate."""
+    if opt["tone"] == "bw":
+        doc = pymupdf.open("pdf", doc.tobytes()); convert_colours(doc, sorted(set(pages)), "bw", progress)
     order = [k for c in range(opt["copies"]) for k in pages] if opt["collate"] else [k for k in pages for c in range(opt["copies"])]
     if sys.platform != "win32":                          # a PDF of the pages to the system's printing
         import subprocess, tempfile
@@ -2308,7 +2311,7 @@ def print_pages(doc, pages, printer, opt, title, progress):
                     "-o", "print-scaling=" + {"fit": "fit", "actual": "none", "shrink": "auto-fit"}[opt["size"]],
                     "-o", "sides=" + ("two-sided-long-edge" if opt["duplex"] else "one-sided")]
             if opt["orient"] != "auto": args += ["-o", "orientation-requested=" + ("4" if opt["orient"] == "landscape" else "3")]
-            if not opt["colour"]: args += ["-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray"]
+            if opt["tone"] != "colour": args += ["-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray"]
             progress("sending\u2026")
             r = subprocess.run(args + [path], capture_output=True, text=True, timeout=120)
             if r.returncode: raise OSError(r.stderr.strip() or "the printer didn't take the pages")
@@ -2317,9 +2320,9 @@ def print_pages(doc, pages, printer, opt, title, progress):
     from PIL import Image
     import struct
     A = win_print_api(); g, ct = A.g, A.ct
-    grey = not opt["colour"]
+    grey = opt["tone"] != "colour"
     def setup(landscape):
-        b = setup_with(opt["setup"], landscape=landscape, colour=opt["colour"], duplex=opt["duplex"])
+        b = setup_with(opt["setup"], landscape=landscape, colour=not grey, duplex=opt["duplex"])
         return ct.create_string_buffer(b, len(b))
     class DOCINFO(ct.Structure):
         _fields_ = [("size", ct.c_int), ("name", ct.c_wchar_p), ("output", ct.c_wchar_p), ("kind", ct.c_wchar_p), ("flags", ct.c_ulong)]
@@ -7048,7 +7051,7 @@ class App(tk.Tk):
         saved, setups = load_settings().get("print", {}), self.print_setups
         st = {"printer": saved.get("printer") if saved.get("printer") in names else default or names[0], "at": 0, "info": None,
               "size": saved.get("size", "fit"), "orient": saved.get("orient", "auto"),
-              "colour": saved.get("colour", True), "duplex": saved.get("duplex", False)}
+              "tone": saved.get("tone", "colour"), "duplex": saved.get("duplex", False), "bw": {}}
         d = Dialog(self); d.title("Print"); d.transient(self)
         body = tk.Frame(d); body.pack(fill="both")
         left = tk.Frame(body); left.pack(side="left", fill="y", pady=(4, 0))
@@ -7082,7 +7085,7 @@ class App(tk.Tk):
         def choose(key, value): st[key] = value; paint(); show()
         for key, title, opts in (("size", "Size", (("fit", "Fit"), ("actual", "Actual size"), ("shrink", "Shrink large pages"))),
                                  ("orient", "Orientation", (("auto", "Auto"), ("portrait", "Portrait"), ("landscape", "Landscape"))),
-                                 ("colour", "Colour", ((True, "Colour"), (False, "Black & white"))),
+                                 ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
                                  ("duplex", "Sides", ((False, "One side"), (True, "Both sides")))):
             self.section(left, title)
             row = tk.Frame(left); row.pack(fill="x", padx=24)
@@ -7090,7 +7093,7 @@ class App(tk.Tk):
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         def paint():                                       # (what the printer can't do: greyed out)
             for (k, v), b in chips.items():
-                off = v is True and k in ("colour", "duplex") and not st["info"][k]
+                off = (k, v) == ("tone", "colour") and not st["info"]["colour"] or (k, v) == ("duplex", True) and not st["info"]["duplex"]
                 b.config(state="disabled" if off else "normal"); self.paint_chip(b, st[k] == v)
                 if off: b.config(fg="#BBB")
         # the page as it comes out on the paper
@@ -7120,8 +7123,13 @@ class App(tk.Tk):
             pw, ph = page.rect.width, page.rect.height
             x0, y0, x1, y1 = print_place(pw, ph, paper, st["size"]); s = (x1 - x0) / pw
             seen = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)          # (actual size: what is on the paper)
+            if st["tone"] == "bw":                         # (black and white: as the Black & White tool makes it)
+                if k not in st["bw"]:
+                    st["bw"][k] = pymupdf.open("pdf", preview_copy(doc, k, None, s * sc * 2)[0])
+                    convert_colours(st["bw"][k], [0], "bw")
+                page = st["bw"][k][0]
             pix = page.get_pixmap(matrix=pymupdf.Matrix(s * sc, s * sc), alpha=False,
-                                  colorspace=pymupdf.csRGB if st["colour"] else pymupdf.csGRAY,
+                                  colorspace=pymupdf.csRGB if st["tone"] == "colour" else pymupdf.csGRAY,
                                   clip=pymupdf.Rect((seen[0] - x0) / s, (seen[1] - y0) / s, (seen[2] - x0) / s, (seen[3] - y0) / s))
             cv.img = tk.PhotoImage(data=pix.tobytes("ppm"))
             cv.create_image(ox + seen[0] * sc, oy + seen[1] * sc, image=cv.img, anchor="nw")
@@ -7147,7 +7155,8 @@ class App(tk.Tk):
             except OSError:
                 ok, st["info"] = False, {"paper": (595, 842), "area": (18, 18, 577, 824), "colour": True, "duplex": True}
             info = st["info"]
-            st["colour"] &= info["colour"]; st["duplex"] &= info["duplex"]
+            if st["tone"] == "colour" and not info["colour"]: st["tone"] = "grey"
+            st["duplex"] &= info["duplex"]
             pick.config(text=shown(name) + "   \u25be")
             paper = paper_name(*info["paper"]) or "{:.0f} \u00d7 {:.0f} mm".format(*(v / 72 * 25.4 for v in info["paper"]))
             about.config(fg=ERROR if not ok else "#777", text="This printer can't be reached." if not ok else
@@ -7160,14 +7169,16 @@ class App(tk.Tk):
             try: got = printer_setup(name, setups.get(name), window=int(d.wm_frame(), 16))
             except OSError as ex: return self.error("Print", f"Could not open the printer's settings:\n{ex}", parent=d)
             if got:
-                setups[name] = got; st["colour"], st["duplex"] = setup_choices(got); set_printer(name)
+                colour, st["duplex"] = setup_choices(got)
+                if colour != (st["tone"] == "colour"): st["tone"] = "colour" if colour else "grey"
+                setups[name] = got; set_printer(name)
         def go():
             got = chosen()
             try: c = int(copies.get())
             except ValueError: c = 0
             if isinstance(got, str): return entry.focus_set()
             if not 1 <= c <= 999 or str(go_b.cget("state")) == "disabled": return copies.focus_set()
-            keep = {k: st[k] for k in ("size", "orient", "colour", "duplex")}
+            keep = {k: st[k] for k in ("size", "orient", "tone", "duplex")}
             save_setting("print", {"printer": st["printer"], "collate": collate.get(), **keep})
             d.destroy()
             self.config(cursor="watch")
