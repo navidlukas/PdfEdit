@@ -73,7 +73,7 @@
   Colours live in one place (`TEXT`, `TITLE`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`).
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
-  Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark), Page (Rotate Left,
+  Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Page (Rotate Left,
   Rotate Right, Auto Rotate, Deskew, Delete, Export), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
   Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
@@ -97,6 +97,10 @@
 - Shrink (`shrink`): always opens on "As small as possible, still looking good" (`shrink_doc(..., good=True)`: one
   level, `SHRINK_GOOD`, no target) or "At most" a size in KB or MB (not remembered). Every typed size (Shrink, Flatten's
   limit) uses `size_box` (KB / MB buttons, the unit as `nice_size` would show the file; `SIZE_HINT`).
+- Blend (`blend`, panel): `blend_pages(doc, pages, level)`; `blend_pictures` (High): each stamp / signature (ink on light
+  paper: `_ink_on_paper`, `BLEND_PAPER`; not scans, photos or already blended) gets white paper and its picture becomes
+  a Form drawing it with /BM /Multiply (as `_store_mrc`). Medium / Low / Very low (`BLEND_LEVELS`): each page also
+  one picture at a share of `picture_dpi` (the real document's, also for the preview copy), blurred, grain, JPEG.
 - Compact scans (`compact_scans`; Shrink's tick, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
   ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
   the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs
