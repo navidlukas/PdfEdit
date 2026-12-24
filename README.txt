@@ -64,11 +64,9 @@ USING IT
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
-    Downsample, Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
+    Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
     and Hue: these open in the tool panel (see "Tools in the panel" under QUALITY) for just this
     picture, which gets a dashed frame; the page shows the change before you apply it.
-    Downsample: by size, or resolution and quality, with the new file size shown first; zoom in on
-    the page to see the detail that would be lost. A picture shown on several pages changes on all of them.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature; the page behind it shows through. Strength (Gentle - Strong) sets how much is
     removed; click the picture on the page on its background to remove a particular colour instead
@@ -115,9 +113,11 @@ USING IT
     it; Esc or a click outside the list goes back to the font from before).
   - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
     size (at most half the page wide); scroll to make it bigger or smaller, click where it should
-    go. Transparent backgrounds stay transparent. A picture up to 600 dpi where it is placed is
-    stored exactly as it is (a 600 dpi scan keeps every detail); only sharper pictures, such as a
-    large phone photo placed small, are reduced to 600 dpi. Photos turned by the camera come out
+    go. Transparent backgrounds stay transparent. The picture is made as small as it can be
+    without looking any different, without asking: sharper than 300 dpi where it is placed (such as
+    a large phone photo placed small) it is brought down to 300 dpi (still sharp in print, and when
+    made half as big again), then packed only as far as it still looks the same at that
+    sharpness; it is never stored larger than its own file. Photos turned by the camera come out
     upright. Afterwards it can be moved, resized and deleted like any picture.
   - Copy Area: drag a box around anything on the page (a picture, text, a logo...): it is copied
     as one picture that follows the mouse; scroll to make it bigger or smaller, click where it
@@ -160,7 +160,7 @@ USING IT
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay.
   - Tools in the panel: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black &
-    White and Downsample (and the picture tools of the right-click menu) open in the tool panel, which widens to about a third of the window (more with a larger File > Text
+    White (and the picture tools of the right-click menu) open in the tool panel, which widens to about a third of the window (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
     with the original" to see it as it was. Pages: this page, all pages, or the pages you type.
@@ -190,16 +190,8 @@ USING IT
     wouldn't look the same (a speckled logo, ragged bars) stays as the scan. Searchable text, notes
     and anything drawn on the pages stay as they were.
     For a file that must fit a limit (an upload or email), use Flatten with a size.
-    After Flatten, Shrink or Downsample the window's title also shows the size the file will
+    After Flatten or Shrink the window's title also shows the size the file will
     have once saved.
-  - Downsample: drag the Size slider (Smallest .. As it is) to the file size you want, and PdfEdit
-    picks the sharpest resolution and best quality that fit it (shown under the slider). Or click
-    "Set resolution and quality myself" to choose them yourself (300, 200, 150, 96, 72 or any
-    number of dpi; quality slider: Low, Medium, High, Maximum). For this page, the pages you
-    type, or all pages. The panel shows the new file size before you apply it.
-    Only pictures sharper than your choice change; text and drawings never do. Black-and-white
-    scans stay black and white, transparent pictures stay transparent, small icons and pictures
-    shared with pages you didn't choose are left alone. Undo brings the pictures back.
 
   SECURITY
   - Flatten: turn every page into a picture so nothing can be selected, copied or edited.

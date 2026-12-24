@@ -39,7 +39,7 @@
   (`item_quad`: its outline on the view, turned with it);
   `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
   fonts: the font list's names are `list_name` (a family, or family + weight for weights other than Regular / Bold: `weight_step`), kept as each index entry's `listname`; `font_for(listname, bold, italic)`;
-  `read_picture` / `picture_stream` read and store an added picture (kept as it is up to `ADD_IMAGE_DPI`); `set_page_stream` / `stream_use` change a page's drawing;
+  `read_picture` / `picture_stream` read and store an added picture (at most `ADD_IMAGE_DPI` where placed, then `smart_level` at `ADD_LEVELS`, never more than its own file); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines.
   Smart Erase on pictures (`_clean_image`): `_ink_mask` finds the words (strokes darker or lighter than the background
   round them, stronger than its patterns), `_rebuild` fills the hole: `_pattern_shifts` finds where the background
@@ -53,7 +53,7 @@
   (a one-page copy, pictures at screen size) and `page_shown(i)`; `end_edit()` closes it (also any `checkpoint`,
   another tool, Undo, a new document; `e.click` gets clicks on the page, `e.on_pages` hears the Pages choice, `e.main` is
   the main button). `picture_tool(kind, i, pic)`: Auto Enhance, Contrast, Brightness, Greyscale, Black & White
-  (`picture_change` / `pages_change`); also `hue`, `remove_background`, `downsample`, `clean_background`.
+  (`picture_change` / `pages_change`); also `hue`, `remove_background`, `clean_background`.
   `change_page_pictures` plans each picture (`picture_plan`) and changes it (`changed_pixels`) on several cores (`Workers`,
   `_w_change`) when the change is a module function and there are `HEAVY_JOBS` pictures (closures, e.g. Contrast, stay here);
   `detect_skew` searches roughly on a half-size copy, finely at full size.
@@ -75,7 +75,7 @@
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Page (Rotate Left,
   Rotate Right, Auto Rotate, Deskew, Delete, Export), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
-  Shrink, Downsample), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
+  Shrink), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
 - Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
   in the printable area for Fit / Actual / Shrink, `turned` for landscape, `print_landscape` for Auto). `printers`,
@@ -93,7 +93,7 @@
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
   The top bar: File, Open, Save, Print, then Undo / Redo; the page label adds `page_info` (paper, dpi; tooltip: exact size,
   a scan's pixels), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
-  after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
+  after Flatten / Shrink `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Shrink (`shrink`): one click, no window (`shrink_smart`): fonts subset, scans compacted (`compact_scans`), then each
   other picture packed by `smart_level` (in `Workers`, `_w_smart`): the strongest of `SHRINK_LEVELS` that `looks_same`
   as the original, else left as it is; then each changed picture's areas on its pages (`image_items`' places) are
@@ -112,7 +112,7 @@
   text, notes kept), only if smaller; `mrc_parts` keeps a scan whose rebuilt layers don't look the same
   (`looks_same` at `MRC_BG_DPI`, `MRC_SAME`). A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).
   `jpeg_bytes` and `image_object` are shared with Shrink and Flatten.
-- Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)
+- Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink's `encode_image`): `g4_pack` (CCITT Group 4)
   or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole
   picture, plus `_faint_ink` for light text judged against the paper next to it (`BW_FAINT`, `BW_NEAR`, `BW_TOWARDS`);
   a photo (`_mid_tones` above `BW_PHOTO`, also with its light evened out) gets `_photo_bw`: fine dots at `BW_DPI`, text
