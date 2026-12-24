@@ -7324,7 +7324,7 @@ class App(tk.Tk):
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         set_device()
         self.section(d, "Then")
-        straighten, clean = tk.BooleanVar(d, value=saved.get("straighten", True)), tk.BooleanVar(d, value=saved.get("clean", True))
+        straighten, clean = tk.BooleanVar(d, value=saved.get("straighten", False)), tk.BooleanVar(d, value=saved.get("clean", False))
         tk.Checkbutton(d, text="Straighten crooked pages (Deskew)", variable=straighten, anchor="w").pack(fill="x", padx=24)
         tk.Checkbutton(d, text="Clean the background (paper white, specks removed)", variable=clean, anchor="w").pack(fill="x", padx=24)
         self.section(d, "Put the pages")
