@@ -2946,6 +2946,29 @@ BW_DPI = 300           # pictures of text are made black and white at (at least)
 BW_FAINT = 64          # light text (grey on white): this much darker than the paper next to it, it turns black too
 BW_NEAR = 16           # ... "next to it": within this many dots (at BW_DPI about 1.4 mm, a little more than a stroke)
 BW_TOWARDS = 0.7       # ... where between that ink and the paper the cut is (0: the ink, 1: the paper)
+BW_PHOTO = 0.15        # a picture with more than this share of in-between greys (also with its light evened out) is
+                       # a photo: fine dots; pictures of text on paper have few (photos at least about 0.27)
+BW_BLOCK = 16          # in a photo, text is found in squares of this many dots: few in-between greys, dark and light
+
+def _mid_tones(im):
+    """The share of in-between greys (neither ink-dark nor paper-light) of a greyscale picture."""
+    h = im.histogram()
+    return sum(h[50:206]) / (sum(h) or 1)
+
+def _photo_bw(im):
+    """A photo in black and white: fine dots (Floyd-Steinberg) with its tones spread first, and the text in it (on
+    plain dark or light, BW_BLOCK squares) cut cleanly so letters stay crisp."""
+    from PIL import Image, ImageChops, ImageOps
+    spread = ImageOps.autocontrast(im, cutoff=0.5).point(lambda v: 0 if v < 24 else 255 if v > 231 else v)
+    dots = spread.convert("1").convert("L")            # (near white / black: plain white / black, no stray dots)
+    cut = im.point(lambda v: 255 if v > 127 else 0)
+    def squares(lo, hi, test):                         # per square: is the share of its dots in lo..hi right?
+        share = im.point(lambda v: 255 if lo <= v <= hi else 0).reduce(BW_BLOCK)
+        return share.point(lambda v: 255 if test(v) else 0)
+    text = ImageChops.multiply(ImageChops.multiply(squares(50, 205, lambda v: v < 51),     # under a fifth in-between,
+                                                   squares(0, 59, lambda v: v >= 8)),      # some dark
+                               squares(196, 255, lambda v: v >= 8))                        # and some light
+    return Image.composite(cut, dots, text.resize(im.size, Image.NEAREST))
 
 def _faint_ink(im):
     """Where light ink is (grey text, thin pale lines): dots darker than the cut between the darkest ink and the
@@ -2976,18 +2999,20 @@ def _bw_image(doc, xref, dpi=0):
     if pix.n != 1: pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
     im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     thr, sep = _otsu(im.histogram())
-    if sep < 0.75:                                          # a photo of a page or signature (uneven light)?
-        flat = even_light(im, paper_tone(im)); thr2, sep2 = _otsu(flat.histogram())
+    flat = even_light(im, paper_tone(im))
+    photo = min(_mid_tones(im), _mid_tones(flat)) > BW_PHOTO   # (a photographed page: few once its light is even)
+    if not photo and sep < 0.75:                            # a photo of a page or signature (uneven light)?
+        thr2, sep2 = _otsu(flat.histogram())
         if sep2 >= 0.75: im, thr, sep = flat, thr2, sep2    # then ink and paper, with the light evened out
-    if sep >= 0.75:                                         # two clear groups: ink and paper
-        f = min(4.0, BW_DPI / dpi) if dpi else 1.0
-        if f > 1.15 and im.width * im.height * f * f <= 60e6:
-            im = im.resize((round(im.width * f), round(im.height * f)), Image.LANCZOS)
+    f = min(4.0, BW_DPI / dpi) if dpi else 1.0              # (fine dots, smooth letters)
+    if f > 1.15 and im.width * im.height * f * f <= 60e6:
+        im = im.resize((round(im.width * f), round(im.height * f)), Image.LANCZOS)
+    if photo or sep < 0.75:                                 # a photo: fine dots, its text cut cleanly
+        bw = _photo_bw(im)
+    else:                                                   # two clear groups: ink and paper
         # the cut a little towards the paper, so soft letter edges stay with the letters (same weight)
         cut = thr + (255 - thr) * 0.12
         bw = ImageChops.subtract(im.point(lambda v: 255 if v > cut else 0), _faint_ink(im))   # (light text too)
-    else:                                                   # a photo: dots
-        bw = im.convert("1").convert("L")
     _set_image_pixels(doc, xref, bw, False, True)
 
 def convert_colours(doc, pages, mode, progress=lambda text: None):

@@ -162,8 +162,9 @@ USING IT
     lifts dark pictures.
   - Greyscale: text, drawings and pictures become shades of grey.
   - Black & White: text and lines become pure black on white, pictures black and white - scans
-    like a crisp photocopy, photos as fine dots. Light grey text turns solid black too, also
-    next to dark text. Files get much smaller.
+    like a crisp photocopy, photos as fine dots (like a newspaper photo), with any text on them
+    kept crisp. Light grey text turns solid black too, also next to dark text. Files get much
+    smaller, except with photos (fine dots take more room).
   - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
     Fonts and file structure are compacted first; pictures are reduced only as much as needed.
     After Flatten, Shrink or Downsample the window's title also shows the size the file will
