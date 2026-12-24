@@ -84,6 +84,8 @@
   for the scanner list (its sources and each source's resolutions: greyed out with `paint_choices`, as in Print) and the
   pictures (the scanner's own format, BMP if it names none; feeder one page per transfer, as some refuse 'all';
   only the `SCAN_PAPERS` area, placed by the scanner's registration; pages sized from the resolution it reports using); `scan_pages` makes the pages (Deskew, Clean Background, Black & White as chosen).
+  Scanning and making the pages run in the background (`in_background` in `scan`: progress in the window, closing waits;
+  the job never touches Tk).
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
   The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).

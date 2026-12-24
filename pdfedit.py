@@ -7260,7 +7260,7 @@ class App(tk.Tk):
         names = {f[0]: f[1] for f in found}
         st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
               "source": saved.get("source", "glass"), "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
-              "paper": saved.get("paper", "A4"), "pos": None, "kept": None, "count": 0}
+              "paper": saved.get("paper", "A4"), "pos": None, "kept": None, "count": 0, "busy": False}
         d = Dialog(self); d.title("Scan"); d.transient(self)
         tk.Label(d, text="Scan pages", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="Put the page on the scanner (or the pages in its feeder), then Scan.", fg="#555",
@@ -7321,25 +7321,32 @@ class App(tk.Tk):
             if st["pos"] < 0: return st["kept"].insert_pdf(got)
             self.checkpoint(); self.doc.insert_pdf(got, start_at=st["pos"])
             reset_cache(); self.reset(); self.goto(st["pos"]); st["pos"] += n
+        def in_background(label, job):                     # a long job, the window still answering: "label: Page 3 / 11..."
+            out = {}
+            def run():
+                try: out["r"] = job(lambda text: out.update(text=text))
+                except Exception as ex: out["err"] = ex
+            t = threading.Thread(target=run, daemon=True); t.start(); st["busy"] = True
+            while t.is_alive():
+                note.config(text=label + (f": {out['text']}" if "text" in out else "\u2026"))
+                self.update(); time.sleep(0.05)
+            st["busy"] = False
+            if "err" in out: raise out["err"]
+            return out["r"]
         def go():
             save_setting("scan", {k: st[k] for k in ("device", "source", "paper", "tone", "dpi")} |
                          {"straighten": straighten.get(), "clean": clean.get()})
             for w in (go_b, close_b): w.config(state="disabled")
             note.config(text="Scanning\u2026", fg="#777"); d.config(cursor="watch")
-            out = {}
-            t = threading.Thread(target=lambda: out.update(r=run_scan(device=st["device"], source=SCAN_SOURCES[st["source"]],
-                                 intent=1 if st["tone"] == "colour" else 2, dpi=st["dpi"],
-                                 **SCAN_PAPERS[st["paper"]])), daemon=True)
-            t.start()
-            while t.is_alive(): self.update(); time.sleep(0.05)
-            work, lines = out["r"]
+            work, lines = in_background("Scanning", lambda progress: run_scan(device=st["device"], intent=1 if st["tone"] == "colour" else 2,
+                                        source=SCAN_SOURCES[st["source"]], dpi=st["dpi"], **SCAN_PAPERS[st["paper"]]))
             files = [l[1] for l in lines if l[0] == "PAGE"]
             problem = next((l[1] for l in lines if l[0] == "ERROR"), None if files else "The scanner sent no page.")
             try:
                 if files:
-                    note.config(text="Making the pages\u2026"); self.update_idletasks()
                     used = next((int(l[1]) for l in lines if l[0] == "DPI" and l[1].isdigit()), st["dpi"])
-                    place(scan_pages(files, used, st["tone"], straighten.get(), clean.get()))
+                    steps = straighten.get(), clean.get()       # (read here: the window isn't touched from the job)
+                    place(in_background("Making the pages", lambda progress: scan_pages(files, used, st["tone"], *steps, progress)))
                     st["count"] += len(files)
             except Exception as ex:
                 problem = f"The scanned pages could not be added: {ex}"
@@ -7353,6 +7360,7 @@ class App(tk.Tk):
             else: note.config(text="")
             if problem: self.error("Scan", problem, parent=d)
         def done():
+            if st["busy"]: return                          # (closing waits until the scan or the pages are done)
             d.destroy()
             if st["kept"] is not None:                     # (a new PDF while this one has unsaved edits)
                 import tempfile
