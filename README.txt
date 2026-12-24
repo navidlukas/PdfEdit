@@ -171,8 +171,10 @@ USING IT
     like a crisp photocopy, photos as fine dots (like a newspaper photo), with any text on them
     kept crisp. Light grey text turns solid black too, also next to dark text. Files get much
     smaller, except with photos (fine dots take more room).
-  - Shrink: enter the file size you want in MB (optionally greyscale or black and white).
-    Fonts and file structure are compacted first; pictures are reduced only as much as needed.
+  - Shrink: "As small as possible, still looking good" (always offered first): fonts and file
+    structure are compacted and pictures brought down to 150 dpi where they are sharper. Or "At
+    most" a size, in KB or MB, for a limit (an upload or email): fonts and file structure first,
+    pictures reduced only as much as needed. Optionally greyscale or black and white.
     For a PDF with scanned pages, "Compact the scanned pages" makes them much smaller first (often
     a tenth of their size): the text stays sharp in black and white at the scan's resolution, while
     paper, shading and photos are kept at 150 dpi, and the colours of the ink are kept. Searchable

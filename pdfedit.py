@@ -3809,6 +3809,7 @@ def _edit_picture_drawing(doc, page, pic, change):
 # needed, pictures: the best resolution and JPEG quality that still fits the size asked for.
 SHRINK_LEVELS = [(300, 85), (250, 82), (200, 80), (170, 76), (150, 72), (150, 62), (130, 56), (110, 50),
                  (96, 45), (80, 40), (72, 35), (60, 30), (50, 25)]          # (dpi, JPEG quality), best first
+SHRINK_GOOD = (150, 72)                          # Shrink "as small as possible, still looking good": pictures at most this
 BW_LEVELS = [(400, 0), (300, 0), (250, 0), (200, 0), (150, 0), (120, 0), (100, 0), (80, 0)]
 COMPACT = dict(garbage=4, deflate=True, use_objstms=1, no_new_id=True)
 
@@ -4337,11 +4338,13 @@ def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
       workers.close()
     return out, after, f"pages at {level[0]} dpi (text pages sharp with few colours, photos JPEG quality {level[1]})", after <= target
 
-def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=0, password=None):
+def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=0, password=None, good=False):
     """Make doc smaller, aiming at target bytes. colour: "color", "gray" or "bw". min_dpi: never make pictures
-    coarser than this. Small documents: exact search with every picture in memory. Large ones (many or big
-    pictures): estimate from a sample and process one picture at a time, so memory stays low.
+    coarser than this. good: as small as possible still looking good (pictures at most SHRINK_GOOD; no target).
+    Small documents: exact search with every picture in memory. Large ones (many or big pictures): estimate from
+    a sample and process one picture at a time, so memory stays low.
     Returns (document (may be a new one), size before, size after, what was done)."""
+    if good: target = 0
     before = pdf_size(doc, password)
     progress("Making fonts smaller\u2026")
     try: doc.subset_fonts()
@@ -4357,6 +4360,7 @@ def shrink_doc(doc, target, colour="color", progress=lambda text: None, min_dpi=
     if not items:
         return doc, before, base, "fonts and file structure (no pictures to shrink)"
     levels = [lv for lv in (BW_LEVELS if colour == "bw" else SHRINK_LEVELS) if lv[0] >= min_dpi]
+    if good: levels = [(SHRINK_GOOD[0], 0) if colour == "bw" else SHRINK_GOOD]
     describe_level = lambda lv: f"pictures at up to {lv[0]} dpi" + (f", JPEG quality {lv[1]}" if lv[1] else ", black and white")
     if sum(it[3] for it in items) > EXACT_LIMIT_MPX * 1_000_000:
         doc, after, level = shrink_large(doc, target, colour, progress, levels, base, items, password)
@@ -7782,8 +7786,9 @@ class App(tk.Tk):
                 continue
 
     def shrink(self):
-        """Shrink: ask for the largest file size wanted and colour/greyscale/black and white, then make the PDF
-        as close to that size as possible (fonts and structure first, pictures only as much as needed)."""
+        """Shrink: as small as possible still looking good (always offered first), or at most a size (KB or MB);
+        colour/greyscale/black and white; scanned pages compacted if ticked. Fonts and structure first, pictures
+        only as much as needed."""
         if not self.tool_ready(): return
         self.config(cursor="watch"); self.update_idletasks()
         try: now = pdf_size(self.doc, self.password)
@@ -7793,12 +7798,18 @@ class App(tk.Tk):
         tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 4))
         tk.Label(d, text=f"Now: {nice_size(disk)}" + (f"   (about {nice_size(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
                  font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20)
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(14, 4))
-        tk.Label(row, text="Make it at most", font=self.ui_font).pack(side="left")
-        suggest = now / 2 / 1048576                        # half the current size, in MB
-        v = tk.StringVar(value=f"{suggest:.1f}" if suggest >= 0.1 else f"{max(suggest, 0.01):.2f}")
+        how = tk.StringVar(d, value="good")                # (always first: as small as possible, still looking good)
+        tk.Radiobutton(d, text="As small as possible, still looking good", variable=how, value="good", font=self.ui_font,
+                       anchor="w", command=lambda: mode()).pack(fill="x", padx=20, pady=(14, 0))
+        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(6, 4))
+        tk.Radiobutton(row, text="At most", variable=how, value="size", font=self.ui_font, command=lambda: mode()).pack(side="left")
+        half = now / 2                                     # suggested: half the current size, in KB up to 1 MB (nice_size)
+        unit = {"v": "KB" if half < 1048576 else "MB"}
+        v = tk.StringVar(d, value=f"{max(1, round(half / 1024))}" if unit["v"] == "KB" else f"{half / 1048576:.1f}")
         en = tk.Entry(row, textvariable=v, width=8, font=self.ui_title, justify="center"); en.pack(side="left", padx=8, ipady=2)
-        tk.Label(row, text="MB", font=self.ui_font).pack(side="left")
+        en.bind("<Button-1>", lambda e: how.get() == "size" or (how.set("size"), mode()))   # (clicking the box picks it)
+        units = {u: self.chip(row, u, lambda u=u: (unit.update(v=u), how.set("size"), mode()), width=0) for u in ("KB", "MB")}
+        tk.Label(row, text="  (for a limit, like an upload or email)", font=self.ui_font, fg="#777").pack(side="left")
         gray, bw, compact = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()   # none ticked: colours stay as they are
         scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, self.doc)) if scan and dpi > MRC_BG_DPI * 1.1]
         cf = tk.Frame(d); cf.pack(fill="x", padx=20, pady=(12, 0))
@@ -7810,24 +7821,33 @@ class App(tk.Tk):
                        command=lambda: (bw.get() and gray.set(False), ticked())).pack(side="left")
         if scans:                                          # compact scans first: their big saving, text sharp
             pack_cb = tk.Checkbutton(d, text=f"Compact the scanned pages ({len(scans)}): sharp text, photos at 150 dpi",
-                                     variable=compact, font=self.ui_font, anchor="w")
+                                     variable=compact, font=self.ui_font, anchor="w", command=lambda: mode())
             pack_cb.pack(fill="x", padx=20, pady=(6, 0))
-        tk.Label(d, text="Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
-                         "reduced only as much as needed to reach the size. Text stays sharp.",
-                 font=self.ui_font, fg="#555", justify="left", anchor="w").pack(fill="x", padx=20, pady=(12, 0))
+        note = tk.Label(d, font=self.ui_font, fg="#555", justify="left", anchor="w"); note.pack(fill="x", padx=20, pady=(12, 0))
         err = tk.Label(d, text="", fg=ERROR, font=self.ui_font, anchor="w"); err.pack(fill="x", padx=20)
+        def mode():
+            good = how.get() == "good"
+            en.config(state="disabled" if good else "normal")
+            for u, b in units.items(): self.paint_chip(b, not good and unit["v"] == u)
+            note.config(text=f"Fonts and file structure are made smaller (no quality lost){', scans compacted' if compact.get() else ''}.\n"
+                             f"Other pictures are brought down to {SHRINK_GOOD[0]} dpi where they are sharper. Text stays sharp." if good else
+                             "Fonts and file structure are made smaller first (no quality lost). Pictures are\n"
+                             "reduced only as much as needed to reach the size. Text stays sharp.")
+            if not good: en.focus_set(); en.select_range(0, "end")
+        mode()
         res = [None]
         def ok(e=None):
-            try: n = float(v.get().replace(",", ".").strip())
+            try: n = float(v.get().replace(",", ".").strip()) if how.get() == "size" else 1
             except ValueError: n = 0
-            if n <= 0: return err.config(text="Please enter a size in MB, for example 2 or 0.5")
-            res[0] = (int(n * 1048576), "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get())
+            if n <= 0: return err.config(text="Please enter a size, for example 2 MB or 500 KB")
+            res[0] = (int(n * (1024 if unit["v"] == "KB" else 1048576)) if how.get() == "size" else None,
+                      "bw" if bw.get() else "gray" if gray.get() else "color", compact.get() and not bw.get())
             d.destroy()
         bf = self.footer(d, gap=8)
         tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
         b = tk.Button(bf, text="Shrink", width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
         d.bind("<Return>", ok)
-        d.show(en)
+        d.show(b)
         if not res[0]: return
         target, colour, pack = res[0]
         self.checkpoint()
@@ -7835,7 +7855,8 @@ class App(tk.Tk):
         progress = self.progress_to("Shrink")
         try:
             packed = compact_scans(self.doc, scans, progress) if pack else []
-            self.doc, before, after, what = shrink_doc(self.doc, target, colour, progress, password=self.password)
+            self.doc, before, after, what = shrink_doc(self.doc, target or 0, colour, progress, password=self.password,
+                                                       good=target is None)
             if packed: what = f"{len(packed)} scanned page{'s' if len(packed) != 1 else ''} compacted, {what}"
         except Exception as e:
             self.config(cursor=""); self.step(self.undo, self.redo, "Undo")
@@ -7843,7 +7864,7 @@ class App(tk.Tk):
         self.config(cursor="")
         self.compact = True; reset_cache(); self.reset()
         msg = f"Shrunk: {nice_size(disk)} \u2192 about {nice_size(after)}   ({what}).   Save to keep it, or Undo."
-        if after > target:
+        if target and after > target:
             self.info("Shrink", f"{nice_size(target)} can't be reached without making the text unreadable.\n\n"
                                 f"The smallest PdfEdit can make it is about {nice_size(after)} ({what}).\n\n"
                                 "Save to keep it, or Undo to go back.", parent=self)
