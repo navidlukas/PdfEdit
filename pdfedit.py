@@ -2296,10 +2296,8 @@ def print_place(page_w, page_h, info, size):
     return cx - w, cy - h, cx + w, cy + h
 
 def print_pages(doc, pages, printer, opt, title, progress):
-    """Print pages (0-based, in order) of doc. opt: setup (Windows), size, orient, tone (colour, grey, or bw: made
-    black and white first, as the Black & White tool does, on a copy), duplex, copies, collate."""
-    if opt["tone"] == "bw":
-        doc = pymupdf.open("pdf", doc.tobytes()); convert_colours(doc, sorted(set(pages)), "bw", progress)
+    """Print pages (0-based, in order) of doc. opt: setup (Windows), size, orient, tone (colour or grey), duplex,
+    copies, collate."""
     order = [k for c in range(opt["copies"]) for k in pages] if opt["collate"] else [k for k in pages for c in range(opt["copies"])]
     if sys.platform != "win32":                          # a PDF of the pages to the system's printing
         import subprocess, tempfile
@@ -7051,7 +7049,7 @@ class App(tk.Tk):
         saved, setups = load_settings().get("print", {}), self.print_setups
         st = {"printer": saved.get("printer") if saved.get("printer") in names else default or names[0], "at": 0, "info": None,
               "size": saved.get("size", "fit"), "orient": saved.get("orient", "auto"),
-              "tone": saved.get("tone", "colour"), "duplex": saved.get("duplex", False), "bw": {}}
+              "tone": saved.get("tone", "colour"), "duplex": saved.get("duplex", False)}
         d = Dialog(self); d.title("Print"); d.transient(self)
         body = tk.Frame(d); body.pack(fill="both")
         left = tk.Frame(body); left.pack(side="left", fill="y", pady=(4, 0))
@@ -7085,7 +7083,7 @@ class App(tk.Tk):
         def choose(key, value): st[key] = value; paint(); show()
         for key, title, opts in (("size", "Size", (("fit", "Fit"), ("actual", "Actual size"), ("shrink", "Shrink large pages"))),
                                  ("orient", "Orientation", (("auto", "Auto"), ("portrait", "Portrait"), ("landscape", "Landscape"))),
-                                 ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
+                                 ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"))),
                                  ("duplex", "Sides", ((False, "One side"), (True, "Both sides")))):
             self.section(left, title)
             row = tk.Frame(left); row.pack(fill="x", padx=24)
@@ -7123,11 +7121,6 @@ class App(tk.Tk):
             pw, ph = page.rect.width, page.rect.height
             x0, y0, x1, y1 = print_place(pw, ph, paper, st["size"]); s = (x1 - x0) / pw
             seen = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)          # (actual size: what is on the paper)
-            if st["tone"] == "bw":                         # (black and white: as the Black & White tool makes it)
-                if k not in st["bw"]:
-                    st["bw"][k] = pymupdf.open("pdf", preview_copy(doc, k, None, s * sc * 2)[0])
-                    convert_colours(st["bw"][k], [0], "bw")
-                page = st["bw"][k][0]
             pix = page.get_pixmap(matrix=pymupdf.Matrix(s * sc, s * sc), alpha=False,
                                   colorspace=pymupdf.csRGB if st["tone"] == "colour" else pymupdf.csGRAY,
                                   clip=pymupdf.Rect((seen[0] - x0) / s, (seen[1] - y0) / s, (seen[2] - x0) / s, (seen[3] - y0) / s))
