@@ -1128,12 +1128,13 @@ PERMISSIONS = [("PDF_PERM_PRINT", "Print"), ("PDF_PERM_PRINT_HQ", "Print in high
                ("PDF_PERM_ANNOTATE", "Add comments"), ("PDF_PERM_FORM", "Fill in form fields"),
                ("PDF_PERM_ACCESSIBILITY", "Extract for accessibility"), ("PDF_PERM_ASSEMBLE", "Insert, rotate, delete pages")]
 
-def nice_size(n, short=False):
-    """2.2 KB  (2,300 bytes), 1.1 MB  (1,153,433 bytes); short: just 2.2 KB, 1.1 MB."""
+def nice_size(n, exact=False):
+    """A file size as shown everywhere: 491.2 KB up to 1 MB, then 1.1 MB; exact (Document Properties): with the bytes,
+    2.2 KB  (2,300 bytes)."""
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
-            if unit == "bytes": return f"{n:,} bytes"
-            return f"{n:,.1f} {unit}" + ("" if short else f"  ({int(n * 1024 ** ('bytes KB MB GB'.split().index(unit))):,} bytes)")
+            if unit == "bytes": return f"{round(n):,} bytes"
+            return f"{n:,.1f} {unit}" + (f"  ({int(n * 1024 ** ('bytes KB MB GB'.split().index(unit))):,} bytes)" if exact else "")
         n /= 1024
 
 def pdf_date(s):
@@ -1182,7 +1183,7 @@ def pdf_info(doc, path, password=None, unsaved=False, new=False):
     rows += [("Name", os.path.basename(path)), ("Folder", os.path.dirname(os.path.abspath(path)))]
     st = safe(lambda: os.stat(path))
     if st:
-        rows += [("Size on disk", nice_size(st.st_size)),
+        rows += [("Size on disk", nice_size(st.st_size, exact=True)),
                  ("File created", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_ctime))),
                  ("File modified", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))),
                  ("Read-only", "Yes" if not os.access(path, os.W_OK) else "No")]
@@ -1219,7 +1220,7 @@ def pdf_info(doc, path, password=None, unsaved=False, new=False):
     rows = sec("XMP metadata")
     xmp = safe(lambda: doc.get_xml_metadata(), "") or ""
     if xmp:
-        rows.append(("Size", nice_size(len(xmp.encode()))))
+        rows.append(("Size", nice_size(len(xmp.encode()), exact=True)))
         rows += xmp_fields(xmp)
     else:
         rows.append(("", "(none)"))
@@ -1291,7 +1292,7 @@ def pdf_info(doc, path, password=None, unsaved=False, new=False):
     if names:
         for n in names:
             fi = safe(lambda: doc.embfile_info(n), {}) or {}
-            rows.append(("Attached file", f"{fi.get('filename') or n},  {nice_size(fi.get('size') or fi.get('length') or 0)}"))
+            rows.append(("Attached file", f"{fi.get('filename') or n},  {nice_size(fi.get('size') or fi.get('length') or 0, exact=True)}"))
     else:
         rows.append(("Attached files", "None"))
     js = 0
@@ -3671,11 +3672,6 @@ def pdf_size(doc, password=None):
         return len(pymupdf.open("pdf", doc.tobytes(no_new_id=True)).tobytes(**COMPACT))
     return len(copy.tobytes(**COMPACT, encryption=pymupdf.PDF_ENCRYPT_KEEP))
 
-def nice_mb(n):
-    """Sizes for Shrink, always in MB: 8.7 MB, 0.45 MB."""
-    mb = n / 1048576
-    return f"{mb:.1f} MB" if mb >= 1 else f"{max(mb, 0.01):.2f} MB"
-
 def stored_length(doc, xref):
     """How many bytes a stream takes in a compactly saved file: its /Length, or for a stream stored
     uncompressed, its size once the save compresses it."""
@@ -3838,7 +3834,7 @@ def shrink_large(doc, target, colour, progress, levels, base, items, password=No
         after = pdf_size(doc, password)
         lower = next_lower(levels, level)
         if after <= target or lower is None or attempt == MAX_RETRIES: return doc, after, level
-        progress(f"A little too big ({nice_mb(after)}), trying again smaller\u2026")
+        progress(f"A little too big ({nice_size(after)}), trying again smaller\u2026")
         doc = pymupdf.open("pdf", original)                # start again from the unchanged pictures
         if doc.needs_pass: doc.authenticate(password or "")
         src = doc
@@ -4058,7 +4054,7 @@ def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
         after = pdf_size(out)
         lower = next_lower(levels, level)
         if after <= target or lower is None or attempt == MAX_RETRIES: break
-        progress(f"A little too big ({nice_mb(after)}), trying again smaller\u2026")
+        progress(f"A little too big ({nice_size(after)}), trying again smaller\u2026")
         level = lower
     finally:
       workers.close()
@@ -5110,9 +5106,9 @@ class App(tk.Tk):
         """The window's title: PdfEdit, the file's name and its size on disk (as last saved), after Flatten, Shrink
         or Downsample the size it will have once saved, and its protection."""
         lock = "   (password protected)" if self.password else "   (restricted)" if self.protected() else ""
-        size = "" if self.is_new or not os.path.exists(self.path) else "  \u00b7  " + nice_size(os.path.getsize(self.path), short=True)
+        size = "" if self.is_new or not os.path.exists(self.path) else "  \u00b7  " + nice_size(os.path.getsize(self.path))
         if self.new_size and self.dirty:
-            size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size, short=True)} when saved"
+            size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size)} when saved"
         self.title("PdfEdit - " + os.path.basename(self.path) + size + ("   (not saved)" if self.is_new else "") + lock)
         self.show_lock()
 
@@ -7040,10 +7036,10 @@ class App(tk.Tk):
         note = ""
         if not ok:
             again = self.ask_yes_no("Flatten",
-                f"{nice_mb(limit)} can't be reached while keeping the text easy to read.\n\n"
-                f"The smallest readable result is about {nice_mb(after)}.\n\n"
-                f"Make it {nice_mb(limit)} anyway? (Text may be blurry and hard to read.)\n\n"
-                f"Yes: go smaller        No: keep the readable {nice_mb(after)} version", parent=self)
+                f"{nice_size(limit)} can't be reached while keeping the text easy to read.\n\n"
+                f"The smallest readable result is about {nice_size(after)}.\n\n"
+                f"Make it {nice_size(limit)} anyway? (Text may be blurry and hard to read.)\n\n"
+                f"Yes: go smaller        No: keep the readable {nice_size(after)} version", parent=self)
             if again:
                 self.config(cursor="watch")
                 try:
@@ -7056,7 +7052,7 @@ class App(tk.Tk):
         self.checkpoint()
         self.doc = doc; self.compact = True
         reset_cache(); self.reset(); self.cv.yview_moveto(pos)
-        self.say(f"Flattened {len(self.doc)} page(s) to about {nice_mb(after)}{note}: {what}.   (Undo to revert, Save to keep)")
+        self.say(f"Flattened {len(self.doc)} page(s) to about {nice_size(after)}{note}: {what}.   (Undo to revert, Save to keep)")
         self._note_until = time.time() + 12; self.size_when_saved(after)
 
     def tool_ready(self):
@@ -7361,7 +7357,7 @@ class App(tk.Tk):
         disk = os.path.getsize(self.path) if os.path.exists(self.path) else now
         d = Dialog(self); d.title("Shrink - PdfEdit"); d.transient(self); d.resizable(False, False)
         tk.Label(d, text="Shrink file size", font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 4))
-        tk.Label(d, text=f"Now: {nice_mb(disk)}" + (f"   (about {nice_mb(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
+        tk.Label(d, text=f"Now: {nice_size(disk)}" + (f"   (about {nice_size(now)} if saved now)" if abs(now - disk) > disk * 0.05 else ""),
                  font=self.ui_font, fg="#444", anchor="w").pack(fill="x", padx=20)
         row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(14, 4))
         tk.Label(row, text="Make it at most", font=self.ui_font).pack(side="left")
@@ -7402,10 +7398,10 @@ class App(tk.Tk):
             return self.error("Shrink", f"Could not shrink this PDF:\n{e}", parent=self)
         self.config(cursor="")
         self.compact = True; reset_cache(); self.reset()
-        msg = f"Shrunk: {nice_mb(disk)} \u2192 about {nice_mb(after)}   ({what}).   Save to keep it, or Undo."
+        msg = f"Shrunk: {nice_size(disk)} \u2192 about {nice_size(after)}   ({what}).   Save to keep it, or Undo."
         if after > target:
-            self.info("Shrink", f"{nice_mb(target)} can't be reached without making the text unreadable.\n\n"
-                                f"The smallest PdfEdit can make it is about {nice_mb(after)} ({what}).\n\n"
+            self.info("Shrink", f"{nice_size(target)} can't be reached without making the text unreadable.\n\n"
+                                f"The smallest PdfEdit can make it is about {nice_size(after)} ({what}).\n\n"
                                 "Save to keep it, or Undo to go back.", parent=self)
         self.say(msg); self._note_until = time.time() + 12; self.size_when_saved(after)
 
@@ -7437,8 +7433,8 @@ class App(tk.Tk):
             by_size.pack(fill="x")
             self.section(by_size, "Size")
             size_s = self.edit_slider(by_size, 50, ((0, "Smallest"), (33, "Small"), (66, "Medium"), (100, "As it is")),
-                                      lambda: changed(), lo=0, text=lambda v: nice_mb(fit(v)[1]) if state["table"] else "\u2026",
-                                      wide="000.0 MB")
+                                      lambda: changed(), lo=0, text=lambda v: nice_size(fit(v)[1]) if state["table"] else "\u2026",
+                                      wide="0,000.0 KB")
             tk.Label(by_size, text="Drag to the size you want: PdfEdit picks the best resolution and quality for it.",
                      fg="#777", anchor="w", justify="left").pack(fill="x", padx=24, pady=(4, 0))
             # by hand: resolution (quick choices, or a number typed in) and quality
@@ -7534,7 +7530,7 @@ class App(tk.Tk):
                 where = "all pages" if len(pages) == n and n > 1 else describe_pages([p + 1 for p in pages])
                 if one:
                     px = (int(doc.xref_get_key(one[0], "Width")[1]), int(doc.xref_get_key(one[0], "Height")[1]))
-                    text = f"{px[0]} \u00d7 {px[1]} px, {round(one[1])} dpi  \u00b7  {nice_mb(one[2])}"
+                    text = f"{px[0]} \u00d7 {px[1]} px, {round(one[1])} dpi  \u00b7  {nice_size(one[2])}"
                     if len(on) > 1: text += f"  (shown on {len(on)} pages: changes on all of them)"
                     summary.config(text=text)
                 elif items:
@@ -7545,7 +7541,7 @@ class App(tk.Tk):
                     text = f"No pictures to downsample on {where}"
                 if not one:
                     if shared: text += f" ({shared} also on other pages, left alone)"
-                    summary.config(text=text + f"  \u00b7  file now {nice_mb(disk)}")
+                    summary.config(text=text + f"  \u00b7  file now {nice_size(disk)}")
                 if state["auto"]:                              # every level that changes a picture, best first
                     levels = [lv for lv in (BW_LEVELS if items and all(it[3] for it in items) else SHRINK_LEVELS)
                               if any(it[1] > lv[0] * 1.05 for it in items)]
@@ -7603,7 +7599,7 @@ class App(tk.Tk):
                     if state["auto"]:
                         state["table"] = [(None, disk)] + [x for x in zip(levels, out["after"]) if x[1] < disk]
                         size_s.draw(); return changed()
-                    est_lbl.config(text="about " + nice_mb(out["after"][0]), font=B, fg=TEXT)
+                    est_lbl.config(text="about " + nice_size(out["after"][0]), font=B, fg=TEXT)
                     show_gain(out["after"][0])
                 poll()
             own.trace_add("write", changed)
@@ -7641,7 +7637,7 @@ class App(tk.Tk):
                                if im.get("xref") in {x for x, _, _ in done}})
             pics = f"{len(done)} picture" + ("s" if len(done) > 1 else "")
             self.say(f"Downsampled {pics} on {describe_pages([p + 1 for p in shown_on])} to {dpi} dpi, quality {q}: "
-                     f"{nice_mb(disk)} \u2192 about {nice_mb(after)}.   Save to keep it, or Undo.")
+                     f"{nice_size(disk)} \u2192 about {nice_size(after)}.   Save to keep it, or Undo.")
             self._note_until = time.time() + 12; self.size_when_saved(after)
         i = picture[0] if picture else self.current()
         self.edit_panel("Downsample", f"Picture on page {i + 1}" if picture else f"Page {i + 1}", i, build, run, apply,
