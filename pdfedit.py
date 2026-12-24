@@ -2377,26 +2377,29 @@ POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPoli
 SCAN_SOURCES = {"glass": 2, "feeder": 1, "duplex": 5}   # WIA document handling: flatbed, feeder, feeder + both sides
 SCAN_PAPERS = {n: {"width": w * 1000 // 72, "height": h * 1000 // 72}          # the paper's area, in 1/1000 inch
                for (w, h), n in PAPER.items() if n in ("A4", "Letter", "Legal")}
+SCAN_DPIS = (150, 200, 300, 600)                       # the resolutions offered
 SCAN_JPEG = 85                                         # scanned pages: JPEG about as scanners save them
 SCAN_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $dm = New-Object -ComObject WIA.DeviceManager
 function Prop($props, $id) { foreach ($p in $props) { if ($p.PropertyID -eq $id) { return $p } } }
-if ($env:PDFEDIT_SCAN -eq 'list') {                # each scanner: its resolutions and sources (glass, feeder, both sides)
-  foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1) {
-    $dpis, $caps = "", 2
-    try {
-      $dev = $d.Connect(); $p = Prop $dev.Items.Item(1).Properties 6147
-      if ($p -and $p.SubType -eq 2) { $dpis = ($p.SubTypeValues | ForEach-Object { $_ }) -join "," }
-      $p = Prop $dev.Properties 3086; if ($p) { $caps = $p.Value }
-    } catch {}
-    "SCANNER`t" + $d.DeviceID + "`t" + $d.Properties.Item('Name').Value + "`t" + $dpis + "`t" + $caps
-  } }
-  exit
-}
 function Set-Prop($props, $id, $value) {          # (a setting the scanner doesn't have is left alone)
   $p = Prop $props $id; if ($p) { try { $p.Value = $value } catch {} }
+}
+if ($env:PDFEDIT_SCAN -eq 'list') {                # each scanner: its sources and each one's resolutions ("2=75,..;1=..")
+  foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1) {
+    $dpis, $caps = @(), 2
+    try {
+      $dev = $d.Connect(); $p = Prop $dev.Properties 3086; if ($p) { $caps = $p.Value }
+      foreach ($s in 2, 1, 5) { if (($caps -band $s) -eq $s) {
+        Set-Prop $dev.Properties 3088 $s; $p = Prop $dev.Items.Item(1).Properties 6147
+        if ($p -and $p.SubType -eq 2) { $dpis += "$s=" + (($p.SubTypeValues | ForEach-Object { $_ }) -join ",") }
+      } }
+    } catch {}
+    "SCANNER`t" + $d.DeviceID + "`t" + $d.Properties.Item('Name').Value + "`t" + ($dpis -join ";") + "`t" + $caps
+  } }
+  exit
 }
 $info = $null
 foreach ($d in $dm.DeviceInfos) { if ($d.DeviceID -eq $env:PDFEDIT_DEVICE) { $info = $d } }
@@ -2410,6 +2413,7 @@ $dpi = [int]$env:PDFEDIT_DPI
 Set-Prop $item.Properties 6146 ([int]$env:PDFEDIT_INTENT)   # colour / greyscale
 Set-Prop $item.Properties 6147 $dpi
 Set-Prop $item.Properties 6148 $dpi
+$p = Prop $item.Properties 6147; if ($p) { $dpi = [int]$p.Value; "DPI`t$dpi" }   # (what it scans at, if it refused that)
 $reg = Prop $dev.Properties $(if ($source -eq 2) { 3079 } else { 3078 })   # where the paper lies: left, centre or right
 foreach ($a in @(@(6149, 6151, $env:PDFEDIT_WIDTH, $(if ($reg) { $reg.Value } else { 0 })), @(6150, 6152, $env:PDFEDIT_HEIGHT, 0))) {
   $ext = Prop $item.Properties $a[1]                 # the paper's area only (a scanner reads its longest page)
@@ -7246,7 +7250,8 @@ class App(tk.Tk):
         self.config(cursor="watch"); self.update_idletasks()
         try: found = [l[1:] for l in run_scan(scan="list")[1] if l[0] == "SCANNER" and len(l) >= 3]
         finally: self.config(cursor="")
-        can = {f[0]: ([int(v) for v in f[2].split(",") if v.isdigit()] if len(f) > 3 else [],      # resolutions,
+        can = {f[0]: ({k: [int(v) for v in vs.split(",") if v.isdigit()] for k, _, vs in        # resolutions per source,
+                       (part.rpartition("=") for part in f[2].split(";"))} if len(f) > 3 else {},
                       int(f[3]) if len(f) > 3 and f[3].isdigit() else 7) for f in found}          # sources (WIA flags; 7: all)
         if not found:
             return self.info("Scan", "No scanner found. Is it switched on and connected? (Windows lists them in "
@@ -7267,23 +7272,28 @@ class App(tk.Tk):
         menu = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
                        activeforeground=DIALOG_COLOR)
         d.bind("<Destroy>", lambda e: e.widget is d and menu.destroy(), add="+")
+        def dpis():                                        # the resolutions of this scanner's chosen source ([]: not known)
+            per = can[st["device"]][0]
+            return per.get(str(SCAN_SOURCES[st["source"]]), per.get("", []))
         def off(k, v):                                     # what this scanner can't do: greyed out
-            dpis, caps = can[st["device"]]
-            return k == "dpi" and bool(dpis) and v not in dpis or k == "source" and caps & SCAN_SOURCES[v] != SCAN_SOURCES[v]
-        def set_device():
-            st["device"] = which.get(); pick.config(text=names[st["device"]] + "   \u25be")
-            dpis, caps = can[st["device"]]
-            if dpis and st["dpi"] not in dpis: st["dpi"] = max([v for v in dpis if v <= st["dpi"]] or dpis[:1])
-            if off("source", st["source"]): st["source"] = "glass" if caps & 2 else "feeder"
+            caps = can[st["device"]][1]
+            return k == "dpi" and bool(dpis()) and v not in dpis() or k == "source" and caps & SCAN_SOURCES[v] != SCAN_SOURCES[v]
+        def fit():                                         # a choice it can't do: the nearest one it can
+            if off("source", st["source"]): st["source"] = "glass" if can[st["device"]][1] & 2 else "feeder"
+            if off("dpi", st["dpi"]):
+                ok = [v for v in SCAN_DPIS if not off("dpi", v)] or [SCAN_DPIS[0]]
+                st["dpi"] = max([v for v in ok if v <= st["dpi"]] or ok[:1])
             if chips: self.paint_choices(chips, st, off)
+        def set_device():
+            st["device"] = which.get(); pick.config(text=names[st["device"]] + "   \u25be"); fit()
         for dev, name, *_ in found: menu.add_radiobutton(label=name, value=dev, variable=which, command=set_device)
         pick.bind("<Button-1>", lambda e: menu.tk_popup(pick.winfo_rootx(), pick.winfo_rooty() + pick.winfo_height()))
         chips = {}
-        def choose(key, value): st[key] = value; self.paint_choices(chips, st, off)
+        def choose(key, value): st[key] = value; fit()
         for key, title, opts in (("source", "Source", (("glass", "Glass"), ("feeder", "Feeder"), ("duplex", "Feeder, both sides"))),
                                  ("paper", "Paper", tuple((n, n) for n in SCAN_PAPERS)),
                                  ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
-                                 ("dpi", "Resolution", ((150, "150"), (200, "200"), (300, "300"), (600, "600 dpi")))):
+                                 ("dpi", "Resolution", tuple((v, f"{v} dpi" if v == SCAN_DPIS[-1] else str(v)) for v in SCAN_DPIS))):
             self.section(d, title)
             row = tk.Frame(d); row.pack(fill="x", padx=24)
             for v, t in opts:
@@ -7328,7 +7338,8 @@ class App(tk.Tk):
             try:
                 if files:
                     note.config(text="Making the pages\u2026"); self.update_idletasks()
-                    place(scan_pages(files, st["dpi"], st["tone"], straighten.get(), clean.get()))
+                    used = next((int(l[1]) for l in lines if l[0] == "DPI" and l[1].isdigit()), st["dpi"])
+                    place(scan_pages(files, used, st["tone"], straighten.get(), clean.get()))
                     st["count"] += len(files)
             except Exception as ex:
                 problem = f"The scanned pages could not be added: {ex}"
