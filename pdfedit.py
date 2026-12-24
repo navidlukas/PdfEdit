@@ -2943,14 +2943,33 @@ def _otsu(hist):
     return thr, (best / total / total) / var_all if var_all else 1.0
 
 BW_DPI = 300           # pictures of text are made black and white at (at least) this resolution: smooth letters
+BW_FAINT = 64          # light text (grey on white): this much darker than the paper next to it, it turns black too
+BW_NEAR = 16           # ... "next to it": within this many dots (at BW_DPI about 1.4 mm, a little more than a stroke)
+BW_TOWARDS = 0.7       # ... where between that ink and the paper the cut is (0: the ink, 1: the paper)
+
+def _faint_ink(im):
+    """Where light ink is (grey text, thin pale lines): dots darker than the cut between the darkest ink and the
+    paper near them (BW_TOWARDS the paper, as for the whole picture: soft edges stay with the letters), where
+    those two differ by at least BW_FAINT. 255 there, 0 elsewhere. Judged against the paper next to each letter,
+    so pale text next to black text keeps its whole strokes."""
+    from PIL import Image, ImageChops, ImageFilter
+    def near(f):                                       # the darkest / lightest within BW_NEAR (worked at half size)
+        out = im.filter(f(3)).reduce(2)
+        for _ in range(BW_NEAR // 2 - 1): out = out.filter(f(3))
+        return out.filter(ImageFilter.GaussianBlur(1)).resize(im.size, Image.BILINEAR)
+    ink, paper = near(ImageFilter.MinFilter), near(ImageFilter.MaxFilter)
+    darker = ImageChops.subtract(Image.blend(ink, paper, BW_TOWARDS), im).point(lambda v: 255 if v > 0 else 0)
+    clear = ImageChops.subtract(paper, ink).point(lambda v: 255 if v >= BW_FAINT else 0)
+    return ImageChops.multiply(darker, clear)
 
 def _bw_image(doc, xref, dpi=0):
     """Turn a greyscale picture black and white: scans and other pictures made of ink and paper (photographed
     ones too: their uneven light is evened out first) get a crisp threshold (like a photocopy); photos get
     fine dots so they stay recognisable. dpi: the picture's
     resolution on the page. A low-resolution picture of text is first enlarged smoothly to BW_DPI, so the
-    letters keep their smooth shapes and weight instead of turning into jagged steps."""
-    from PIL import Image
+    letters keep their smooth shapes and weight instead of turning into jagged steps. Light text keeps its
+    whole strokes next to dark text (_faint_ink)."""
+    from PIL import Image, ImageChops
     if doc.xref_get_key(xref, "ImageMask")[1] == "true": return
     pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha: pix = pymupdf.Pixmap(pix, 0)
@@ -2966,7 +2985,7 @@ def _bw_image(doc, xref, dpi=0):
             im = im.resize((round(im.width * f), round(im.height * f)), Image.LANCZOS)
         # the cut a little towards the paper, so soft letter edges stay with the letters (same weight)
         cut = thr + (255 - thr) * 0.12
-        bw = im.point(lambda v: 255 if v > cut else 0)
+        bw = ImageChops.subtract(im.point(lambda v: 255 if v > cut else 0), _faint_ink(im))   # (light text too)
     else:                                                   # a photo: dots
         bw = im.convert("1").convert("L")
     _set_image_pixels(doc, xref, bw, False, True)

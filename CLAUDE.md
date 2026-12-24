@@ -82,7 +82,8 @@
   The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n, short=True)`);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)
-  or Flate, whichever is smaller. Flatten to a size searches the levels from `BW_FROM_DPI` first (below it text pages
+  or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole
+  picture, plus `_faint_ink` for light text judged against the paper next to it (`BW_FAINT`, `BW_NEAR`, `BW_TOWARDS`). Flatten to a size searches the levels from `BW_FROM_DPI` first (below it text pages
   are 16 greys, which can be larger).
 - Mac (Apple silicon) uses the same `pdfedit.py`; Windows behaviour must stay exactly as it is. `MAC` flag;
   `DATA_DIR` (Mac: ~/Library/Application Support/PdfEdit; Windows: `APP_DIR`) holds passwords.txt, settings.json,
