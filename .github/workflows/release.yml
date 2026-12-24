@@ -47,6 +47,7 @@ jobs:
             echo "::error::No earlier release with a PdfEdit-*.zip to build from. Publish the first release by hand."
             exit 1
           fi
+          rm -f base/*-mac.zip                              # (the Windows zip only: the Mac one is built below)
           ls -l base
 
       - name: Build new zip
