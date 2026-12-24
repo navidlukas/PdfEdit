@@ -180,8 +180,10 @@ USING IT
     every picture as small as it can while it still looks the same: it tries stronger packing,
     compares each try with the original at the size the picture is shown (shapes and detail,
     flat colours, and smooth bars and gradients staying smooth, without bands or cloudy patches)
-    and keeps the strongest that looks the same. A picture that can't get smaller without
-    changing how it looks is left as it is.
+    and keeps the strongest that looks the same. Then each changed picture is checked once more
+    where it sits on its pages, with whatever covers it or shows through it: if it looks
+    different there, it goes back one step gentler until it looks the same. A picture that can't
+    get smaller without changing how it looks is left as it is.
     Scanned pages are compacted first (often a tenth of their size): the text stays sharp in black
     and white at the scan's resolution, while paper, shading and photos are kept at 150 dpi, and
     the colours of the ink are kept. Each compacted page is checked against the scan, and one that

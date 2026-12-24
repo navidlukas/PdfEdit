@@ -4128,28 +4128,34 @@ def apply_plan(doc, plan):
             if doc.xref_get_key(x, k)[0] != "null": drop_key(doc, x, k)
         if parms: doc.xref_set_key(x, "DecodeParms", parms)
 
+def restore_picture(doc, src, x):
+    """Picture x back as it is in src (a copy of doc from before apply_plan): its stream and how it is packed."""
+    doc.update_stream(x, src.xref_stream_raw(x), compress=False)
+    for k in ("Filter", "Width", "Height", "ColorSpace", "BitsPerComponent", "DecodeParms", "Decode", "SMaskInData", "Intent"):
+        t, v = src.xref_get_key(x, k)
+        if t != "null": doc.xref_set_key(x, k, v)
+        elif doc.xref_get_key(x, k)[0] != "null": drop_key(doc, x, k)
+
 # --- large documents: estimate from a sample, then process one picture / page at a time ---
 SAMPLE_SIZE = 12               # otherwise: pictures (or pages) tried per quality level
 SAFETY = 0.95                  # aim this much under the target when estimating from a sample
 MAX_RETRIES = 3
 
 def image_items(doc):
-    """Pictures that can be shrunk, without decoding them: (xref, shown dpi, stored size, pixels)."""
-    shown = {}
-    for page in doc:
+    """Pictures that can be shrunk, without decoding them: (xref, shown dpi, stored size, where it is shown:
+    [(page number, area on the page)])."""
+    places = {}
+    for i, page in enumerate(doc):
         for im in page.get_image_info(xrefs=True):
-            x = im.get("xref", 0)
-            if not x: continue
-            r = pymupdf.Rect(im["bbox"]); w_in, h_in = abs(r.width) / 72, abs(r.height) / 72
-            prev = shown.get(x)
-            shown[x] = (max(prev[0], w_in), max(prev[1], h_in)) if prev else (w_in, h_in)
+            if im.get("xref", 0): places.setdefault(im["xref"], []).append((i, pymupdf.Rect(im["bbox"]) & page.rect))
     out = []
-    for x, (w_in, h_in) in shown.items():
+    for x, at in places.items():
         try:
+            w_in, h_in = max(abs(r.width) for _, r in at) / 72, max(abs(r.height) for _, r in at) / 72
             if doc.xref_get_key(x, "ImageMask")[1] == "true" or w_in <= 0 or h_in <= 0: continue
             w, h = int(doc.xref_get_key(x, "Width")[1]), int(doc.xref_get_key(x, "Height")[1])
             if w < 64 or h < 64: continue
-            out.append((x, max(w / w_in, h / h_in), stored_length(doc, x), w * h))
+            out.append((x, max(w / w_in, h / h_in), stored_length(doc, x), at))
         except Exception:
             continue
     return out
@@ -4420,8 +4426,8 @@ def flatten_to_size_doc(doc, target, progress, min_dpi=0, password=None):
 
 def smart_level(img, src_dpi, old):
     """The smallest packing of a picture that still looks the same at the size it is shown (SAME_DPI): the
-    strongest of SHRINK_LEVELS that passes looks_same (searched by halves), if it saves at least 5%; else None
-    (also at once when even the strongest wouldn't save that)."""
+    strongest of SHRINK_LEVELS that passes looks_same (searched by halves), if it saves at least 5%, as (packed,
+    level); else None (also at once when even the strongest wouldn't save that)."""
     import io
     from PIL import Image
     if len(encode_image(img, src_dpi, *SHRINK_LEVELS[-1], "color")[0]) >= old * 0.95: return None   # (already small)
@@ -4431,9 +4437,9 @@ def smart_level(img, src_dpi, old):
     while lo <= hi:
         mid = (lo + hi) // 2
         enc = encode_image(img, src_dpi, *SHRINK_LEVELS[mid], "color")
-        if looks_same(img, Image.open(io.BytesIO(enc[0])), size): best, lo = enc, mid + 1
+        if looks_same(img, Image.open(io.BytesIO(enc[0])), size): best, lo = (enc, mid), mid + 1
         else: hi = mid - 1
-    return best if best and len(best[0]) < old * 0.95 else None
+    return best if best and len(best[0][0]) < old * 0.95 else None
 
 def _w_smart(args, doc=None):                             # (xref, shown dpi, stored size): here too, with doc
     try:
@@ -4444,7 +4450,9 @@ def _w_smart(args, doc=None):                             # (xref, shown dpi, st
 def shrink_smart(doc, progress=lambda text: None, password=None):
     """Shrink, one click: fonts and file structure packed (no change to the look); scanned pages compacted where
     they still look the same (MRC_SAME); every other picture packed as small as it can be while it looks the same
-    as before (smart_level), on several cores, or left as it is. Returns (size before, after, what was done)."""
+    as before (smart_level), on several cores, or left as it is. Then each changed picture is seen where it is on
+    its pages, before and after (so with what covers it or shows through it): one that looks different there goes
+    one level gentler until it looks the same, or back as it was. Returns (size before, after, what was done)."""
     before = pdf_size(doc, password)
     progress("Making fonts smaller\u2026")
     try: doc.subset_fonts()
@@ -4453,12 +4461,37 @@ def shrink_smart(doc, progress=lambda text: None, password=None):
     packed = compact_scans(doc, scans, progress) if scans else []
     layers = {im[0] for i in packed for im in doc[i].get_images(full=True)}   # (already packed: left as they are)
     items = [it for it in image_items(doc) if it[0] not in layers]
-    smaller = 0
+    src = pymupdf.open("pdf", doc.tobytes(no_new_id=True))   # (as it was: to compare with and to go back to)
+    if src.needs_pass: src.authenticate(password or "")
+    level = {}                                            # picture: the level it is packed at
     with Workers(doc, password, jobs=len(items), least=HEAVY_JOBS) as w:
         for k, ((x, dpi, old, _), enc) in enumerate(zip(items, w.map(_w_smart, lambda a: _w_smart(a, doc),
                                                                      [(x, dpi, old) for x, dpi, old, _ in items])), 1):
             progress(f"Pictures {k} / {len(items)}\u2026")
-            if enc: apply_plan(doc, {x: enc}); smaller += 1
+            if enc: apply_plan(doc, {x: enc[0]}); level[x] = enc[1]
+    from PIL import Image
+    def seen(d, i, r):                                    # how this area of page i looks
+        pix = d[i].get_pixmap(dpi=SAME_DPI, clip=r)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    shown = {x: (dpi, old, [(i, r) for i, r in at if not r.is_empty]) for x, dpi, old, at in items}
+    was = {}                                              # (page, area): how it looked before
+    def same(x):
+        for i, r in shown[x][2]:
+            k = (i, tuple(r))
+            if k not in was: was[k] = seen(src, i, r)
+            if not looks_same(was[k], seen(doc, i, r), was[k].size): return False
+        return True
+    todo = list(level)
+    while todo:
+        progress(f"Checking {len(todo)} picture{'s' if len(todo) != 1 else ''} on the pages\u2026")
+        todo = [x for x in todo if not same(x)]
+        for x in todo:                                    # (looks different on the page: gentler, or as it was)
+            level[x] -= 1
+            enc = encode_image(decode_image(src, x), shown[x][0], *SHRINK_LEVELS[level[x]], "color") if level[x] >= 0 else None
+            if enc and len(enc[0]) < shown[x][1] * 0.95: apply_plan(doc, {x: enc})
+            else: restore_picture(doc, src, x); del level[x]
+        todo = [x for x in todo if x in level]
+    smaller = len(level)
     done = [f"{len(packed)} scanned page{'s' if len(packed) != 1 else ''} compacted"] if packed else []
     if smaller: done.append(f"{smaller} of {len(items)} picture{'s' if len(items) != 1 else ''} smaller, each looking the same")
     elif items: done.append("pictures kept: any smaller would change how they look")

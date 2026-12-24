@@ -96,7 +96,8 @@
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Shrink (`shrink`): one click, no window (`shrink_smart`): fonts subset, scans compacted (`compact_scans`), then each
   other picture packed by `smart_level` (in `Workers`, `_w_smart`): the strongest of `SHRINK_LEVELS` that `looks_same`
-  as the original, else left as it is. `looks_same(orig, new, size)`: SSIM of the worst 1% of 8 x 8 squares
+  as the original, else left as it is; then each changed picture's areas on its pages (`image_items`' places) are
+  rendered before / after: one that doesn't look the same goes one level gentler, or back (`restore_picture`). `looks_same(orig, new, size)`: SSIM of the worst 1% of 8 x 8 squares
   (`SAME_SSIM`) at the shown size (`SAME_DPI`); calm squares' colour (`SAME_COLOUR`); smooth artwork without bands
   (`SAME_STEP`, judged at the new picture's own size). Flatten's limit uses `size_box` (KB / MB, the unit as
   `nice_size` would show the file; `SIZE_HINT`).
