@@ -1153,6 +1153,20 @@ def paper_name(w, h):
         if abs(a - pw) <= 2 and abs(b - ph) <= 2: return name
     return ""
 
+def page_info(page):
+    """What the top bar shows about a page ("A4", "Letter landscape" or its size in mm; the dpi of its pictures)
+    and its tooltip (the exact size; a scan's pixels)."""
+    w, h = page.rect.width, page.rect.height
+    mm = f"{w / 72 * 25.4:.0f} \u00d7 {h / 72 * 25.4:.0f} mm"
+    name = paper_name(w, h)
+    short, tip = (name + (" landscape" if w > h else "")) if name else mm, f"{mm} ({w / 72:.2f} \u00d7 {h / 72:.2f} in)"
+    dpi, scan = image_dpi(page)
+    if dpi: short += f"   \u00b7   {dpi} dpi"
+    if scan:
+        im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & page.rect))
+        tip += f"  \u00b7  scan {im['width']} \u00d7 {im['height']} pixels"
+    return short, tip
+
 def xmp_fields(xmp):
     """The useful fields of an XMP packet, as (label, value)."""
     out = []
@@ -5046,6 +5060,7 @@ class App(tk.Tk):
             try: self.attributes("-zoomed", True)                        # (Linux)
             except tk.TclError: pass
         self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
+        self.infos = {}                                    # page: (paper and dpi for the top bar, its tooltip)
         self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
@@ -5163,6 +5178,7 @@ class App(tk.Tk):
         self.zoom_cv.bind("<Leave>", lambda e: (self.zoom_cv.itemconfigure("zh", state="hidden"), self.hide_tip()))
         self.page_lbl = tk.Label(self.right, fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
         self.page_lbl.pack(side="right")
+        self.add_tip(self.page_lbl, lambda: self.doc and self.infos.get(self.current(), ("", ""))[1])
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
         self.status.pack(side="right", padx=(0, 14))
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
@@ -5629,7 +5645,7 @@ class App(tk.Tk):
             if self._anim_job: self.after_cancel(self._anim_job)
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
         if self.locked: self.unlock()                      # (Undo or another document: the locked picture may be gone)
-        self.imgs, self.spans, self.pics, self.tables = {}, {}, {}, {}; self.cv.delete("img"); self.draw()
+        self.imgs, self.spans, self.pics, self.tables, self.infos = {}, {}, {}, {}, {}; self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
@@ -5671,7 +5687,11 @@ class App(tk.Tk):
             else:
                 self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
         if self.edit: self.edit_follow()
-        self.page_lbl.config(text=f"Page {self.current() + 1} / {len(self.doc)}")
+        i = self.current()
+        if i not in self.infos:
+            try: self.infos[i] = page_info(self.doc[i])
+            except Exception: self.infos[i] = ("", "")
+        self.page_lbl.config(text=f"Page {i + 1} / {len(self.doc)}" + (f"   \u00b7   {self.infos[i][0]}" if self.infos[i][0] else ""))
         self.draw_zoom(f"{round(self.zoom / self.actual * 100)}%")
         if time.time() > self._note_until:               # don't hide a message that was just shown
             self.status.config(text="")
@@ -5814,7 +5834,7 @@ class App(tk.Tk):
     def page_changed(self, i):
         """Page i was edited: forget what was found on it and draw it again."""
         reset_cache()
-        for found in (self.imgs, self.spans, getattr(self, "pics", {}), getattr(self, "tables", {})): found.pop(i, None)
+        for found in (self.imgs, self.spans, getattr(self, "pics", {}), getattr(self, "tables", {}), self.infos): found.pop(i, None)
         self.cv.delete(f"img{i}"); self.show()
 
     def mouse_page(self, e):
@@ -6906,11 +6926,12 @@ class App(tk.Tk):
         else: b.config(bg=b.normal[0], fg=b.normal[1], font=self.ui_font, **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
 
     def add_tip(self, widget, text):
-        """Show text under the mouse once it has rested on widget for TIP_DELAY without moving."""
+        """Show text (or what the function text gives then) under the mouse once it has rested on widget for
+        TIP_DELAY without moving."""
         if not text: return
         def restart(e):
             if self.tip: return                            # already showing: moving inside keeps it
-            self.hide_tip(); self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(text))
+            self.hide_tip(); self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(text() if callable(text) else text))
         widget.bind("<Enter>", restart, add="+"); widget.bind("<Motion>", restart, add="+")
         widget.bind("<Leave>", lambda e: self.hide_tip(), add="+")
         widget.bind("<ButtonPress>", lambda e: self.hide_tip(), add="+")
@@ -6918,6 +6939,7 @@ class App(tk.Tk):
     def show_tip(self, text):
         """A small note just below the mouse pointer, in the chosen text size, kept on the screen."""
         self.hide_tip()
+        if not text: return
         t = self.tip = tk.Toplevel(self); t.withdraw(); t.overrideredirect(True)
         try: t.attributes("-topmost", True)
         except tk.TclError: pass

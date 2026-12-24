@@ -91,7 +91,8 @@
   Scanning and making the pages run in the background (`in_background` in `scan`: progress in the window, closing waits;
   the job never touches Tk).
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
-  The top bar: File, Open, Save, Print, then Undo / Redo. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
+  The top bar: File, Open, Save, Print, then Undo / Redo; the page label adds `page_info` (paper, dpi; tooltip: exact size,
+  a scan's pixels), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink / Downsample `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink / Downsample's `encode_image`): `g4_pack` (CCITT Group 4)
   or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole
