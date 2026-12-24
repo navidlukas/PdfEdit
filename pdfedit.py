@@ -2380,12 +2380,21 @@ SCAN_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $dm = New-Object -ComObject WIA.DeviceManager
-if ($env:PDFEDIT_SCAN -eq 'list') {
-  foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1) { "SCANNER`t" + $d.DeviceID + "`t" + $d.Properties.Item('Name').Value } }
+function Prop($props, $id) { foreach ($p in $props) { if ($p.PropertyID -eq $id) { return $p } } }
+if ($env:PDFEDIT_SCAN -eq 'list') {                # each scanner: its resolutions and sources (glass, feeder, both sides)
+  foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1) {
+    $dpis, $caps = "", 2
+    try {
+      $dev = $d.Connect(); $p = Prop $dev.Items.Item(1).Properties 6147
+      if ($p -and $p.SubType -eq 2) { $dpis = ($p.SubTypeValues | ForEach-Object { $_ }) -join "," }
+      $p = Prop $dev.Properties 3086; if ($p) { $caps = $p.Value }
+    } catch {}
+    "SCANNER`t" + $d.DeviceID + "`t" + $d.Properties.Item('Name').Value + "`t" + $dpis + "`t" + $caps
+  } }
   exit
 }
 function Set-Prop($props, $id, $value) {          # (a setting the scanner doesn't have is left alone)
-  foreach ($p in $props) { if ($p.PropertyID -eq $id) { try { $p.Value = $value } catch {} ; return } }
+  $p = Prop $props $id; if ($p) { try { $p.Value = $value } catch {} }
 }
 $info = $null
 foreach ($d in $dm.DeviceInfos) { if ($d.DeviceID -eq $env:PDFEDIT_DEVICE) { $info = $d } }
@@ -2398,9 +2407,11 @@ $item = $dev.Items.Item(1)
 Set-Prop $item.Properties 6146 ([int]$env:PDFEDIT_INTENT)   # colour / greyscale
 Set-Prop $item.Properties 6147 ([int]$env:PDFEDIT_DPI)
 Set-Prop $item.Properties 6148 ([int]$env:PDFEDIT_DPI)
+$format = '{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}'      # BMP, which every scanner gives, or the scanner's own choice
+$p = Prop $item.Properties 4105; if ($p -and $p.Value) { $format = $p.Value }
 $n = 0
 while ($true) {
-  try { $img = $item.Transfer('{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}') }   # (as PNG)
+  try { $img = $item.Transfer($format) }
   catch {
     $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }   # (PowerShell wraps the scanner's error)
     if ($e.HResult -eq -2145320957) {                  # 0x80210003: no (more) paper in the feeder
@@ -5289,6 +5300,14 @@ class App(tk.Tk):
         b.no_style = True; b.pack(side="left", padx=(0, 6)); self.paint_chip(b, False)
         return b
 
+    def paint_choices(self, chips, st, off):
+        """Rows of choice buttons {(key, value): button}: the chosen one (st[key]) marked, what off(key, value) says
+        the device can't do greyed out (Print, Scan)."""
+        for (k, v), b in chips.items():
+            no = off(k, v)
+            b.config(state="disabled" if no else "normal"); self.paint_chip(b, st[k] == v)
+            if no: b.config(fg="#BBB")
+
     def paint_chip(self, b, on):
         b.config(font=self.ui_bold if on else self.ui_font, bg=HOVER_BG if on else "white", fg=DIALOG_COLOR if on else TEXT,
                  highlightbackground=DIALOG_COLOR if on else BORDER)
@@ -7215,11 +7234,13 @@ class App(tk.Tk):
         self.config(cursor="watch"); self.update_idletasks()
         try: found = [l[1:] for l in run_scan(scan="list")[1] if l[0] == "SCANNER" and len(l) >= 3]
         finally: self.config(cursor="")
+        can = {f[0]: ([int(v) for v in f[2].split(",") if v.isdigit()] if len(f) > 3 else [],      # resolutions,
+                      int(f[3]) if len(f) > 3 and f[3].isdigit() else 7) for f in found}          # sources (WIA flags; 7: all)
         if not found:
             return self.info("Scan", "No scanner found. Is it switched on and connected? (Windows lists them in "
                                      "Settings > Bluetooth & devices > Printers & scanners.)")
         saved = load_settings().get("scan", {})
-        names = dict(found)
+        names = {f[0]: f[1] for f in found}
         st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
               "source": saved.get("source", "glass"), "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
               "pos": None, "kept": None, "count": 0}
@@ -7234,15 +7255,19 @@ class App(tk.Tk):
         menu = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
                        activeforeground=DIALOG_COLOR)
         d.bind("<Destroy>", lambda e: e.widget is d and menu.destroy(), add="+")
+        def off(k, v):                                     # what this scanner can't do: greyed out
+            dpis, caps = can[st["device"]]
+            return k == "dpi" and bool(dpis) and v not in dpis or k == "source" and caps & SCAN_SOURCES[v] != SCAN_SOURCES[v]
         def set_device():
             st["device"] = which.get(); pick.config(text=names[st["device"]] + "   \u25be")
-        for dev, name in found: menu.add_radiobutton(label=name, value=dev, variable=which, command=set_device)
+            dpis, caps = can[st["device"]]
+            if dpis and st["dpi"] not in dpis: st["dpi"] = max([v for v in dpis if v <= st["dpi"]] or dpis[:1])
+            if off("source", st["source"]): st["source"] = "glass" if caps & 2 else "feeder"
+            if chips: self.paint_choices(chips, st, off)
+        for dev, name, *_ in found: menu.add_radiobutton(label=name, value=dev, variable=which, command=set_device)
         pick.bind("<Button-1>", lambda e: menu.tk_popup(pick.winfo_rootx(), pick.winfo_rooty() + pick.winfo_height()))
-        set_device()
         chips = {}
-        def choose(key, value):
-            st[key] = value
-            for (k, v), b in chips.items(): self.paint_chip(b, st[k] == v)
+        def choose(key, value): st[key] = value; self.paint_choices(chips, st, off)
         for key, title, opts in (("source", "Source", (("glass", "Glass"), ("feeder", "Feeder"), ("duplex", "Feeder, both sides"))),
                                  ("tone", "Colour", (("colour", "Colour"), ("grey", "Greyscale"), ("bw", "Black & white"))),
                                  ("dpi", "Resolution", ((150, "150"), (200, "200"), (300, "300"), (600, "600 dpi")))):
@@ -7250,7 +7275,7 @@ class App(tk.Tk):
             row = tk.Frame(d); row.pack(fill="x", padx=24)
             for v, t in opts:
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
-        choose("source", st["source"])
+        set_device()
         self.section(d, "Then")
         straighten, clean = tk.BooleanVar(d, value=saved.get("straighten", True)), tk.BooleanVar(d, value=saved.get("clean", True))
         tk.Checkbutton(d, text="Straighten crooked pages (Deskew)", variable=straighten, anchor="w").pack(fill="x", padx=24)
@@ -7371,10 +7396,8 @@ class App(tk.Tk):
             for v, t in opts:
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         def paint():                                       # (what the printer can't do: greyed out)
-            for (k, v), b in chips.items():
-                off = (k, v) == ("tone", "colour") and not st["info"]["colour"] or (k, v) == ("duplex", True) and not st["info"]["duplex"]
-                b.config(state="disabled" if off else "normal"); self.paint_chip(b, st[k] == v)
-                if off: b.config(fg="#BBB")
+            self.paint_choices(chips, st, lambda k, v: (k, v) == ("tone", "colour") and not st["info"]["colour"] or
+                                                       (k, v) == ("duplex", True) and not st["info"]["duplex"])
         # the page as it comes out on the paper
         right = tk.Frame(body, bg=SOFT_BG); right.no_theme = True
         right.pack(side="left", fill="both", expand=True, padx=(8, 24), pady=(22, 0))
