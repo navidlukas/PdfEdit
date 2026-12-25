@@ -78,6 +78,8 @@
   Export), Security (Flatten, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
+- A tool opens the panel (or asks) only when there is something to set or choose; otherwise it is done at once and
+  Undo takes it back (Greyscale / Black & White / Auto Enhance on a picture, page tools on a one-page PDF, Unlock, Sanitize).
 - The owner often asks for a mock-up first: show it before changing the app.
 - Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
   in the printable area for Fit / Actual / Shrink, `turned` for landscape, `print_landscape` for Auto). `printers`,

@@ -5192,8 +5192,8 @@ TIPS = {
     "Blend": "Make stamps and signatures look part of the page: as ink, with the text under them showing through "
              "(High), or the whole page as one picture: Medium, Low or Very low.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
-    "Greyscale": "Turn text, drawings and pictures into shades of grey: see it on the page first, then this page or all pages.",
-    "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: see it on the page first, then this page or all pages.",
+    "Greyscale": "Turn text, drawings and pictures into shades of grey. With several pages: see it on the page first, then this page or all pages.",
+    "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy. With several pages: see it on the page first, then this page or all pages.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete and Export.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
@@ -5769,10 +5769,6 @@ class App(tk.Tk):
         if not self.doc: return
         if not self.protected():
             return self.say("This PDF has no password or restrictions")
-        what = "the password and all restrictions" if self.password else "all restrictions (printing, copying, editing ...)"
-        if not self.ask_yes_no("Remove security", f"Remove {what} from {os.path.basename(self.path)}?\n\n"
-                                   "The next Save writes the PDF without any protection.\nYou can still Undo until you save.", parent=self):
-            return
         pos = self.cv.yview()[0]
         self.checkpoint()
         plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)   # same content, no encryption
@@ -5784,18 +5780,11 @@ class App(tk.Tk):
         """Remove all metadata (document info, XMP, file ID, application data); the next Save writes the
         PDF without it. Can be undone until you save."""
         if not self.doc: return
-        found = metadata_found(self.doc)
-        if not found:
+        if not metadata_found(self.doc):
             return self.say("This PDF has no metadata to remove")
-        if not self.ask_yes_no("Sanitize", f"Remove all metadata from {os.path.basename(self.path)}?\n\n"
-                                   + "\n".join("\u2022 " + f for f in found)
-                                   + ("" if self.doc.metadata.get("encryption") else
-                                      "\n\u2022 File ID (replaced by a random one, so copies can't be matched)") +
-                                   "\n\nThe next Save writes the PDF without it.\nYou can still Undo until you save.", parent=self):
-            return
         self.checkpoint()
         sanitize(self.doc)
-        self.say("Sanitized: Save to write the PDF without metadata   (Undo to revert)")
+        self.say("Sanitized: all hidden document information removed. Save to write the PDF without it   (Undo to revert)")
 
     def ask_password(self, name, doc, owner=None):
         """Ask for the password of a protected PDF until it is right; returns it, or None if cancelled."""
@@ -8016,9 +8005,10 @@ class App(tk.Tk):
                     "Black & White": "Picture changed to black and white."}
 
     def picture_tool(self, kind, i=None, pic=None):
-        """Auto Enhance, Contrast, Brightness, Greyscale or Black & White, in the panel with the change shown on the
-        page: on one picture (pic on page i, from its right-click menu), on the scans of the pages chosen (a scan
-        right-clicked) or on whole pages (Greyscale, Black & White in the tool panel: text and drawings too)."""
+        """Auto Enhance, Contrast, Brightness, Greyscale or Black & White: on one picture (pic on page i, from its
+        right-click menu), on the scans of the pages chosen (a scan right-clicked) or on whole pages (Greyscale,
+        Black & White in the tool panel: text and drawings too). Contrast and Brightness, and the pages choice of a
+        longer document, open in the panel with the change shown on the page; with nothing to set, done at once."""
         if not self.tool_ready(): return
         doc, tones = self.doc, kind in ("Contrast", "Brightness")
         scans = bool(pic) and covers_page(doc[i], pic)
@@ -8077,6 +8067,7 @@ class App(tk.Tk):
                               job, pages, "no scan.",
                               {"Greyscale": "converted to greyscale", "Black & White": "converted to black and white",
                                "Auto Enhance": "enhanced"}.get(kind, f"{kind.lower()} changed"))
+        if not tones and (pic or len(doc) == 1): return apply([i])   # (nothing to set or choose: done at once, Undo)
         self.edit_panel(kind, sub, i, build, run, apply, pic=pic, pages=not pic)
 
     def run_on_pages(self, title, fail, job, pages, nothing, what):
@@ -8343,8 +8334,9 @@ class App(tk.Tk):
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def clean_background(self, i=None):
-        """Clean Background, in the panel (from the tool panel, or a scan's right-click menu on page i): scanned
-        pages get pure white paper without specks; the page shows it first; this page, all pages or the pages typed."""
+        """Clean Background (from the tool panel, or a scan's right-click menu on page i): scanned pages get pure
+        white paper without specks; in the panel (the page shows it first; this page, all pages or the pages typed),
+        or at once for a one-page PDF."""
         if not self.tool_ready(): return
         def build(body, changed):
             tk.Label(body, text="For scanned pages: yellowish or grey paper becomes pure white and dots and specks go. "
@@ -8352,12 +8344,11 @@ class App(tk.Tk):
             tk.Label(body, text="The page shows the result. Hold the button below to see it as it was.", fg="#777",
                      anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
         i = self.current() if i is None else i
+        def apply(pages): self.run_on_pages("Clean Background", "Could not clean the background", clean_background, pages,
+                                            "no scanned background: nothing to clean.", "cleaned: white background, specks removed")
+        if len(self.doc) == 1: return apply([i])              # (no pages to choose: done at once, Undo)
         self.edit_panel("Clean Background", f"Page {i + 1}", i, build,
-                        lambda d, k, x: clean_background(d, [k], lambda text: None),
-                        lambda pages: self.run_on_pages("Clean Background", "Could not clean the background",
-                                                        clean_background, pages, "no scanned background: nothing to clean.",
-                                                        "cleaned: white background, specks removed"),
-                        pages=True, main="Clean")
+                        lambda d, k, x: clean_background(d, [k], lambda text: None), apply, pages=True, main="Clean")
 
     BLEND_NOTES = {"High": "Stamps and signatures become ink on the page: no box round them, and the text under them "
                            "shows through. Text stays sharp and searchable.",

@@ -65,11 +65,12 @@ USING IT
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
     Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
-    and Hue: these open in the tool panel (see "Tools in the panel" under WHOLE DOCUMENT AND PICTURE
-    TOOLS) for just this picture, which gets a dashed frame; the page shows the change before you
-    apply it. Right-click a scan and they work on the scans of this page, all pages or the pages
-    you type, and Clean Background is there too. These tools are only in the right-click menu,
-    so they are clearly for pictures.
+    and Hue, for just this picture. A tool with nothing to set (Greyscale, Black & White, Auto
+    Enhance) is done at once: Undo if you don't like it. The others open in the tool panel (see
+    "Tools in the panel" under WHOLE DOCUMENT AND PICTURE TOOLS), where the picture gets a dashed
+    frame and the page shows the change before you apply it. Right-click a scan in a longer PDF and
+    they work on the scans of this page, all pages or the pages you type, and Clean Background is
+    there too. These tools are only in the right-click menu, so they are clearly for pictures.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature; the page behind it shows through. Strength (Gentle - Strong) sets how much is
     removed; click the picture on the page on its background to remove a particular colour instead
@@ -165,8 +166,10 @@ USING IT
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay.
-  - Tools in the panel: Greyscale, Black & White, Clean Background and the picture tools of the
-    right-click menu open in the tool panel, which widens to about a third of the window (more with a larger File > Text
+  - Tools in the panel: a tool opens in the panel only when there is something to set or choose
+    (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
+    and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it
+    back. The panel which widens to about a third of the window (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
     with the original" to see it as it was. Pages (whole pages, or a scan right-clicked): this
@@ -206,8 +209,8 @@ USING IT
     result to a file size in KB or MB. Black-and-white pages are packed as scanners and fax machines
     do (CCITT Group 4) when that is smaller. A PDF made from text usually gets bigger when
     flattened: each page becomes a picture.
-  - Unlock: removes the password and all restrictions when you save.
-  - Sanitize: removes all hidden document information when you save: title, author, dates,
+  - Unlock: removes the password and all restrictions when you save (no question: Undo until then).
+  - Sanitize (no question: Undo until you save): removes all hidden document information when you save: title, author, dates,
     program names, XMP data and the file ID.
 
 
