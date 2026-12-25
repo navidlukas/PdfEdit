@@ -106,7 +106,9 @@
   (`SAME_SSIM`) at the shown size (`SAME_DPI`); calm squares' colour (`SAME_COLOUR`); smooth artwork without bands
   (`SAME_STEP`, judged at the new picture's own size). Flatten's limit uses `size_box` (KB / MB, the unit as
   `nice_size` would show the file; `SIZE_HINT`).
-- Blend (`blend`, panel): `blend_pages(doc, pages, level)`: each page one picture at a share of `picture_dpi` (the real
+- Blend (`blend`, panel): `blend_pages(doc, pages, level)`: `draw_as_ink` first (each stamp / signature, ink on light
+  paper by `_ink_on_paper`, not scans: its picture moved with `xref_copy` to a new object, its own a Form drawing it with
+  /BM /Multiply, as real ink crosses print), then each page one picture at a share of `picture_dpi` (the real
   document's, also for the preview copy), blurred, grain, JPEG (`BLEND_LEVELS`: High, Medium, Low, Very low). It never
   touches backgrounds: the owner removes them with Remove Background, whose strength he chooses.
 - Compact scans (`compact_scans`; Shrink, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into

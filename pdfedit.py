@@ -3861,13 +3861,51 @@ def stored_length(doc, xref):
     except ValueError: return len(doc.xref_stream_raw(xref) or b"")
 
 # ---------- Blend: stamps and signatures as if part of the page ----------
-# Each page becomes one picture at the sharpness of its stamps and signatures (or coarser), softened and with a
-# little grain, so text, stamps and signatures look as one: none sharper than the rest. Backgrounds are left as they
-# are (Remove Background takes them away, with the strength chosen).
+# Stamps and signatures are drawn as real ink is, multiplied with the page under them: where they cross text both
+# stay visible, darker, and neither covers the other (on paper nothing is "on top"). Then each page becomes one
+# picture at their sharpness (or coarser), softened and with a little grain, so text, stamps and signatures look
+# as one. Backgrounds are left as they are (Remove Background takes them away, with the strength chosen).
 BLEND_LEVELS = {"High": (1.0, 150, 88, 0.2, 0.01),  # level: (share of the pictures' dpi, least dpi, JPEG quality, blur, grain)
                 "Medium": (1.0, 150, 75, 0.4, 0.02),
                 "Low": (0.75, 110, 40, 0.5, 0.04),
                 "Very low": (0.55, 85, 25, 0.8, 0.07)}
+
+BLEND_PAPER = 0.5       # a picture is ink on paper when this share of it is within BLEND_NEAR of its paper tone
+BLEND_NEAR = 30
+
+def _ink_on_paper(im):
+    """True for a stamp or signature: ink on light paper (not a photo or a logo on a coloured ground, which
+    multiplying would tint)."""
+    hist = im.convert("L").histogram(); total = sum(hist); acc, paper = 0, 255
+    for v in range(255, -1, -1):                           # the paper: the tone the lightest 40% reach
+        acc += hist[v]
+        if acc >= total * 0.4: paper = v; break
+    return paper >= 170 and sum(hist[paper - BLEND_NEAR:]) >= BLEND_PAPER * total
+
+def draw_as_ink(doc, pages):
+    """Each stamp and signature on these pages (0-based; not whole-page scans) drawn as ink is: multiplied with
+    the page under it. Its picture, background and see-through parts included, stays as it is: it moves to a new
+    object, and its own becomes a drawing of it in its square (so the page draws it where and when it did)."""
+    from PIL import Image
+    done = set()
+    for i in pages:
+        page = doc[i]
+        for x, *_ in page.get_images(full=True):
+            if x in done or doc.xref_get_key(x, "Subtype")[1] != "/Image" or doc.xref_get_key(x, "ImageMask")[1] == "true": continue
+            rects = page.get_image_rects(x)                 # (a whole-page scan stays a scan)
+            if not rects or max(abs(r) for r in rects) > SCAN_COVER * abs(page.rect): continue
+            got = picture_pixels(doc, x)
+            if not got: continue
+            im = got[0].convert("RGB")
+            kind, val = doc.xref_get_key(x, "SMask")       # (judged as seen: see-through parts on white)
+            if kind == "xref" and (alpha := picture_pixels(doc, int(val.split()[0]))):
+                im = Image.composite(im, Image.new("RGB", im.size, "white"), alpha[0].convert("L").resize(im.size))
+            if not _ink_on_paper(im): continue
+            done.add(x)
+            pic = doc.get_new_xref(); doc.update_object(pic, "<<>>"); doc.xref_copy(x, pic)   # (packing kept)
+            doc.update_object(x, f"<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ExtGState<</M<</BM/Multiply>>>>"
+                                 f"/XObject<</I {pic} 0 R>>>>>>")
+            doc.update_stream(x, b"/M gs /I Do")
 
 def picture_dpi(doc, pages):
     """The lowest resolution of the pictures placed on these pages (not whole-page scans), or None."""
@@ -3876,12 +3914,13 @@ def picture_dpi(doc, pages):
     return min(dpis) if dpis else None
 
 def blend_pages(doc, pages, level, dpi=None, progress=lambda text: None):
-    """Blend at level (BLEND_LEVELS) on these pages (0-based): each page one picture (as Flatten), matched to its
-    stamps and signatures. dpi: the pictures' resolution (from the document itself when a preview copy has them
-    smaller)."""
+    """Blend at level (BLEND_LEVELS) on these pages (0-based): stamps and signatures drawn as ink, then each page
+    one picture (as Flatten), matched to them. dpi: the pictures' resolution (from the document itself when a
+    preview copy has them smaller)."""
     from PIL import Image, ImageFilter
     share, least, quality, blur, grain = BLEND_LEVELS[level]
     res = max(least, min(250, round((dpi or picture_dpi(doc, pages) or 200) * share)))
+    draw_as_ink(doc, pages)
     for n, i in enumerate(pages, 1):
         progress(f"Page {n} / {len(pages)}\u2026")
         page = doc[i]; r = page.rect
