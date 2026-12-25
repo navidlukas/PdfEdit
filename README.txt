@@ -139,11 +139,11 @@ USING IT
     turned into shapes, and big pale slanted text like DRAFT. Choose the pages like in Delete:
     one page (3), a range (3-7), several (1, 4, 7-9), or all of them. A watermark that is part of
     a scanned picture can't be removed this way: use Smart Erase.
-  - Blend: makes added stamps and signatures look part of the page. High: their paper (white,
-    grey or see-through) disappears and they are drawn as ink, so the text under them shows
-    through; text stays sharp and searchable. Medium, Low and Very low: each page also becomes one
-    picture, as sharp as its stamps (Medium) or coarser, like a photocopy (Low) or a fax (Very
-    low); text can no longer be selected. Photos and scanned pages are left as they are by High.
+  - Blend: makes added stamps and signatures look part of the page: each page becomes one picture
+    at their sharpness, so text, stamps and signatures look as one. High is barely softened,
+    Medium like a good scan, Low like a photocopy, Very low like a fax. Text can no longer be
+    selected. Their backgrounds are left as they are: to take one away, right-click the stamp or
+    signature and use Remove Background, where you choose the strength.
 
   PAGE
   - Rotate Left / Rotate Right: turn the current page a quarter turn.

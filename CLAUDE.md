@@ -106,10 +106,9 @@
   (`SAME_SSIM`) at the shown size (`SAME_DPI`); calm squares' colour (`SAME_COLOUR`); smooth artwork without bands
   (`SAME_STEP`, judged at the new picture's own size). Flatten's limit uses `size_box` (KB / MB, the unit as
   `nice_size` would show the file; `SIZE_HINT`).
-- Blend (`blend`, panel): `blend_pages(doc, pages, level)`; `blend_pictures` (High): each stamp / signature (ink on light
-  paper: `_ink_on_paper`, `BLEND_PAPER`; not scans, photos or already blended) gets white paper and its picture becomes
-  a Form drawing it with /BM /Multiply (as `_store_mrc`). Medium / Low / Very low (`BLEND_LEVELS`): each page also
-  one picture at a share of `picture_dpi` (the real document's, also for the preview copy), blurred, grain, JPEG.
+- Blend (`blend`, panel): `blend_pages(doc, pages, level)`: each page one picture at a share of `picture_dpi` (the real
+  document's, also for the preview copy), blurred, grain, JPEG (`BLEND_LEVELS`: High, Medium, Low, Very low). It never
+  touches backgrounds: the owner removes them with Remove Background, whose strength he chooses.
 - Compact scans (`compact_scans`; Shrink, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
   ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
   the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs

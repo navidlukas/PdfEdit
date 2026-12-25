@@ -3861,55 +3861,13 @@ def stored_length(doc, xref):
     except ValueError: return len(doc.xref_stream_raw(xref) or b"")
 
 # ---------- Blend: stamps and signatures as if part of the page ----------
-# High: each stamp or signature (a picture of ink on paper, not a whole-page scan) gets pure white paper and is
-# drawn multiplied, as ink is: the text under it shows through, no box round it, the page stays sharp text.
-# Medium, Low, Very low: also the whole page as one picture, at the pictures' own sharpness or coarser.
-BLEND_LEVELS = {"High": None,                       # level: (share of the pictures' dpi, least dpi, JPEG quality, blur, grain)
+# Each page becomes one picture at the sharpness of its stamps and signatures (or coarser), softened and with a
+# little grain, so text, stamps and signatures look as one: none sharper than the rest. Backgrounds are left as they
+# are (Remove Background takes them away, with the strength chosen).
+BLEND_LEVELS = {"High": (1.0, 150, 88, 0.2, 0.01),  # level: (share of the pictures' dpi, least dpi, JPEG quality, blur, grain)
                 "Medium": (1.0, 150, 75, 0.4, 0.02),
                 "Low": (0.75, 110, 40, 0.5, 0.04),
                 "Very low": (0.55, 85, 25, 0.8, 0.07)}
-BLEND_PAPER = 0.5       # a picture is ink on paper when this share of it is within BLEND_NEAR of its paper tone
-BLEND_NEAR = 30
-
-def _ink_on_paper(im):
-    """A stamp or signature with its paper pure white (multiplying by white changes nothing), or None for a
-    picture that isn't ink on light paper (a photo)."""
-    g = im.convert("L"); hist = g.histogram(); total = sum(hist); acc, paper = 0, 255
-    for v in range(255, -1, -1):                           # the paper: the tone the lightest 40% reach
-        acc += hist[v]
-        if acc >= total * 0.4: paper = v; break
-    if paper < 170 or sum(hist[max(0, paper - BLEND_NEAR):]) < BLEND_PAPER * total: return None
-    k = 255 / paper
-    return im.convert("RGB").point(lambda v: 255 if v * k >= 246 else round(v * k))
-
-def blend_pictures(doc, pages):
-    """High Blend on these pages (0-based): each stamp or signature drawn as ink on the page. The picture becomes a
-    drawing of the cleaned one in its square, multiplied, so the page draws it where and when it did. Returns
-    the pages with none."""
-    from PIL import Image
-    done, changed = set(), set()
-    for i in pages:
-        page = doc[i]
-        for x, *_, holder in page.get_images(full=True):
-            if holder and "/BM/Multiply" in doc.xref_object(holder, compressed=True): continue   # (blended already)
-            rects = page.get_image_rects(x)
-            if x in done: changed.add(i); continue
-            if not rects or max(abs(r) for r in rects) > SCAN_COVER * abs(page.rect) or \
-               doc.xref_get_key(x, "ImageMask")[1] == "true" or doc.xref_get_key(x, "Mask")[0] != "null": continue
-            got = picture_pixels(doc, x)
-            if not got: continue
-            im = got[0]
-            kind, val = doc.xref_get_key(x, "SMask")       # see-through parts (a PNG stamp): white
-            if kind == "xref" and (alpha := picture_pixels(doc, int(val.split()[0]))):
-                im = Image.composite(im.convert("RGB"), Image.new("RGB", im.size, "white"), alpha[0].convert("L").resize(im.size))
-            im = _ink_on_paper(im)
-            if im is None: continue
-            done.add(x); changed.add(i)
-            ink = image_object(doc, im.width, im.height, 8, "/ColorSpace/DeviceRGB", "/DCTDecode", jpeg_bytes(im, 90))
-            doc.update_object(x, f"<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ExtGState<</M<</BM/Multiply>>>>"
-                                 f"/XObject<</I {ink} 0 R>>>>>>")
-            doc.update_stream(x, b"/M gs /I Do")
-    return [i for i in pages if i not in changed]
 
 def picture_dpi(doc, pages):
     """The lowest resolution of the pictures placed on these pages (not whole-page scans), or None."""
@@ -3918,12 +3876,10 @@ def picture_dpi(doc, pages):
     return min(dpis) if dpis else None
 
 def blend_pages(doc, pages, level, dpi=None, progress=lambda text: None):
-    """Blend at level (BLEND_LEVELS) on these pages (0-based). dpi: the pictures' resolution (from the document
-    itself when a preview copy has them smaller). High returns the pages with no stamp or signature; the others
-    make every page one picture (as Flatten) and return none."""
+    """Blend at level (BLEND_LEVELS) on these pages (0-based): each page one picture (as Flatten), matched to its
+    stamps and signatures. dpi: the pictures' resolution (from the document itself when a preview copy has them
+    smaller)."""
     from PIL import Image, ImageFilter
-    left = blend_pictures(doc, pages)
-    if not BLEND_LEVELS[level]: return left
     share, least, quality, blur, grain = BLEND_LEVELS[level]
     res = max(least, min(250, round((dpi or picture_dpi(doc, pages) or 200) * share)))
     for n, i in enumerate(pages, 1):
@@ -5213,8 +5169,8 @@ TIPS = {
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
-    "Blend": "Make stamps and signatures look part of the page: as ink, with the text under them showing through "
-             "(High), or the whole page as one picture: Medium, Low or Very low.",
+    "Blend": "Make stamps and signatures look part of the page: the whole page becomes one picture at their sharpness "
+             "(High, Medium, Low, Very low). To take away a stamp's or signature's background, right-click it: Remove Background.",
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey. With several pages: see it on the page first, then this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy. With several pages: see it on the page first, then this page or all pages.",
@@ -8405,16 +8361,15 @@ class App(tk.Tk):
         self.edit_panel("Clean Background", f"Page {i + 1}", i, build,
                         lambda d, k, x: clean_background(d, [k], lambda text: None), apply, pages=True, main="Clean")
 
-    BLEND_NOTES = {"High": "Stamps and signatures become ink on the page: no box round them, and the text under them "
-                           "shows through. Text stays sharp and searchable.",
-                   "Medium": "As High, and each page becomes one picture as sharp as its stamps, like a good scan. "
-                             "Text can no longer be selected (as Flatten).",
-                   "Low": "As Medium, coarser and softer, like a photocopy.",
-                   "Very low": "As Medium, rough and grainy, like a fax or a copy of a copy."}
+    BLEND_NOTES = {"High": "Each page becomes one picture as sharp as its stamps and signatures, barely softened, "
+                           "so they look part of the page. Text can no longer be selected (as Flatten).",
+                   "Medium": "As High, a little softer, like a good scan.",
+                   "Low": "Coarser and softer, like a photocopy.",
+                   "Very low": "Rough and grainy, like a fax or a copy of a copy."}
 
     def blend(self):
-        """Blend, in the panel: stamps and signatures drawn as ink on the page (High), or also each page as one
-        picture matched to them (Medium, Low, Very low); the page shows it first; this page, all or those typed."""
+        """Blend, in the panel: each page one picture matched to its stamps and signatures, at the level chosen; the
+        page shows it first; this page, all or those typed."""
         if not self.tool_ready(): return
         st = {"level": "High"}
         def build(body, changed):
@@ -8432,7 +8387,7 @@ class App(tk.Tk):
                         lambda d, k, x: blend_pages(d, [k], st["level"], picture_dpi(self.doc, [self.edit.i])),
                         lambda pages: self.run_on_pages("Blend", "Could not blend",
                                                         lambda doc, pg, progress: blend_pages(doc, pg, st["level"], progress=progress),
-                                                        pages, "no stamp or signature to blend.", f"blended ({st['level']})"),
+                                                        pages, "", f"blended ({st['level']})"),
                         pages=True, main="Blend")
 
     TONE_MARKS = {"Contrast": ((-100, "Less"), (0, "As it is"), (100, "More")),
