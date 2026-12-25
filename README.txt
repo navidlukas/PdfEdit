@@ -169,7 +169,7 @@ USING IT
   - Tools in the panel: a tool opens in the panel only when there is something to set or choose
     (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
     and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it
-    back. The panel which widens to about a third of the window (more with a larger File > Text
+    back. The panel widens to about a third of the window (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
     with the original" to see it as it was. Pages (whole pages, or a scan right-clicked): this
