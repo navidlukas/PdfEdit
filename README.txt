@@ -166,7 +166,7 @@ USING IT
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay, also light grey print such as a footer or small print (it is crisp, where
-    shadows and smudges are soft).
+    shadows and smudges are soft). The grain of rough paper goes too.
   - Tools in the panel: a tool opens in the panel only when there is something to set or choose
     (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
     and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it
@@ -185,7 +185,9 @@ USING IT
   - Greyscale: text, drawings and pictures become shades of grey (right-click: just the picture).
   - Black & White (right-click: just the picture): text and lines become pure black on white, pictures black and white - scans
     like a crisp photocopy, photos as fine dots (like a newspaper photo), with any text on them
-    kept crisp. Light grey text turns solid black too, also next to dark text. Files get much
+    kept crisp. Light grey text turns solid black too, also next to dark text. A scan's paper is
+    cleaned first (as Clean Background), so its grain and specks don't turn into black dots and
+    light stamps stay whole. Files get much
     smaller, except with photos (fine dots take more room).
   - Shrink: one click, no questions. Fonts and file structure are compacted, then PdfEdit makes
     every picture as small as it can while it still looks the same: it tries stronger packing,

@@ -1012,14 +1012,15 @@ def _missing(obj):
     return obj is None or not obj.m_internal or mupdf.pdf_is_null(obj)
 
 def drop_key(doc, xref, key):
-    """Delete a key from a dictionary (xref -1 = the trailer). Falls back to setting it to null,
-    which the PDF standard treats the same as a missing key."""
+    """Delete a key from a dictionary (xref -1 = the trailer). Falls back to setting it to null, which the PDF
+    standard treats the same as a missing key (also where deleting doesn't hold, such as the trailer of a file whose
+    cross-reference table is a stream)."""
     try:
         pdf = pymupdf._as_pdf_document(doc)
         obj = mupdf.pdf_trailer(pdf) if xref == -1 else mupdf.pdf_load_object(pdf, xref)
         mupdf.pdf_dict_dels(obj, key)
-    except Exception:
-        doc.xref_set_key(xref, key, "null")
+    except Exception: pass
+    if doc.xref_get_key(xref, key)[0] != "null": doc.xref_set_key(xref, key, "null")
 
 def _dict_xrefs(doc):
     for xref in range(1, doc.xref_length()):
@@ -3117,7 +3118,7 @@ def _faint_ink(im):
 
 def _bw_image(doc, xref, dpi=0):
     """Turn a greyscale picture black and white: scans and other pictures made of ink and paper (photographed
-    ones too: their uneven light is evened out first) get a crisp threshold (like a photocopy); photos get
+    ones too: their paper cleaned first, as Clean Background) get a crisp threshold (like a photocopy); photos get
     fine dots so they stay recognisable. dpi: the picture's
     resolution on the page. A low-resolution picture of text is first enlarged smoothly to BW_DPI, so the
     letters keep their smooth shapes and weight instead of turning into jagged steps. Light text keeps its
@@ -3131,6 +3132,9 @@ def _bw_image(doc, xref, dpi=0):
     thr, sep = _otsu(im.histogram())
     flat = even_light(im, paper_tone(im))
     photo = min(_mid_tones(im), _mid_tones(flat)) > BW_PHOTO   # (a photographed page: few once its light is even)
+    if not photo:                                           # ink and paper: the paper cleaned first (white, no grain
+        im = _clean_scan(im, dpi or 300)                    # or specks to turn black; light stamps kept whole)
+        thr, sep = _otsu(im.histogram())
     if not photo and sep < 0.75:                            # a photo of a page or signature (uneven light)?
         thr2, sep2 = _otsu(flat.histogram())
         if sep2 >= 0.75: im, thr, sep = flat, thr2, sep2    # then ink and paper, with the light evened out
@@ -3282,6 +3286,8 @@ def _clean_scan(im, dpi=300):
     sparse = others.filter(ImageFilter.BoxBlur(rf)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
     streaks = ImageChops.lighter(streaks, ImageChops.subtract(ImageChops.darker(faint, sparse), crisp))
     streaks = ImageChops.subtract(streaks.filter(ImageFilter.MaxFilter(3)), ink)
+    # pale grey with no darker core (rough or mottled paper, its grain): paper too. Print, however light, has one.
+    pale = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if CLEAN_LIGHT <= v < cut else 0), grey), ink)
     # the outer margin (scanner shadows along the paper's edges): light grey away from ink becomes white too
     edge = Image.new("L", out.size, 255)
     mx, my = round(w * CLEAN_MARGIN), round(h * CLEAN_MARGIN)
@@ -3290,6 +3296,7 @@ def _clean_scan(im, dpi=300):
                               core.filter(ImageFilter.MaxFilter(2 * r + 1)))
     shade = ImageChops.subtract(ImageChops.darker(ImageChops.darker(far, grey), edge), crisp)
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
+    out.paste(white, mask=pale)
     return out
 
 HEAVY_JOBS = 3                                            # pictures for heavy changes (Clean Background) on several cores
