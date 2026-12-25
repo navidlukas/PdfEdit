@@ -3190,6 +3190,10 @@ CLEAN_SCAN = 0.5        # a picture covering at least this share of the page cou
 CLEAN_FAINT = 0.15      # a faint grey mark (touching no dark ink) with less than this share of marks around is removed
 CLEAN_MARGIN = 0.10     # the outer tenth of the page on each side: where scanner shadows lie
 CLEAN_EDGE = 0.78       # there, grey lighter than this (of white) and away from ink becomes white
+CLEAN_INK = 150         # darker than this is ink: kept, and faint marks touching it
+CLEAN_LIGHT = 200       # ... and lighter marks up to this, when crisp (light grey print, not a soft shadow)
+CLEAN_STREAK = 200      # a faint streak: marked along this much (of 255) of 1 cm in a row (nearly unbroken)
+CLEAN_CRISP = 18        # a mark this much darker than the paper just round it (about 0.2 mm) is crisp: print
 CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
 
 def _clean_scan(im, dpi=300):
@@ -3261,23 +3265,30 @@ def _clean_scan(im, dpi=300):
     for _ in range(k):                                                    # its mark too (up to about 1 mm)
         specks = ImageChops.darker(specks.filter(ImageFilter.MaxFilter(3)), rest)
     specks = specks.filter(ImageFilter.MaxFilter(3))
-    # faint grey streaks: long, light lines that touch no dark ink - the shadow of the paper's edge, folds,
-    # scanner glass marks. Printed lines are dark (and their soft edges touch them), so they stay.
-    ink = lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(5))
-    faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if 150 <= v < cut else 0), grey), ink)
-    streaks = ImageChops.darker(ImageChops.lighter(along(faint, (L, 0), 100), along(faint, (0, L), 100)), faint)
-    # and short faint marks on their own (pieces of such streaks, smudges): faint, grey, with little around
+    # light printed text (a grey footer, small print) is crisp: its strokes stand out sharply from the paper right
+    # next to them, where smudges, shadows and the paper's tone are soft. Ink: dark, or lighter (to CLEAN_LIGHT)
+    # and crisp.
+    soft = lum.filter(ImageFilter.GaussianBlur(max(1, 2 * dpi / 300)))
+    crisp = ImageChops.subtract(soft, lum).point(lambda v: 255 if v > CLEAN_CRISP else 0).filter(ImageFilter.MaxFilter(5))
+    core = ImageChops.lighter(lum.point(lambda v: 255 if v < CLEAN_INK else 0),
+                              ImageChops.darker(lum.point(lambda v: 255 if v < CLEAN_LIGHT else 0), crisp))
+    ink = core.filter(ImageFilter.MaxFilter(5))
+    # faint grey streaks: long, light, nearly unbroken lines that touch no ink - the shadow of the paper's edge,
+    # folds, scanner glass marks (a row of light letters has gaps, so it is no streak)
+    faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if CLEAN_INK <= v < cut else 0), grey), ink)
+    streaks = ImageChops.darker(ImageChops.lighter(along(faint, (L, 0), CLEAN_STREAK), along(faint, (0, L), CLEAN_STREAK)), faint)
+    # and short faint marks on their own (pieces of such streaks, smudges): faint, grey, soft, with little around
     rf = max(4, round(24 * dpi / 300))                      # (about 4 mm around: pieces of a fold line too)
     sparse = others.filter(ImageFilter.BoxBlur(rf)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
-    streaks = ImageChops.lighter(streaks, ImageChops.darker(faint, sparse))
+    streaks = ImageChops.lighter(streaks, ImageChops.subtract(ImageChops.darker(faint, sparse), crisp))
     streaks = ImageChops.subtract(streaks.filter(ImageFilter.MaxFilter(3)), ink)
     # the outer margin (scanner shadows along the paper's edges): light grey away from ink becomes white too
     edge = Image.new("L", out.size, 255)
     mx, my = round(w * CLEAN_MARGIN), round(h * CLEAN_MARGIN)
     edge.paste(0, (mx, my, w - mx, h - my))
     far = ImageChops.subtract(lum.point(lambda v: 255 if v >= round(255 * CLEAN_EDGE) else 0),
-                              lum.point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.MaxFilter(2 * r + 1)))
-    shade = ImageChops.darker(ImageChops.darker(far, grey), edge)
+                              core.filter(ImageFilter.MaxFilter(2 * r + 1)))
+    shade = ImageChops.subtract(ImageChops.darker(ImageChops.darker(far, grey), edge), crisp)
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     return out
 

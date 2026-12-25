@@ -165,7 +165,8 @@ USING IT
   right-click menu of a picture or scan.
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
-    colours stay.
+    colours stay, also light grey print such as a footer or small print (it is crisp, where
+    shadows and smudges are soft).
   - Tools in the panel: a tool opens in the panel only when there is something to set or choose
     (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
     and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it

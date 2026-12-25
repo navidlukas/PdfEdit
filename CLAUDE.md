@@ -116,6 +116,9 @@
   text, notes kept), only if smaller; `mrc_parts` keeps a scan whose rebuilt layers don't look the same
   (`looks_same` at `MRC_BG_DPI`, `MRC_SAME`). A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).
   `jpeg_bytes` and `image_object` are shared with Shrink and Flatten.
+- Clean Background (`_clean_scan`): ink is darker than `CLEAN_INK`, or up to `CLEAN_LIGHT` when crisp (`CLEAN_CRISP`:
+  light grey print, where shadows and smudges are soft); faint streaks must be nearly unbroken (`CLEAN_STREAK`), so a
+  row of light letters is no streak. Photos in scans can still lose light areas (a light shirt): not handled yet.
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink's `encode_image`): `g4_pack` (CCITT Group 4)
   or Flate, whichever is smaller. Black & White on a picture of ink and paper (`_bw_image`): one cut for the whole
   picture, plus `_faint_ink` for light text judged against the paper next to it (`BW_FAINT`, `BW_NEAR`, `BW_TOWARDS`);
