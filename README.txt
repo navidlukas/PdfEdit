@@ -30,8 +30,8 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top line: File, Open, Save, Print, Undo, Redo. On the right: the page number with the page's paper size
-  (A4, Letter landscape, or its size in mm) and, for scans and other pictures, their dpi (point at it for the exact
-  size), the zoom (- 100% +; click the percentage for actual size) and the lock (how the PDF is protected; click it for Document Properties).
+  (A4, Letter landscape, or its size) and, for scans and other pictures, their dpi. Click a size to switch
+  between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels. Then the zoom (- 100% +; click the percentage for actual size) and the lock (how the PDF is protected; click it for Document Properties).
   While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a maroon bar over the top of
   the page says what to do, with Cancel (or Esc).
   The tools are in a panel that floats over the left side of the page: move the mouse to the thin

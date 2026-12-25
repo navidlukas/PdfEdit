@@ -47,6 +47,7 @@ import pymupdf
 
 BG = "#3A3637"          # warm dark grey around the page
 BAR_BG = "#FFFFFF"      # the top bar
+PILL_BG = "#F4F2F2"     # the zoom pill, and the page size under the mouse
 LINE = "#ECE8E9"        # thin lines between areas
 PANEL_BG = "#FAF8F8"    # the tool panel
 SCROLL_STEP = 20        # pixels per scroll step (mouse wheel notch = 3 steps, scrollbar arrow = 1)
@@ -1156,19 +1157,24 @@ def paper_name(w, h):
         if abs(a - pw) <= 2 and abs(b - ph) <= 2: return name
     return ""
 
+SIZE_UNITS = {"mm": (25.4, 0), "cm": (2.54, 1), "in": (1, 2)}   # unit: (per inch, decimals), in the order clicks go
+
+def page_size(w, h, unit):
+    """A page's size (w, h in points) as the top bar writes it in unit: 256 \u00d7 362 mm, 25.6 \u00d7 36.2 cm, 10.08 \u00d7 14.25 in."""
+    k, d = SIZE_UNITS[unit]
+    return f"{w / 72 * k:.{d}f} \u00d7 {h / 72 * k:.{d}f} {unit}"
+
 def page_info(page):
-    """What the top bar shows about a page ("A4", "Letter landscape" or its size in mm; the dpi of its pictures)
-    and its tooltip (the exact size; a scan's pixels)."""
+    """What the top bar shows about a page: its paper's name ("A4", "Letter landscape", or "" for another size),
+    width and height in points, the dpi of its pictures (0: none) and a scan's pixels ("" if not a scan)."""
     w, h = page.rect.width, page.rect.height
-    mm = f"{w / 72 * 25.4:.0f} \u00d7 {h / 72 * 25.4:.0f} mm"
     name = paper_name(w, h)
-    short, tip = (name + (" landscape" if w > h else "")) if name else mm, f"{mm} ({w / 72:.2f} \u00d7 {h / 72:.2f} in)"
     dpi, scan = image_dpi(page)
-    if dpi: short += f"   \u00b7   {dpi} dpi"
+    pixels = ""
     if scan:
         im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & page.rect))
-        tip += f"  \u00b7  scan {im['width']} \u00d7 {im['height']} pixels"
-    return short, tip
+        pixels = f"Scan: {im['width']} \u00d7 {im['height']} pixels"
+    return (name + (" landscape" if w > h else "")) if name else "", w, h, dpi, pixels
 
 def xmp_fields(xmp):
     """The useful fields of an XMP packet, as (label, value)."""
@@ -5258,7 +5264,7 @@ class App(tk.Tk):
             try: self.attributes("-zoomed", True)                        # (Linux)
             except tk.TclError: pass
         self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
-        self.infos = {}                                    # page: (paper and dpi for the top bar, its tooltip)
+        self.infos = {}                                    # page: page_info (paper, size, dpi, a scan's pixels)
         self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
@@ -5374,9 +5380,15 @@ class App(tk.Tk):
             if tip: self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(tip))
         self.zoom_cv.bind("<Button-1>", zoom_click); self.zoom_cv.bind("<Motion>", zoom_hover)
         self.zoom_cv.bind("<Leave>", lambda e: (self.zoom_cv.itemconfigure("zh", state="hidden"), self.hide_tip()))
-        self.page_lbl = tk.Label(self.right, fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
-        self.page_lbl.pack(side="right")
-        self.add_tip(self.page_lbl, lambda: self.doc and self.infos.get(self.current(), ("", ""))[1])
+        # "Page 1 / 14  \u00b7  256 \u00d7 362 mm  \u00b7  300 dpi": the size is clicked to switch units (mm, cm, in)
+        bar_label = lambda **k: tk.Label(self.right, fg="#555", font=self.bar_small, bg=BAR_BG, pady=0, bd=0, **k)
+        self.dpi_lbl, self.size_lbl, self.page_lbl = bar_label(padx=0), bar_label(padx=4), bar_label(padx=0)
+        for w in (self.dpi_lbl, self.size_lbl, self.page_lbl): w.pack(side="right")
+        unit = load_settings().get("size_unit"); self.size_unit = unit if unit in SIZE_UNITS else "mm"
+        self.size_lbl.bind("<Button-1>", lambda e: self.next_unit())
+        self.size_lbl.bind("<Enter>", lambda e: self.size_lbl.cget("cursor") and self.size_lbl.config(bg=PILL_BG), add="+")
+        self.size_lbl.bind("<Leave>", lambda e: self.size_lbl.config(bg=BAR_BG), add="+")
+        self.add_tip(self.size_lbl, self.size_tip)
         self.status = tk.Label(self.right, anchor="e", fg="#555", font=self.bar_small, bg=BAR_BG, padx=0, pady=0, bd=0)
         self.status.pack(side="right", padx=(0, 14))
         bar.bind("<Configure>", self.layout_bar); self.right.bind("<Configure>", self.layout_bar)
@@ -5701,7 +5713,7 @@ class App(tk.Tk):
             self.bar_icons[b.icon] = (img, hov); b.layout(P(6), size=(P(32), P(32)), image=img, hover_image=hov)
         self.bar_sep.config(width=1, height=P(20)); self.bar_sep.margin = P(6)
         self.lock.pack_configure(padx=(P(14), 0)); self.zoom_cv.pack_configure(padx=(P(14), 0))
-        self.status.pack_configure(padx=(0, P(14)))
+        self.status.pack_configure(padx=(0, P(14))); self.size_lbl.config(padx=P(4))
         self.make_lock_images()
         self._zoom_text = None; self.draw_zoom(getattr(self, "zoom_shown", "100%"))
         if getattr(self, "doc", None): self.show_lock()
@@ -5896,10 +5908,7 @@ class App(tk.Tk):
                 self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
         if self.edit: self.edit_follow()
         i = self.current()
-        if i not in self.infos:
-            try: self.infos[i] = page_info(self.doc[i])
-            except Exception: self.infos[i] = ("", "")
-        self.page_lbl.config(text=f"Page {i + 1} / {len(self.doc)}" + (f"   \u00b7   {self.infos[i][0]}" if self.infos[i][0] else ""))
+        self.show_page_info(i)
         self.draw_zoom(f"{round(self.zoom / self.actual * 100)}%")
         if time.time() > self._note_until:               # don't hide a message that was just shown
             self.status.config(text="")
@@ -6843,7 +6852,7 @@ class App(tk.Tk):
         pad, bw, bh, mid, g = P(3), P(28), P(26), P(50), P(2)
         w, h = pad * 2 + bw * 2 + mid + g * 2, pad * 2 + bh
         cv.config(width=w, height=h); cv.delete("all")
-        self.zoom_imgs = [tk.PhotoImage(data=rounded_png(w, h, P(8), "#F4F2F2")),
+        self.zoom_imgs = [tk.PhotoImage(data=rounded_png(w, h, P(8), PILL_BG)),
                           tk.PhotoImage(data=rounded_png(bw, bh, P(5), "#FFFFFF")),
                           tk.PhotoImage(data=rounded_png(mid, bh, P(5), "#FFFFFF"))]
         cv.create_image(0, 0, anchor="nw", image=self.zoom_imgs[0])
@@ -7132,6 +7141,34 @@ class App(tk.Tk):
         if not b: return
         if on: b.config(bg=HOVER_BG, fg=DIALOG_COLOR, font=self.ui_bold, **({"image": b.icons[1]} if hasattr(b, "icons") else {}))
         else: b.config(bg=b.normal[0], fg=b.normal[1], font=self.ui_font, **({"image": b.icons[0]} if hasattr(b, "icons") else {}))
+
+    def show_page_info(self, i):
+        """The top bar's page number, size (its paper's name, or the size in the chosen unit) and dpi for page i."""
+        if i not in self.infos:
+            try: self.infos[i] = page_info(self.doc[i])
+            except Exception: self.infos[i] = ("", 0, 0, 0, "")
+        name, w, h, dpi = self.infos[i][:4]
+        size = name or (page_size(w, h, self.size_unit) if w else "")
+        self.page_lbl.config(text=f"Page {i + 1} / {len(self.doc)}" + ("   \u00b7  " if size else ""))
+        self.size_lbl.config(text=size, cursor="" if name else "hand2")   # (a paper's name: nothing to switch)
+        self.dpi_lbl.config(text=f"  \u00b7   {dpi} dpi" if dpi else "")
+
+    def size_tip(self):
+        """The page's size in mm, cm and inches (the one shown marked), a scan's pixels, how to switch units."""
+        if not self.doc: return ""
+        name, w, h, _, pixels = self.infos.get(self.current(), ("", 0, 0, 0, ""))
+        if not w: return ""
+        lines = [page_size(w, h, u) + ("   (shown)" if u == self.size_unit and not name else "") for u in SIZE_UNITS]
+        return "\n".join(lines + [pixels] * bool(pixels) + ["", "Click to switch units"] * (not name))
+
+    def next_unit(self):
+        """Clicking the size: mm \u2192 cm \u2192 in \u2192 mm, remembered."""
+        if not self.doc or not self.size_lbl.cget("cursor"): return
+        units = list(SIZE_UNITS)
+        self.size_unit = units[(units.index(self.size_unit) + 1) % len(units)]
+        try: save_setting("size_unit", self.size_unit)
+        except Exception: pass
+        self.show_page_info(self.current())
 
     def add_tip(self, widget, text):
         """Show text (or what the function text gives then) under the mouse once it has rested on widget for
