@@ -38,7 +38,7 @@ USING IT
   maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
   Pin (at the top of the panel) keeps it open; the pages then fit in the space beside it. Every page
   has 15 px of grey on each side (top, bottom, left, right) when zoomed in, and is centred when it is
-  narrower than the window. Its sections (Edit, Page, Quality, Security) can be
+  narrower than the window. Its sections (Edit, Page, Security) can be
   folded by clicking their names; with a small window the mouse wheel scrolls the panel.
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
@@ -65,8 +65,11 @@ USING IT
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
     photo): Transform and Crop (above), and
     Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
-    and Hue: these open in the tool panel (see "Tools in the panel" under QUALITY) for just this
-    picture, which gets a dashed frame; the page shows the change before you apply it.
+    and Hue: these open in the tool panel (see "Tools in the panel" under WHOLE DOCUMENT AND PICTURE
+    TOOLS) for just this picture, which gets a dashed frame; the page shows the change before you
+    apply it. Right-click a scan and they work on the scans of this page, all pages or the pages
+    you type, and Clean Background is there too. These tools are only in the right-click menu,
+    so they are clearly for pictures.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature; the page behind it shows through. Strength (Gentle - Strong) sets how much is
     removed; click the picture on the page on its background to remove a particular colour instead
@@ -155,24 +158,28 @@ USING IT
     asks before replacing a file. This PDF stays as it is; unsaved changes are included,
     and the new files keep its password and its title and author.
 
-  QUALITY
+  WHOLE DOCUMENT AND PICTURE TOOLS
+  The Edit section ends with four tools for whole pages or the whole document: Greyscale, Black &
+  White, Clean Background and Shrink. Auto Enhance, Contrast, Brightness and Hue are in the
+  right-click menu of a picture or scan.
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
     colours stay.
-  - Tools in the panel: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black &
-    White (and the picture tools of the right-click menu) open in the tool panel, which widens to about a third of the window (more with a larger File > Text
+  - Tools in the panel: Greyscale, Black & White, Clean Background and the picture tools of the
+    right-click menu open in the tool panel, which widens to about a third of the window (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
-    with the original" to see it as it was. Pages: this page, all pages, or the pages you type.
+    with the original" to see it as it was. Pages (whole pages, or a scan right-clicked): this
+    page, all pages, or the pages you type.
     Apply (or Enter) makes the change; Cancel, Esc or "< Tools" closes it with nothing changed.
-  - Auto Enhance: photos and pictures made to look better (uneven light evened out on
+  - Auto Enhance (right-click): photos and pictures made to look better (uneven light evened out on
     photographed pages, colour cast taken out, then the best contrast and brightness).
-  - Contrast: more or less contrast in scans and pictures (faded text darker, colours stronger):
+  - Contrast (right-click): more or less contrast in scans and pictures (faded text darker, colours stronger):
     Auto (the full range, black ink to white paper) or the slider. With Auto each picture gets its own.
-  - Brightness: scans and pictures lighter or darker, the same way; Auto makes the paper white and
+  - Brightness (right-click): scans and pictures lighter or darker, the same way; Auto makes the paper white and
     lifts dark pictures.
-  - Greyscale: text, drawings and pictures become shades of grey.
-  - Black & White: text and lines become pure black on white, pictures black and white - scans
+  - Greyscale: text, drawings and pictures become shades of grey (right-click: just the picture).
+  - Black & White (right-click: just the picture): text and lines become pure black on white, pictures black and white - scans
     like a crisp photocopy, photos as fine dots (like a newspaper photo), with any text on them
     kept crisp. Light grey text turns solid black too, also next to dark text. Files get much
     smaller, except with photos (fine dots take more room).

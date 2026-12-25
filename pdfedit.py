@@ -3416,6 +3416,10 @@ def hue_shift(im, degrees):
     turn = round(degrees / 360 * 256)
     return Image.merge("HSV", (h.point(lambda x: (x + turn) % 256), s, v)).convert("RGB")
 
+def covers_page(page, pic):
+    """A scan, for the picture tools: pic (where a picture is drawn) covers SCAN_COVER of the page."""
+    return abs(pic["bbox"] & page.rect) >= SCAN_COVER * abs(page.rect)
+
 def clean_background(doc, pages, progress=lambda text: None):
     """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
     paper and no specks. Returns the pages that had no scan (left alone)."""
@@ -4895,9 +4899,6 @@ TOOL_ICONS = {
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     "Export": "M14 3h-8v18h12V7zM14 3v4h4M12 10v7M9 14l3 3 3-3",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
-    "Auto Enhance": "M4 20L14 10M16 3v4M14 5h4M20 9v3M18.5 10.5h3M9.5 3v2M8.5 4h2",
-    "Contrast": "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18M12 8h5M12 12h7M12 16h5",
-    "Brightness": "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1",
@@ -5169,9 +5170,9 @@ def badge_icon(kind, px):
     return drawn_png(px, px, draw)
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
-    ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend")),
+    ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend",
+              "Greyscale", "Black & White", "Clean Background", "Shrink")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
-    ("Quality", ("Clean Background", "Auto Enhance", "Contrast", "Brightness", "Greyscale", "Black & White", "Shrink")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
@@ -5182,7 +5183,9 @@ EDIT_SHARE, EDIT_MAX = 0.35, 0.5   # a tool open in the panel: this share of the
 TIP_DELAY = 3000                                          # ms without moving the mouse
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
-    "section Edit": "Change what is on the page: Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark and Blend.",
+    "section Edit": "Change what is on the pages: Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark and "
+                    "Blend; and the whole document: Greyscale, Black & White, Clean Background and Shrink. "
+                    "(Right-click a picture for its own tools.)",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
                  "then click where the copy should go. Ctrl+V puts the same copy again, also on another page.",
@@ -5191,7 +5194,6 @@ TIPS = {
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey: see it on the page first, then this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy: see it on the page first, then this page or all pages.",
-    "section Quality": "How it looks and how big the file is: Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White and Shrink.",
     "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete and Export.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
@@ -5200,11 +5202,6 @@ TIPS = {
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
-    "Auto Enhance": "Make photos and pictures look better: a colour cast taken out, then the best contrast and "
-                    "brightness. You see it on the page before you apply it.",
-    "Contrast": "More or less contrast in scans and pictures, shown on the page as you set it: faded text darker "
-                "and colours stronger. Auto first uses the full range, from black ink to white paper.",
-    "Brightness": "Make scans and pictures lighter or darker, shown on the page as you set it. Auto first makes the paper white.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Export": "Save pages as new PDF files: in one PDF, one PDF for each range typed, or one PDF for each page. This PDF stays as it is.",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
@@ -6791,6 +6788,8 @@ class App(tk.Tk):
             for kind in ("Greyscale", "Black & White", "Auto Enhance", "Contrast", "Brightness"):
                 menu.add_command(label=kind, command=lambda k=kind: self.picture_tool(k, i, s))
             menu.add_command(label="Hue", command=lambda: self.hue(i, s))
+            if covers_page(self.doc[i], s):
+                menu.add_command(label="Clean Background", command=lambda: self.clean_background(i))
         if s:
             menu.add_separator(); menu.add_command(label="Delete", command=lambda: self.delete_item(i, s))
         if not menu.index("end") is None:
@@ -6960,8 +6959,7 @@ class App(tk.Tk):
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
-                "Clean Background": self.clean_background, "Blend": self.blend, "Auto Enhance": lambda: self.picture_tool("Auto Enhance"),
-                "Contrast": lambda: self.picture_tool("Contrast"), "Brightness": lambda: self.picture_tool("Brightness"),
+                "Clean Background": self.clean_background, "Blend": self.blend,
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         self.tool_icons = {}
@@ -8019,29 +8017,32 @@ class App(tk.Tk):
 
     def picture_tool(self, kind, i=None, pic=None):
         """Auto Enhance, Contrast, Brightness, Greyscale or Black & White, in the panel with the change shown on the
-        page: on one picture (pic on page i, from its right-click menu) or on pages (the tool panel)."""
+        page: on one picture (pic on page i, from its right-click menu), on the scans of the pages chosen (a scan
+        right-clicked) or on whole pages (Greyscale, Black & White in the tool panel: text and drawings too)."""
         if not self.tool_ready(): return
         doc, tones = self.doc, kind in ("Contrast", "Brightness")
+        scans = bool(pic) and covers_page(doc[i], pic)
+        if scans: pic = None                               # (a scan: this page, all or the pages typed, scans only)
+        def only(d, pages): return [p for p in pages if image_dpi(d[p])[1]] if scans else pages
         if pic:
             if not picture_pixels(doc, pic["xref"]): return self.info(kind, "This picture can't be changed (it is a mask).")
             sub = self.picture_sub(i, pic)
         else:
-            i = self.current(); page = doc[i]; sub = f"Page {i + 1}"
-            if tones and not any(abs(q["bbox"] & page.rect) >= CONTRAST_MIN * abs(page.rect) for q in page_pictures(page)):
-                return self.say(f"This page has no scan or picture: {kind} changes pictures only.")
+            i = i if scans else self.current(); sub = f"Page {i + 1}"
         ctl = {}
         def setting(): return (ctl["amount"].value, ctl["auto"].get()) if tones else None
         def run(d, k, x):
             if pic: self.picture_change(kind, setting(), pic)(d, k, x)
-            else: self.pages_change(kind, setting())(d, [k], lambda text: None)
+            else: self.pages_change(kind, setting())(d, only(d, [k]), lambda text: None)
         def build(body, changed):
-            what = "the picture" if pic else "the pictures"
+            what = "the picture" if pic else "the scans"
             text = {"Auto Enhance": f"PdfEdit improves {what} by itself, like Photoshop's Auto: uneven light is evened "
                                     "out, a colour cast is taken out, then the contrast and brightness are set.",
                     "Greyscale": "The picture's colours become shades of grey." if pic else
+                                 "The scans' colours become shades of grey." if scans else
                                  "Colours turn into shades of grey: text, drawings and pictures.",
                     "Black & White": "Dark parts become black and the paper white: best for scanned text, stamps and "
-                                     "signatures." if pic else "Text and lines turn pure black, pictures black and white, "
+                                     "signatures." if pic or scans else "Text and lines turn pure black, pictures black and white, "
                                      "like a crisp photocopy."}
             if not tones:
                 tk.Label(body, text=text[kind], anchor="w", justify="left").pack(fill="x", padx=24, pady=(16, 0))
@@ -8068,9 +8069,12 @@ class App(tk.Tk):
             if pic:
                 return self.change_one_picture(i, kind, self.PICTURE_DONE.get(kind, f"{kind} of the picture changed."),
                                                lambda: change(self.doc, i, pic["xref"]))
+            def job(doc, pages, progress):                 # (-> the pages left alone: also those without a scan)
+                got = only(doc, pages)
+                return sorted(set(pages) - set(got) | set(change(doc, got, progress)))
             self.run_on_pages(kind, "Could not convert" if kind in ("Greyscale", "Black & White") else
                               "Could not enhance the pictures" if kind == "Auto Enhance" else f"Could not change the {kind.lower()}",
-                              change, pages, f"no scan or picture: {kind} changes pictures only.",
+                              job, pages, "no scan.",
                               {"Greyscale": "converted to greyscale", "Black & White": "converted to black and white",
                                "Auto Enhance": "enhanced"}.get(kind, f"{kind.lower()} changed"))
         self.edit_panel(kind, sub, i, build, run, apply, pic=pic, pages=not pic)
@@ -8338,16 +8342,16 @@ class App(tk.Tk):
         self.after_idle(lambda: self.goto(min(pages[0] - 1, len(self.doc) - 1)))
         self.say(f"Deleted {describe_pages(pages)}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
-    def clean_background(self):
-        """Clean Background, in the panel: scanned pages get pure white paper without specks; the page shows it
-        first; this page, all pages or the pages typed."""
+    def clean_background(self, i=None):
+        """Clean Background, in the panel (from the tool panel, or a scan's right-click menu on page i): scanned
+        pages get pure white paper without specks; the page shows it first; this page, all pages or the pages typed."""
         if not self.tool_ready(): return
         def build(body, changed):
             tk.Label(body, text="For scanned pages: yellowish or grey paper becomes pure white and dots and specks go. "
                      "Text, lines, stamps and colours stay.", anchor="w", justify="left").pack(fill="x", padx=24, pady=(16, 0))
             tk.Label(body, text="The page shows the result. Hold the button below to see it as it was.", fg="#777",
                      anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
-        i = self.current()
+        i = self.current() if i is None else i
         self.edit_panel("Clean Background", f"Page {i + 1}", i, build,
                         lambda d, k, x: clean_background(d, [k], lambda text: None),
                         lambda pages: self.run_on_pages("Clean Background", "Could not clean the background",

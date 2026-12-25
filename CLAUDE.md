@@ -73,9 +73,11 @@
   Colours live in one place (`TEXT`, `TITLE`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`).
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
-  Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Page (Rotate Left,
-  Rotate Right, Auto Rotate, Deskew, Delete, Export), Quality (Clean Background, Auto Enhance, Contrast, Brightness, Greyscale, Black & White,
-  Shrink), Security (Flatten, Unlock, Sanitize). Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
+  Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend; then the whole-document
+  tools Greyscale, Black & White, Clean Background, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
+  Export), Security (Flatten, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
+  Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
+  they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - The owner often asks for a mock-up first: show it before changing the app.
 - Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
   in the printable area for Fit / Actual / Shrink, `turned` for landscape, `print_landscape` for Auto). `printers`,
