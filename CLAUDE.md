@@ -97,7 +97,7 @@
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
   The top bar: File, Open, Save, Print, then Undo / Redo; then `page_lbl`, `size_lbl`, `dpi_lbl` from `page_info` (paper
   name, size, dpi, a scan's pixels) via `show_page_info`: a size without a paper name shows in `size_unit` (`SIZE_UNITS`,
-  `page_size`; a click goes mm \u2192 cm \u2192 in, saved as "size_unit"; `size_tip` lists all three), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
+  `page_size`; a click goes mm, cm, in, saved as "size_unit"; `size_tip` lists all three), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
 - Shrink (`shrink`): one click, no window (`shrink_smart`): fonts subset, scans compacted (`compact_scans`), then each
   other picture packed by `smart_level` (in `Workers`, `_w_smart`): the strongest of `SHRINK_LEVELS` that `looks_same`
