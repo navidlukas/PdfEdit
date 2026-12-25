@@ -8,7 +8,7 @@ WHEEL = 40 if MAC else 1                                 # a Mac's wheel steps a
 def keys(text):
     """Shortcut names as the keyboard shows them: Ctrl+S, on a Mac ⌘S."""
     return text.replace("Ctrl+Y", "Ctrl+Shift+Z").replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl + ", "⌘ + ").replace("Ctrl+", "⌘") if MAC else text
-APP_VERSION = "1.5.0"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
+APP_VERSION = "1.6.0"   # raise it and push to main: GitHub publishes a new release (.github/workflows/release.yml)
 
 # ---------- right-click Combine / Convert: gather the files of all selected items ----------
 # Windows starts PdfEdit once for every selected file. The first copy listens on a local-only port and
