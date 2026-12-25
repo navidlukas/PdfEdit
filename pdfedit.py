@@ -1157,6 +1157,19 @@ def paper_name(w, h):
         if abs(a - pw) <= 2 and abs(b - ph) <= 2: return name
     return ""
 
+OFFICE_PAPERS = ("A4", "Letter", "Legal")   # what an odd-sized page of exactly their shape is taken to be, in this order
+
+def real_paper(w, h):
+    """The real paper a page (w, h in points) stands for: (its name, page points per real point). A standard size
+    is that paper; a page of exactly an office paper's shape but another size (a phone scan of an A4 sheet saved
+    as 256 \u00d7 362 mm) is that paper, enlarged or reduced; any other page is itself ("", 1)."""
+    name = paper_name(w, h)
+    if name: return name, 1.0
+    a, b = sorted((w, h))
+    for (pw, ph), name in PAPER.items():
+        if name in OFFICE_PAPERS and abs(a / b - pw / ph) < 0.003 * pw / ph: return name, a / pw
+    return "", 1.0
+
 SIZE_UNITS = {"mm": (25.4, 0), "cm": (2.54, 1), "in": (1, 2)}   # unit: (per inch, decimals), in the order clicks go
 
 def page_size(w, h, unit):
@@ -1501,7 +1514,8 @@ PICTURE_FILES = ("*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.tif", "*.tiff"
 def read_picture(data=None, im=None):
     """A picture file's bytes (or a Pillow image, from the clipboard) -> dict(im = upright Pillow image, RGB or
     L, RGBA when it has transparency; src = the file's bytes when they can be stored unchanged (JPEG or PNG,
-    not turned by its camera); lossy = a photo format (JPEG, WebP); dpi = the sharpness it says it has)."""
+    not turned by its camera); lossy = a photo format (JPEG, WebP); dpi = the sharpness it says it has; scanned =
+    that dpi is a scanner's (150 or more, not a screen's 192), so it gives the real size)."""
     from PIL import Image, ImageOps
     import io
     if data is not None: im = Image.open(io.BytesIO(data))
@@ -1512,7 +1526,7 @@ def read_picture(data=None, im=None):
     clear = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
     im = im.convert("RGBA" if clear else "L" if im.mode in ("1", "L", "I;16", "I") else "RGB")
     return dict(im=im, src=data if fmt in ("JPEG", "PNG") and not turned else None, lossy=fmt in ("JPEG", "WEBP"),
-                dpi=dpi if 50 <= dpi <= 2400 else 96)
+                dpi=dpi if 50 <= dpi <= 2400 else 96, scanned=150 <= dpi <= 2400 and round(dpi) != 192)
 
 def picture_stream(pic, width_pt):
     """What to store for a picture placed width_pt wide, silently as small as it can be while it looks the same:
@@ -3872,21 +3886,48 @@ BLEND_LEVELS = {"High": (1.0, 150, 88, 0.2, 0.01),  # level: (share of the pictu
 
 BLEND_PAPER = 0.5       # a picture is ink on paper when this share of it is within BLEND_NEAR of its paper tone
 BLEND_NEAR = 30
+STAMP_PAPER = 0.75      # ... and a picture file is taken for a stamp or signature (sized as one) at this share (a
+                        # stamp or signature crop is mostly paper, about 0.9; a light photo about 0.6)
 
-def _ink_on_paper(im):
-    """True for a stamp or signature: ink on light paper (not a photo or a logo on a coloured ground, which
-    multiplying would tint)."""
-    hist = im.convert("L").histogram(); total = sum(hist); acc, paper = 0, 255
-    for v in range(255, -1, -1):                           # the paper: the tone the lightest 40% reach
+def _paper_level(hist):
+    """A picture's paper tone from its histogram: the tone its lightest 40% reach."""
+    total, acc = sum(hist), 0
+    for v in range(255, -1, -1):
         acc += hist[v]
-        if acc >= total * 0.4: paper = v; break
-    return paper >= 170 and sum(hist[paper - BLEND_NEAR:]) >= BLEND_PAPER * total
+        if acc >= total * 0.4: return v
+    return 255
+
+def on_white(im):
+    """A picture as seen on white paper (see-through parts white), RGB."""
+    from PIL import Image
+    if im.mode != "RGBA": return im.convert("RGB")
+    return Image.composite(im.convert("RGB"), Image.new("RGB", im.size, "white"), im.getchannel("A"))
+
+def _ink_on_paper(im, share=BLEND_PAPER):
+    """True for a stamp or signature: ink on light paper, at least `share` of it near the paper's tone (not a
+    photo or a logo on a coloured ground, which multiplying would tint)."""
+    hist = im.convert("L").histogram(); paper = _paper_level(hist)
+    return paper >= 170 and sum(hist[paper - BLEND_NEAR:]) >= share * sum(hist)
+
+def ink_box(im):
+    """Where a picture's ink is, in pixels (left, top, right, bottom): marks clearly darker or more coloured than
+    its paper (single specks of dust left out), so its margin of white paper doesn't count; all of it if none."""
+    from PIL import ImageChops, ImageFilter
+    g = on_white(im); lum = g.convert("L"); paper = _paper_level(lum.histogram())
+    r, gr, b = g.split(); chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, gr), b), ImageChops.darker(ImageChops.darker(r, gr), b))
+    ink = ImageChops.lighter(lum.point(lambda v: 255 if v < paper - 40 else 0), chroma.point(lambda v: 255 if v > 40 else 0))
+    return ink.filter(ImageFilter.MedianFilter(3)).getbbox() or (0, 0, im.width, im.height)
+
+def picture_key(im):
+    """The same picture's key, however it was saved again (its look, small and coarse): for remembered sizes."""
+    import hashlib
+    from PIL import Image
+    return hashlib.md5(on_white(im).convert("L").resize((24, 24), Image.BOX).point(lambda v: v // 16).tobytes()).hexdigest()[:16]
 
 def draw_as_ink(doc, pages):
     """Each stamp and signature on these pages (0-based; not whole-page scans) drawn as ink is: multiplied with
     the page under it. Its picture, background and see-through parts included, stays as it is: it moves to a new
     object, and its own becomes a drawing of it in its square (so the page draws it where and when it did)."""
-    from PIL import Image
     done = set()
     for i in pages:
         page = doc[i]
@@ -3899,7 +3940,7 @@ def draw_as_ink(doc, pages):
             im = got[0].convert("RGB")
             kind, val = doc.xref_get_key(x, "SMask")       # (judged as seen: see-through parts on white)
             if kind == "xref" and (alpha := picture_pixels(doc, int(val.split()[0]))):
-                im = Image.composite(im, Image.new("RGB", im.size, "white"), alpha[0].convert("L").resize(im.size))
+                im.putalpha(alpha[0].convert("L").resize(im.size)); im = on_white(im)
             if not _ink_on_paper(im): continue
             done.add(x)
             pic = doc.get_new_xref(); doc.update_object(pic, "<<>>"); doc.xref_copy(x, pic)   # (packing kept)
@@ -6668,15 +6709,42 @@ class App(tk.Tk):
             with open(path, "rb") as f: pic = read_picture(f.read())
         except Exception as ex:
             return self.error("Add Image", f"Could not open this picture:\n{ex}")
-        self.place_picture(pic)
+        self.place_picture(pic, file=True)
 
-    def place_picture(self, pic):
-        """A picture to place: its real size (from its dpi), at most half the page wide (scroll to change it)."""
+    STAMP_MM = (40, 50)        # a stamp's or signature's usual size (round: across; else wide) when its file can't say
+    REMEMBERED = 100           # stamp sizes remembered (the latest)
+
+    def place_picture(self, pic, file=False):
+        """A picture to place, at its real size on the real paper the page stands for (real_paper): as it was
+        last placed (its ink's size in mm, remembered by picture_key), from a scanner's dpi, or for a stamp or
+        signature file (file: chosen with Add Image, not a screenshot pasted) that can't say a usual size
+        (STAMP_MM); anything else from its dpi, at most half the page. A PdfEdit copy keeps its own size.
+        Scrolling changes it."""
         im, r = pic["im"], self.doc[self.current()].rect
-        w, h = pic.get("size") or (im.width / pic["dpi"] * 72, im.height / pic["dpi"] * 72)
-        f = 1 if "size" in pic else min(1, r.width * 0.5 / w, r.height * 0.5 / h)   # (a PdfEdit copy: its own size)
-        self.copied, self.copied_seq = dict(pic, tool="Add Image", w=w * f, h=h * f), clipboard_seq()
+        if "size" in pic:                                  # (a PdfEdit copy: its own size)
+            self.copied = dict(pic, tool="Add Image", w=pic["size"][0], h=pic["size"][1])
+        else:
+            paper, k = real_paper(r.width, r.height); mm = 72 / 25.4 * k   # (page points for one real mm)
+            box, key = ink_box(im), picture_key(im); bw, bh = box[2] - box[0], box[3] - box[1]
+            known = load_settings().get("stamp_sizes", {}).get(key)
+            about = False
+            if known: f, how = known[0] * mm / bw, "remembered"
+            elif pic["scanned"]: f, how = 72 * k / pic["dpi"], f"from its {round(pic['dpi'])} dpi scan"
+            elif file and _ink_on_paper(on_white(im), STAMP_PAPER):     # (a stamp: round, its width across; a signature: wide)
+                f, how, about = self.STAMP_MM[not 0.8 <= bw / bh <= 1.25] * mm / bw, "its file doesn't say its size", True
+            else:
+                f, how = 72 / pic["dpi"], ""
+                f *= min(1, r.width * 0.5 / (im.width * f), r.height * 0.5 / (im.height * f))
+            self.copied = dict(pic, tool="Add Image", w=im.width * f, h=im.height * f, key=key, ink=(bw, bh), mm=mm,
+                               about=about, how=how, paper=paper + (" (an enlarged page)" if k > 1.01 else
+                                                                    " (a reduced page)" if k < 0.99 else ""))
+        self.copied_seq = clipboard_seq()
         self.paste_start()
+
+    def ink_size(self, c):
+        """The ink of the picture being placed, in real mm: (width, height)."""
+        f = c["w"] / c["im"].width / c["mm"]
+        return c["ink"][0] * f, c["ink"][1] * f
 
     def paste_key(self):
         """Ctrl+V: a picture copied in another program since PdfEdit's last copy, else PdfEdit's copy again."""
@@ -6710,6 +6778,10 @@ class App(tk.Tk):
         self.cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline=FRAME_BLUE, width=2, dash=(6, 3), tags="paste")
         self.cv.config(cursor="fleur")
         tool = c.get("tool", "Copy Area")
+        if "ink" in c:                                     # (an added picture: its real size, as it changes)
+            iw, ih = self.ink_size(c)
+            hint += (f"{'About ' if c['about'] else ''}{iw:.0f} \u00d7 {ih:.0f} mm"
+                     + (f" on {c['paper']}" if c["paper"] else "") + (f"  ({c['how']})" if c["how"] else "") + "   \u00b7   ")
         self.show_hint(tool, hint + f"Click where the {'picture' if 'im' in c else 'copy'} should go"
                        + ("" if c.get("text") else " \u2014 scroll to make it bigger or smaller"))
 
@@ -6755,6 +6827,10 @@ class App(tk.Tk):
         self.paste_off()
         self.checkpoint()
         c = self.copied; tool = c.get("tool", "Copy Area")
+        if "ink" in c:                                     # (the size it was placed at: next time the same)
+            sizes = load_settings().get("stamp_sizes", {}); sizes.pop(c["key"], None)
+            sizes[c["key"]] = [round(v, 1) for v in self.ink_size(c)]
+            save_setting("stamp_sizes", dict(list(sizes.items())[-self.REMEMBERED:]))
         try:
             if c.get("text"): paste_text_run(self.doc, i, c["text"], at)   # real text
             else: paste_area(self.doc, i, dict(c, data=picture_stream(c, c["w"])) if "im" in c else c, at)

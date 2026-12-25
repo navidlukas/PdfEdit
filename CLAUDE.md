@@ -39,6 +39,10 @@
   (`item_quad`: its outline on the view, turned with it);
   `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
   fonts: the font list's names are `list_name` (a family, or family + weight for weights other than Regular / Bold: `weight_step`), kept as each index entry's `listname`; `font_for(listname, bold, italic)`;
+  Add Image's size (`place_picture`, `file=True` for a chosen file): `real_paper` (an odd page of an office paper's shape
+  counts as that paper, scaled), `ink_box` (the ink, not the margin), remembered by `picture_key` in "stamp_sizes"
+  (`REMEMBERED`), else a scanner's dpi (`read_picture`'s `scanned`), else a stamp / signature file (`STAMP_PAPER`) at
+  `STAMP_MM`; the hint shows the ink's mm (`ink_size`).
   `read_picture` / `picture_stream` read and store an added picture (at most `ADD_IMAGE_DPI` where placed, then `smart_level` at `ADD_LEVELS`, never more than its own file); `set_page_stream` / `stream_use` change a page's drawing;
   `redact(page)` removes covered lines.
   Smart Erase on pictures (`_clean_image`): `_ink_mask` finds the words (strokes darker or lighter than the background

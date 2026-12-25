@@ -116,8 +116,14 @@ USING IT
     the open list, where pointing at a font with the mouse also shows it (a click or Enter keeps
     it; Esc or a click outside the list goes back to the font from before).
   - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
-    size (at most half the page wide); scroll to make it bigger or smaller, click where it should
-    go. Transparent backgrounds stay transparent. The picture is made as small as it can be
+    size; scroll to make it bigger or smaller, click where it should go. The hint bar shows the
+    size of its ink in mm (its white margin not counted) on the page's real paper: a page of A4's
+    shape but another size (a phone scan) counts as A4, so a stamp looks as big next to the text
+    as on paper. The size comes from the scanner's dpi in the file (scan stamps at 600 dpi, crop
+    them, keep them as PNG), or, if the file doesn't say, a usual one (a round stamp 40 mm across,
+    a signature 50 mm wide). The size you place a stamp or signature at is remembered: the same
+    picture comes in at that size next time, in any PDF. Other pictures without a real size come
+    in at most half the page wide. Transparent backgrounds stay transparent. The picture is made as small as it can be
     without looking any different, without asking: sharper than 300 dpi where it is placed (such as
     a large phone photo placed small) it is brought down to 300 dpi (still sharp in print, and when
     made half as big again), then packed only as far as it still looks the same at that
