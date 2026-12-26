@@ -5330,6 +5330,7 @@ class App(tk.Tk):
         self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
+        self.fitted, self.fit_size = False, None           # (at Fit until zoomed: fit_again)
         if sys.platform == "win32":
             try:                                           # own taskbar button with the PdfEdit icon (not Python's)
                 import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PdfEdit.PdfEdit")
@@ -5467,7 +5468,7 @@ class App(tk.Tk):
         self.cv.configure(yscrollcommand=self.scrolled, xscrollcommand=self.hsb.set); self.cv.pack(fill="both", expand=True)
         self.build_hint()
         self.build_tools()
-        self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: (self.edit and self.resize_tools(), self.draw())); self.cv.bind("<Button-1>", self.press)
+        self.cv.bind("<Motion>", self.hover); self.cv.bind("<Configure>", lambda e: (self.edit and self.resize_tools(), self.fit_again(), self.draw())); self.cv.bind("<Button-1>", self.press)
         for b in ("<Button-2>", "<Control-Button-1>") if MAC else ("<Button-3>",):
             self.cv.bind(b, self.context_menu)             # right-click: Copy / Paste (a Mac: also Control-click)
         self.cv.bind("<B1-Motion>", self.drag); self.cv.bind("<ButtonRelease-1>", self.release)   # drag to move the view
@@ -5507,8 +5508,7 @@ class App(tk.Tk):
         self.end_edit()
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
-        if not keep_zoom:                                  # 1:1, or the whole page if it is wider than the window
-            self.zoom = self.actual if not len(doc) or doc[0].rect.width * self.actual <= self.view_space()[0] else self.fit_zoom(0)
+        if not keep_zoom: self.fitted, self.fit_size = bool(len(doc)), None; self.fit_again()   # the whole first page in view
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
         self.dirty, self.new_size = self.is_new, None
         self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
@@ -6007,6 +6007,12 @@ class App(tk.Tk):
         return (self.cv.winfo_width() - e - 2 * m,
                 self.cv.winfo_height() - 2 * m - (self.hint.winfo_reqheight() if getattr(self, "hint_on", False) else 0))
 
+    def fit_again(self):
+        """A document opens at Fit, and stays fitted as the window gets its size (or is resized) until it is zoomed
+        (only the window's size: a bar or panel showing in it doesn't change the zoom)."""
+        size = self.winfo_width(), self.winfo_height()
+        if self.doc and self.fitted and size != self.fit_size: self.zoom, self.fit_size = self.fit_zoom(0), size
+
     def fit_zoom(self, i):
         """The zoom at which the whole of page i fits in the window."""
         (W, H), r = self.view_space(), self.doc[i].rect
@@ -6017,6 +6023,7 @@ class App(tk.Tk):
         stays there while the page grows or shrinks, then the sharp pages replace the preview at once.
         f: a factor, None for 1:1, "fit" for the whole page in view (it is then centred)."""
         if not self.doc or not self.tops: return
+        self.fitted = False
         a = self._anim
         start = a["target"] if a else self.zoom
         cw, ch = self.cv.winfo_width(), self.cv.winfo_height()
