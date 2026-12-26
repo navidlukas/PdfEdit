@@ -1157,18 +1157,30 @@ def paper_name(w, h):
         if abs(a - pw) <= 2 and abs(b - ph) <= 2: return name
     return ""
 
+PAPER_MAX = 3370             # points: the long side of A0 (1189 mm); no document paper is larger
 OFFICE_PAPERS = ("A4", "Letter", "Legal")   # what an odd-sized page of exactly their shape is taken to be, in this order
 
 def real_paper(w, h):
     """The real paper a page (w, h in points) stands for: (its name, page points per real point). A standard size
     is that paper; a page of exactly an office paper's shape but another size (a phone scan of an A4 sheet saved
-    as 256 \u00d7 362 mm) is that paper, enlarged or reduced; any other page is itself ("", 1)."""
+    as 256 \u00d7 362 mm) is that paper, enlarged or reduced; a page larger than any paper (PAPER_MAX: a scan saved
+    at 72 dpi, 1.9 m tall) is the office paper nearest its shape, enlarged; any other page is itself ("", 1)."""
     name = paper_name(w, h)
     if name: return name, 1.0
     a, b = sorted((w, h))
-    for (pw, ph), name in PAPER.items():
-        if name in OFFICE_PAPERS and abs(a / b - pw / ph) < 0.003 * pw / ph: return name, a / pw
+    office = [(size, name) for size, name in PAPER.items() if name in OFFICE_PAPERS]
+    for (pw, ph), name in office:
+        if abs(a / b - pw / ph) < 0.003 * pw / ph: return name, a / pw
+    if b > PAPER_MAX:
+        (pw, ph), name = min(office, key=lambda p: abs(a / b - p[0][0] / p[0][1]))
+        return name, a / pw
     return "", 1.0
+
+def paper_scale(page):
+    """Page points per real point for a page larger than any paper (real_paper), else 1: its pictures' real
+    dpi is their dpi on the page times this."""
+    w, h = page.rect.width, page.rect.height
+    return real_paper(w, h)[1] if max(w, h) > PAPER_MAX else 1.0
 
 SIZE_UNITS = {"mm": (25.4, 0), "cm": (2.54, 1), "in": (1, 2)}   # unit: (per inch, decimals), in the order clicks go
 
@@ -1178,16 +1190,18 @@ def page_size(w, h, unit):
     return f"{w / 72 * k:.{d}f} \u00d7 {h / 72 * k:.{d}f} {unit}"
 
 def page_info(page):
-    """What the top bar shows about a page: its paper's name ("A4", "Letter landscape", or "" for another size),
-    width and height in points, the dpi of its pictures (0: none) and a scan's pixels ("" if not a scan)."""
+    """What the top bar shows about a page: its paper's name ("A4", "Letter landscape", "A4, enlarged 9.2 \u00d7" for a
+    page larger than any paper, or "" for another size), width and height in points, the dpi of its pictures (0: none;
+    on the real paper) and a scan's pixels ("" if not a scan)."""
     w, h = page.rect.width, page.rect.height
-    name = paper_name(w, h)
-    dpi, scan = image_dpi(page)
+    name, f = paper_name(w, h), paper_scale(page)
+    dpi, scan = image_dpi(page); dpi = round(dpi * f)
+    if f > 1: name = real_paper(w, h)[0]
     pixels = ""
     if scan:
         im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & page.rect))
         pixels = f"Scan: {im['width']} \u00d7 {im['height']} pixels"
-    return (name + (" landscape" if w > h else "")) if name else "", w, h, dpi, pixels
+    return (name + (" landscape" if w > h else "") + (f", enlarged {f:.1f} \u00d7" if f > 1 else "")) if name else "", w, h, dpi, pixels
 
 def xmp_fields(xmp):
     """The useful fields of an XMP packet, as (label, value)."""
@@ -3386,7 +3400,7 @@ def picture_plan(doc, page, xref):
     rects = page.get_image_rects(xref)
     xref = _private_image(doc, page, xref)
     size = max(int(doc.xref_get_key(xref, k)[1] or 0) for k in ("Width", "Height"))
-    inch = max((max(q.width, q.height) for q in rects), default=0) / 72
+    inch = max((max(q.width, q.height) for q in rects), default=0) / 72 / paper_scale(page)
     return xref, size / inch if inch else 300
 
 def changed_pixels(doc, xref, dpi, change):
@@ -4210,11 +4224,11 @@ def image_items(doc):
     places = {}
     for i, page in enumerate(doc):
         for im in page.get_image_info(xrefs=True):
-            if im.get("xref", 0): places.setdefault(im["xref"], []).append((i, pymupdf.Rect(im["bbox"]) & page.rect))
+            if im.get("xref", 0): places.setdefault(im["xref"], []).append((i, pymupdf.Rect(im["bbox"]) & page.rect, paper_scale(page)))
     out = []
     for x, at in places.items():
         try:
-            w_in, h_in = max(abs(r.width) for _, r in at) / 72, max(abs(r.height) for _, r in at) / 72
+            w_in, h_in = max(abs(r.width) / f for _, r, f in at) / 72, max(abs(r.height) / f for _, r, f in at) / 72
             if doc.xref_get_key(x, "ImageMask")[1] == "true" or w_in <= 0 or h_in <= 0: continue
             w, h = int(doc.xref_get_key(x, "Width")[1]), int(doc.xref_get_key(x, "Height")[1])
             if w < 64 or h < 64: continue
@@ -4459,7 +4473,7 @@ def shrink_smart(doc, progress=lambda text: None, password=None):
     progress("Making fonts smaller\u2026")
     try: doc.subset_fonts()
     except Exception: pass
-    scans = [i for i, (dpi, scan) in enumerate(map(image_dpi, doc)) if scan and dpi > MRC_BG_DPI * 1.1]
+    scans = [i for i, p in enumerate(doc) if (d := image_dpi(p))[1] and d[0] * paper_scale(p) > MRC_BG_DPI * 1.1]
     packed = compact_scans(doc, scans, progress) if scans else []
     layers = {im[0] for i in packed for im in doc[i].get_images(full=True)}   # (already packed: left as they are)
     items = [it for it in image_items(doc) if it[0] not in layers]
@@ -4472,16 +4486,16 @@ def shrink_smart(doc, progress=lambda text: None, password=None):
             progress(f"Pictures {k} / {len(items)}\u2026")
             if enc: apply_plan(doc, {x: enc[0]}); level[x] = enc[1]
     from PIL import Image
-    def seen(d, i, r):                                    # how this area of page i looks
-        pix = d[i].get_pixmap(dpi=SAME_DPI, clip=r)
+    def seen(d, i, r, f):                                 # how this area of page i looks (f: paper_scale)
+        pix = d[i].get_pixmap(dpi=max(1, round(SAME_DPI / f)), clip=r)
         return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    shown = {x: (dpi, old, [(i, r) for i, r in at if not r.is_empty]) for x, dpi, old, at in items}
+    shown = {x: (dpi, old, [(i, r, f) for i, r, f in at if not r.is_empty]) for x, dpi, old, at in items}
     was = {}                                              # (page, area): how it looked before
     def same(x):
-        for i, r in shown[x][2]:
+        for i, r, f in shown[x][2]:
             k = (i, tuple(r))
-            if k not in was: was[k] = seen(src, i, r)
-            if not looks_same(was[k], seen(doc, i, r), was[k].size): return False
+            if k not in was: was[k] = seen(src, i, r, f)
+            if not looks_same(was[k], seen(doc, i, r, f), was[k].size): return False
         return True
     todo = list(level)
     while todo:
@@ -5287,6 +5301,7 @@ TIPS = {
     "\u2212": "Zoom out (Ctrl + mouse wheel down).",
     "+": "Zoom in (Ctrl + mouse wheel up).",
     "1:1": "Actual size: the page as big as on paper (Ctrl+0).",
+    "Fit": "Fit: the whole page in the window (Ctrl+9).",
     "lock": "How this PDF is protected. Click for Document Properties.",
     "Open...": "Open a PDF file (Ctrl+O).",
     "Save": "Save the changes to this file (Ctrl+S).",
@@ -5414,16 +5429,14 @@ class App(tk.Tk):
         self.lock.pack(side="right", padx=(14, 0))
         self.zoom_cv = tk.Canvas(self.right, bg=BAR_BG, highlightthickness=0, bd=0, cursor="hand2")
         self.zoom_cv.pack(side="right", padx=(14, 0))
-        def zoom_part(e):                                  # − / the percentage / +
-            a, b = self.zoom_parts
-            return 0 if e.x < a else 2 if e.x >= b else 1
+        def zoom_part(e):                                  # − / the percentage / + / Fit
+            return sum(e.x >= x for x in self.zoom_parts)
         def zoom_click(e):
-            part = zoom_part(e)
-            (self.set_zoom(1 / 1.2) if part == 0 else self.set_zoom(None) if part == 1 else self.set_zoom(1.2))
+            self.set_zoom((1 / 1.2, None, 1.2, "fit")[zoom_part(e)])
         def zoom_hover(e):
             part = zoom_part(e)
-            for k in range(3): self.zoom_cv.itemconfigure(f"zh{k}", state="normal" if k == part else "hidden")
-            self.hide_tip(); tip = TIPS.get(("\u2212", "1:1", "+")[min(2, part)], "")
+            for k in range(4): self.zoom_cv.itemconfigure(f"zh{k}", state="normal" if k == part else "hidden")
+            self.hide_tip(); tip = TIPS.get(("\u2212", "1:1", "+", "Fit")[part], "")
             if tip: self.tip_job = self.after(TIP_DELAY, lambda: self.show_tip(tip))
         self.zoom_cv.bind("<Button-1>", zoom_click); self.zoom_cv.bind("<Motion>", zoom_hover)
         self.zoom_cv.bind("<Leave>", lambda e: (self.zoom_cv.itemconfigure("zh", state="hidden"), self.hide_tip()))
@@ -5465,7 +5478,8 @@ class App(tk.Tk):
         self.bind(f"<{MOD}-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind(f"<{MOD}-o>", lambda e: self.open())        # works with no PDF open too
         for k, f in {f"<{MOD}-s>": self.save, f"<{MOD}-S>": self.save_as, f"<{MOD}-z>": self.do_undo,
-                     "<Command-Z>" if MAC else "<Control-y>": self.do_redo, f"<{MOD}-0>": lambda: self.set_zoom(None),
+                     "<Command-Z>" if MAC else "<Control-y>": self.do_redo,
+                     f"<{MOD}-0>": lambda: self.set_zoom(None), f"<{MOD}-9>": lambda: self.set_zoom("fit"),
                      f"<{MOD}-i>": self.show_info, f"<{MOD}-p>": self.print_pdf, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
                      f"<{MOD}-v>": self.paste_key, f"<{MOD}-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
@@ -5489,10 +5503,12 @@ class App(tk.Tk):
                 note = "Unlocked with the password you entered"
         reset_cache()
         if self.erasing: self.erase_off()
-        if not keep_zoom: self.zoom = self.actual; self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
+        if not keep_zoom: self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
         self.end_edit()
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
+        if not keep_zoom:                                  # 1:1, or the whole page if it is wider than the window
+            self.zoom = self.actual if not len(doc) or doc[0].rect.width * self.actual <= self.view_space()[0] else self.fit_zoom(0)
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
         self.dirty, self.new_size = self.is_new, None
         self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
@@ -5923,8 +5939,8 @@ class App(tk.Tk):
         self.cv.delete("page"); self.cv.delete("hl")
         for x, y, (pw, ph) in zip(self.lefts, self.tops, sizes):
             self.cv.create_rectangle(x, y, x + pw, y + ph, fill="white", width=0, tags="page")
-        for i in self.imgs:
-            self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
+        for i, got in self.imgs.items():
+            self.cv.coords(f"img{i}", self.lefts[i] + got[3][0], self.tops[i] + got[3][1])
         self.cv.tag_raise("img")
         self.cv.configure(scrollregion=(0, 0, w, h))
         if render: self.show()
@@ -5944,15 +5960,32 @@ class App(tk.Tk):
         a, b = self.page_at(self.cv.canvasy(0)), self.page_at(self.cv.canvasy(self.cv.winfo_height()))
         for i in list(self.imgs):                         # free pages far away
             if i < a - 2 or i > b + 2: del self.imgs[i]; self.cv.delete(f"img{i}")
+        cw, ch = self.cv.winfo_width(), self.cv.winfo_height()
+        vx, vy = self.cv.canvasx(0), self.cv.canvasy(0)
+        z = self.zoom
         for i in range(a, b + 1):
-            if i not in self.imgs or self.imgs[i][1] != self.zoom:
-                pix = self.page_shown(i).get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False)
+            page = self.page_shown(i)
+            W, H = math.ceil(page.rect.width * z), math.ceil(page.rect.height * z)
+            # the part of the page in view, in its pixels (a page over RENDER_MAX is drawn only round the view)
+            seen = (max(0, vx - self.lefts[i]), max(0, vy - self.tops[i]),
+                    min(W, vx + cw - self.lefts[i]), min(H, vy + ch - self.tops[i]))
+            got = self.imgs.get(i)
+            if not got or got[1] != z or not (got[3][0] <= seen[0] and got[3][1] <= seen[1] and
+                                              got[3][0] + got[2].width >= seen[2] and got[3][1] + got[2].height >= seen[3]):
+                if W * H <= self.RENDER_MAX: part = (0, 0, W, H)
+                else:                                      # (and half a window round it, for scrolling)
+                    part = (max(0, seen[0] - cw / 2), max(0, seen[1] - ch / 2), min(W, seen[2] + cw / 2), min(H, seen[3] + ch / 2))
+                r = page.rect
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False,
+                                      clip=pymupdf.Rect(r.x0 + part[0] / z, r.y0 + part[1] / z, r.x0 + part[2] / z, r.y0 + part[3] / z))
                 # PPM = raw pixels: Tk shows it almost instantly (PNG took 30-180 ms to pack and unpack per page)
-                self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), self.zoom, pix)   # pix: for smooth zooming
+                got = self.imgs[i] = (tk.PhotoImage(data=pix.tobytes("ppm")), z, pix,   # pix: for smooth zooming
+                                      (pix.x - round(r.x0 * z), pix.y - round(r.y0 * z)))   # (where the part is on the page)
+            x, y = self.lefts[i] + got[3][0], self.tops[i] + got[3][1]
             if self.cv.find_withtag(f"img{i}"):
-                self.cv.itemconfigure(f"img{i}", image=self.imgs[i][0]); self.cv.coords(f"img{i}", self.lefts[i], self.tops[i])
+                self.cv.itemconfigure(f"img{i}", image=got[0]); self.cv.coords(f"img{i}", x, y)
             else:
-                self.cv.create_image(self.lefts[i], self.tops[i], image=self.imgs[i][0], anchor="nw", tags=(f"img{i}", "img"))
+                self.cv.create_image(x, y, image=got[0], anchor="nw", tags=(f"img{i}", "img"))
         if self.edit: self.edit_follow()
         i = self.current()
         self.show_page_info(i)
@@ -5965,20 +5998,37 @@ class App(tk.Tk):
         self.cv.yview_moveto((self.tops[i] - PAGE_MARGIN) / float(self.cv.cget("scrollregion").split()[3]))
 
     ZOOM_TIME = 0.18                                      # seconds for one smooth zoom step
+    RENDER_MAX = 25_000_000                               # pixels: a page larger than this at the zoom is drawn round the view
+
+    def view_space(self):
+        """(width, height) in px a page has in the window: right of the edge strip or pinned panel, below the hint
+        bar while it shows, PAGE_MARGIN round it."""
+        m, e = PAGE_MARGIN, self.tools_w if self.panel_held() else TOOLS_EDGE
+        return (self.cv.winfo_width() - e - 2 * m,
+                self.cv.winfo_height() - 2 * m - (self.hint.winfo_reqheight() if getattr(self, "hint_on", False) else 0))
+
+    def fit_zoom(self, i):
+        """The zoom at which the whole of page i fits in the window."""
+        (W, H), r = self.view_space(), self.doc[i].rect
+        return max(0.01, min((W - 1) / r.width, (H - 1) / r.height))
 
     def set_zoom(self, f):
         """Zoom in or out smoothly around the middle of the window (like a map): the spot in the middle
-        stays there while the page grows or shrinks, then the sharp pages replace the preview at once."""
+        stays there while the page grows or shrinks, then the sharp pages replace the preview at once.
+        f: a factor, None for 1:1, "fit" for the whole page in view (it is then centred)."""
         if not self.doc or not self.tops: return
         a = self._anim
         start = a["target"] if a else self.zoom
-        target = self.actual if f is None else min(5, max(0.3, start * f))
-        if a:                                              # zooming again during a zoom: continue from here
-            a.update(z_from=a["z_now"], target=target, t0=time.time())
-            return
         cw, ch = self.cv.winfo_width(), self.cv.winfo_height()
         mx, my = self.cv.canvasx(cw / 2), self.cv.canvasy(ch / 2)
         i = self.page_at(my)
+        fit = self.fit_zoom(i)
+        target = self.actual if f is None else fit if f == "fit" else min(max(5, fit), max(min(0.3, fit), start * f))
+        if a:                                              # zooming again during a zoom: continue from here
+            a.update(z_from=a["z_now"], target=target, t0=time.time())
+            return
+        if f == "fit":                                     # (the page's middle, to put in the window's middle)
+            r = self.doc[i].rect; mx, my = self.lefts[i] + r.width * self.zoom / 2, self.tops[i] + r.height * self.zoom / 2
         anchor = (i, (mx - self.lefts[i]) / self.zoom, (my - self.tops[i]) / self.zoom)   # that spot, in page units
         self.cv.delete("zoomprev")
         self.cv.create_image(self.cv.canvasx(0), self.cv.canvasy(0), anchor="nw", tags="zoomprev")
@@ -6040,17 +6090,17 @@ class App(tk.Tk):
             x0, y0, x1, y1 = max(0, sx), max(0, sy), min(cw, sx + w), min(ch, sy + h)
             if x1 - x0 < 1 or y1 - y0 < 1: continue
             box = (int(x0), int(y0), int(x1), int(y1))
+            frame.paste((255, 255, 255), box)
             got = self.imgs.get(k)
             if got:
-                pix, bz = got[2], got[1]
-                buf = pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples           # no copy
-                src = Image.frombuffer("RGB", (pix.width, pix.height), buf, "raw", "RGB", pix.stride, 1)
-                c = [(x0 - sx) / z * bz, (y0 - sy) / z * bz, (x1 - sx) / z * bz, (y1 - sy) / z * bz]
-                c = [max(0, c[0]), max(0, c[1]), min(pix.width, c[2]), min(pix.height, c[3])]
-                if c[2] - c[0] >= 1 and c[3] - c[1] >= 1:
-                    part = src.resize((box[2] - box[0], box[3] - box[1]), Image.BILINEAR, box=tuple(c))
-                    frame.paste(part, box[:2]); continue
-            frame.paste((255, 255, 255), box)
+                pix, f, (ox, oy) = got[2], got[1] / z, got[3]          # (f: rendered pixels per pixel now)
+                c = [max(0, (x0 - sx) * f - ox), max(0, (y0 - sy) * f - oy),
+                     min(pix.width, (x1 - sx) * f - ox), min(pix.height, (y1 - sy) * f - oy)]
+                to = [round(sx + (c[0] + ox) / f), round(sy + (c[1] + oy) / f), round(sx + (c[2] + ox) / f), round(sy + (c[3] + oy) / f)]
+                if c[2] - c[0] >= 1 and c[3] - c[1] >= 1 and to[2] > to[0] and to[3] > to[1]:
+                    buf = pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples           # no copy
+                    src = Image.frombuffer("RGB", (pix.width, pix.height), buf, "raw", "RGB", pix.stride, 1)
+                    frame.paste(src.resize((to[2] - to[0], to[3] - to[1]), Image.BILINEAR, box=tuple(c)), to[:2])
         a["frame"] = tk.PhotoImage(data=b"P6 %d %d 255\n" % (cw, ch) + frame.tobytes())
         self.cv.itemconfigure("zoomprev", image=a["frame"]); self.cv.tag_raise("zoomprev")
         if t < 1:
@@ -6531,7 +6581,8 @@ class App(tk.Tk):
             from PIL import Image
             pix = got[2]
             src = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            cb = (round(box[0] - self.lefts[i]), round(box[1] - self.tops[i]), round(box[2] - self.lefts[i]), round(box[3] - self.tops[i]))
+            L, T = self.lefts[i] + got[3][0], self.tops[i] + got[3][1]
+            cb = (round(box[0] - L), round(box[1] - T), round(box[2] - L), round(box[3] - T))
             part = src.crop(cb)
             if part.width > 0 and part.height > 0:
                 self.moving["part"] = part.convert("RGBA")
@@ -6923,7 +6974,8 @@ class App(tk.Tk):
 
     def draw_zoom(self, text):
         """The zoom control, as in the design: a #F4F2F2 pill (radius 8, 3 px padding) holding \u2212 (28 x 26),
-        the percentage (50 px wide, 12 px text) and + (28 x 26), 2 px apart; the part under the mouse lights up."""
+        the percentage (50 px wide, 12 px text), + and Fit (28 x 26 each: four corners), 2 px apart; the part under
+        the mouse lights up."""
         self.zoom_shown = text
         cv, P = self.zoom_cv, self.bar_px
         key = (text, self.bar_scale)
@@ -6932,20 +6984,24 @@ class App(tk.Tk):
             return
         self._zoom_text = key
         pad, bw, bh, mid, g = P(3), P(28), P(26), P(50), P(2)
-        w, h = pad * 2 + bw * 2 + mid + g * 2, pad * 2 + bh
+        w, h = pad * 2 + bw * 3 + mid + g * 3, pad * 2 + bh
         cv.config(width=w, height=h); cv.delete("all")
         self.zoom_imgs = [tk.PhotoImage(data=rounded_png(w, h, P(8), PILL_BG)),
                           tk.PhotoImage(data=rounded_png(bw, bh, P(5), "#FFFFFF")),
                           tk.PhotoImage(data=rounded_png(mid, bh, P(5), "#FFFFFF"))]
         cv.create_image(0, 0, anchor="nw", image=self.zoom_imgs[0])
-        xs = (pad, pad + bw + g, pad + bw + g + mid + g)
+        xs = (pad, pad + bw + g, pad + bw + g + mid + g, pad + 2 * (bw + g) + mid + g)
         for k, x0 in enumerate(xs):
             cv.create_image(x0, pad, anchor="nw", image=self.zoom_imgs[2 if k == 1 else 1], state="hidden",
                             tags=(f"zh{k}", "zh"))
         cv.create_text(xs[0] + bw / 2, h / 2, text="\u2212", font=self.bar_font, fill="#1E1E1E")
         cv.create_text(xs[1] + mid / 2, h / 2, text=text, font=self.bar_small, fill="#444", tags="pct")
         cv.create_text(xs[2] + bw / 2, h / 2, text="+", font=self.bar_font, fill="#1E1E1E")
-        self.zoom_parts = (xs[1] - g // 2, xs[2] - g // 2)
+        cx, cy, a, b = xs[3] + bw / 2, h / 2, P(6), P(3)   # Fit: four corners round a 12 px square
+        for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            x, y = cx + sx * a, cy + sy * a
+            cv.create_line(x, y - sy * b, x, y, x - sx * b, y, fill="#1E1E1E", width=max(1, P(1.5)), capstyle="round", joinstyle="round")
+        self.zoom_parts = tuple(x - g // 2 for x in xs[1:])
 
     def build_hint(self):
         """The maroon bar over the top of the page view while a tool waits for the mouse (it floats: the page

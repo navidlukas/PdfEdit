@@ -66,6 +66,11 @@
   `run_on_pages(...)` applies a page tool (Undo, message); `picture_sub`, `reset_link`, `edit_slider`, `icon_image`.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out; `text=` shows words in place of the number), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.change_one_picture` (apply + Undo).
+  Zoom: `set_zoom(f)` (a factor, None 1:1, "fit": `fit_zoom(i)` in `view_space()`; limits 0.3-5 widened to Fit); a page over
+  `RENDER_MAX` pixels at the zoom is drawn only round the view (`self.imgs[i][3]`: the drawn part's offset, used by
+  `draw`, `show`, the smooth zoom and the moved copy). A page over `PAPER_MAX` (larger than A0) stands for the office paper
+  nearest its shape (`real_paper`, `paper_scale`): pictures' dpi in `picture_plan`, `image_items`, Shrink's scans and page
+  check, and the top bar's dpi are on that paper.
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
   where it reaches the edge of its space (right of the edge strip, or of the pinned panel); centred when narrower.
   The scroll area is at least the window (a short page stays put); while the hint bar shows, the pages start below it. `relayout()` when that space changes (pin, Text Size);
