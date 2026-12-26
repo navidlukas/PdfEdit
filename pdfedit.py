@@ -4264,6 +4264,9 @@ def next_lower(levels, level):
 # ---------- Remove Background (one picture: the paper behind a signature, a plain colour behind a logo) ----------
 BG_PAPER_SIZE = 160          # px: the paper colour is estimated on a copy this wide (any picture size: same result)
 BG_RAMP = 26                 # tones between fully removed and fully kept, with soft edges
+BG_STRONG = 60               # strong ink: this much darker than the paper (or 1.5 x as colourful); faint colour near it stays
+BG_FAINT = 12                # the faintest tint counted as part of a smudge
+BG_SMUDGE = 50               # a smudge is broader than 1/BG_SMUDGE of the picture (strokes are thinner)
 
 def background_alpha(im, strength, soft=True, inside=True, pick=None):
     """How visible each pixel of RGB picture im stays (L picture: 0 = removed, 255 = kept). Without pick, the
@@ -4279,9 +4282,17 @@ def background_alpha(im, strength, soft=True, inside=True, pick=None):
         paper = paper_tone(im.convert("L"))
         r, g, b = im.split()
         chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, g), b), ImageChops.darker(ImageChops.darker(r, g), b))
-        diff = ImageChops.lighter(ImageChops.subtract(paper, im.convert("L")), chroma.point(lambda v: max(0, v - 18) * 2))
+        ink = ImageChops.subtract(paper, im.convert("L"))
+        diff = ImageChops.lighter(ink, chroma.point(lambda v: max(0, v - 18) * 2))
     t, ramp = 4 + strength * 0.9, BG_RAMP if soft else 1
     alpha = diff.point(lambda v: 0 if v <= t else 255 if v >= t + ramp else round((v - t) * 255 / ramp))
+    if not pick:                                           # a pale smudge (scan haze round a stamp) goes too:
+        w = max(3, round(max(im.size) / BG_SMUDGE))          # faint colour in broad patches away from strong ink
+        strong = ImageChops.lighter(ink.point(lambda v: 255 if v > BG_STRONG else 0),
+                                    chroma.point(lambda v: 255 if v > 1.5 * BG_STRONG else 0)).filter(ImageFilter.MaxFilter(w // 3 * 2 + 1))
+        pale = ImageChops.subtract(diff.point(lambda v: 255 if v > BG_FAINT else 0), strong)
+        broad = pale.filter(ImageFilter.BoxBlur(w)).point(lambda v: 255 if v > 150 else 0).filter(ImageFilter.MaxFilter(w // 2 * 2 + 1))
+        alpha = ImageChops.subtract(alpha, ImageChops.subtract(broad, strong))
     if not inside:                                         # keep removed parts that don't reach the edge
         f = min(1, 400 / max(im.size))
         gone = alpha.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.BOX).point(lambda v: 255 if v < 128 else 0)

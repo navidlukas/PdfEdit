@@ -37,7 +37,9 @@
   `self.this_or_all(...)` asks this page / all pages; `self.page_job(title, fail, job)` runs a page tool (puts the document back on an error); `drawn_png` / `draw_path` draw icons and shapes;
   `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture and `crop_picture` crops one (both through `wrap_drawing`)
   (`item_quad`: its outline on the view, turned with it);
-  `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
+  `picture_pixels` / `set_soft_mask` read a picture's pixels / store its see-through mask; Remove Background
+  (`background_alpha`) also removes pale smudges: faint tint in patches broader than 1/`BG_SMUDGE` of the picture,
+  away from strong ink (`BG_STRONG`); `paper_tone` / `even_light` even out uneven light; `colorize` (Hue); `hist_at` (a tone from a histogram); `tone_levels` / `adjust_tones` (Contrast, Brightness), `auto_enhance`;
   fonts: the font list's names are `list_name` (a family, or family + weight for weights other than Regular / Bold: `weight_step`), kept as each index entry's `listname`; `font_for(listname, bold, italic)`;
   Add Image's size (`place_picture`, `file=True` for a chosen file): `real_paper` (an odd page of an office paper's shape
   counts as that paper, scaled), `ink_box` (the ink, not the margin), remembered by `picture_key` in "stamp_sizes"

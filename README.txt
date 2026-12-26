@@ -73,7 +73,8 @@ USING IT
     there too. These tools are only in the right-click menu, so they are clearly for pictures.
     Remove Background: makes the background of a picture see-through, e.g. the paper behind a
     scanned signature; the page behind it shows through. Strength (Gentle - Strong) sets how much is
-    removed; click the picture on the page on its background to remove a particular colour instead
+    removed; a pale smudge round a stamp (faint colour spread over the paper, away from the ink) goes
+    too; click the picture on the page on its background to remove a particular colour instead
     (a logo on a coloured box). Soft edges keeps ink smooth; "Also inside closed shapes" clears the
     middle of letters like o, a, e. The picture's pixels aren't changed (no quality lost) and other
     pages showing it keep theirs.
