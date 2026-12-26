@@ -4974,6 +4974,7 @@ class Dialog(tk.Toplevel):
 # ---------- tooltips: what a button or menu item does (mouse still on it for 3 seconds) ----------
 # ---------- tool icons (drawn from simple outline paths, sharp at any screen scale) ----------
 TOOL_ICONS = {
+    "Fit": "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",          # (the zoom control's Fit: four corners of a square)
     "Add Text": "M5 6h14M12 6v13M9 19h6", "Copy Area": "M8 8h11v11H8zM5 16V5h11",
     "Erase": "M15 4l5 5-9 9H7l-3-3zM12 7l5 5",
     "Smart Erase": "M15 4l5 5-9 9H7l-3-3zM12 7l5 5M20 16l.8 1.7 1.7.8-1.7.8L20 21l-.8-1.7-1.7-.8 1.7-.8z",
@@ -7004,10 +7005,8 @@ class App(tk.Tk):
         cv.create_text(xs[0] + bw / 2, h / 2, text="\u2212", font=self.bar_font, fill="#1E1E1E")
         cv.create_text(xs[1] + mid / 2, h / 2, text=text, font=self.bar_small, fill="#444", tags="pct")
         cv.create_text(xs[2] + bw / 2, h / 2, text="+", font=self.bar_font, fill="#1E1E1E")
-        cx, cy, a, b = xs[3] + bw / 2, h / 2, P(6), P(3)   # Fit: four corners round a 12 px square
-        for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-            x, y = cx + sx * a, cy + sy * a
-            cv.create_line(x, y - sy * b, x, y, x - sx * b, y, fill="#1E1E1E", width=max(1, P(1.5)), capstyle="round", joinstyle="round")
+        k = P(16); self.zoom_imgs.append(tk.PhotoImage(data=tool_icon("Fit", k, "#1E1E1E", 1.9)))
+        cv.create_image(xs[3] + (bw - k) // 2, (h - k) // 2, anchor="nw", image=self.zoom_imgs[-1])   # (whole pixels: sharp)
         self.zoom_parts = tuple(x - g // 2 for x in xs[1:])
 
     def build_hint(self):
