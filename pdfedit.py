@@ -1158,29 +1158,34 @@ def paper_name(w, h):
     return ""
 
 PAPER_MAX = 3370             # points: the long side of A0 (1189 mm); no document paper is larger
+SCAN_PAPER_MAX = 1215        # points: just over A3's long side (420 mm); no office scanner takes more: a larger scan is
+                             # a photo of a page kept at the photo's own size (1080 x 1440 points)
 OFFICE_PAPERS = ("A4", "Letter", "Legal")   # what an odd-sized page of exactly their shape is taken to be, in this order
 
-def real_paper(w, h):
+def real_paper(w, h, scan=False):
     """The real paper a page (w, h in points) stands for: (its name, page points per real point). A standard size
     is that paper; a page of exactly an office paper's shape but another size (a phone scan of an A4 sheet saved
     as 256 \u00d7 362 mm) is that paper, enlarged or reduced; a page larger than any paper (PAPER_MAX: a scan saved
-    at 72 dpi, 1.9 m tall) is the office paper nearest its shape, enlarged; any other page is itself ("", 1)."""
+    at 72 dpi, 1.9 m tall), or a scan larger than any scanner takes (SCAN_PAPER_MAX), is the office paper within 2 %
+    of its shape, else A4, enlarged; any other page is itself ("", 1)."""
     name = paper_name(w, h)
     if name: return name, 1.0
     a, b = sorted((w, h))
     office = [(size, name) for size, name in PAPER.items() if name in OFFICE_PAPERS]
     for (pw, ph), name in office:
         if abs(a / b - pw / ph) < 0.003 * pw / ph: return name, a / pw
-    if b > PAPER_MAX:
-        (pw, ph), name = min(office, key=lambda p: abs(a / b - p[0][0] / p[0][1]))
+    if b > (SCAN_PAPER_MAX if scan else PAPER_MAX):
+        near = [o for o in office if abs(a / b - o[0][0] / o[0][1]) < 0.02 * o[0][0] / o[0][1]]
+        (pw, ph), name = min(near, key=lambda p: abs(a / b - p[0][0] / p[0][1])) if near else office[0]   # (A4)
         return name, a / pw
     return "", 1.0
 
 def paper_scale(page):
-    """Page points per real point for a page larger than any paper (real_paper), else 1: its pictures' real
-    dpi is their dpi on the page times this."""
+    """Page points per real point for a page larger than any paper, or a scan larger than a scanner takes
+    (real_paper), else 1: its pictures' real dpi is their dpi on the page times this."""
     w, h = page.rect.width, page.rect.height
-    return real_paper(w, h)[1] if max(w, h) > PAPER_MAX else 1.0
+    big = max(w, h) > PAPER_MAX or max(w, h) > SCAN_PAPER_MAX and image_dpi(page)[1]
+    return real_paper(w, h, True)[1] if big else 1.0
 
 SIZE_UNITS = {"mm": (25.4, 0), "cm": (2.54, 1), "in": (1, 2)}   # unit: (per inch, decimals), in the order clicks go
 
@@ -1196,7 +1201,7 @@ def page_info(page):
     w, h = page.rect.width, page.rect.height
     name, f = paper_name(w, h), paper_scale(page)
     dpi, scan = image_dpi(page); dpi = round(dpi * f)
-    if f > 1: name = real_paper(w, h)[0]
+    if f > 1: name = real_paper(w, h, True)[0]
     pixels = ""
     if scan:
         im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & page.rect))
@@ -6795,11 +6800,11 @@ class App(tk.Tk):
         signature file (file: chosen with Add Image, not a screenshot pasted) that can't say a usual size
         (STAMP_MM); anything else from its dpi, at most half the page. A PdfEdit copy keeps its own size.
         Scrolling changes it."""
-        im, r = pic["im"], self.doc[self.current()].rect
+        page = self.doc[self.current()]; im, r = pic["im"], page.rect
         if "size" in pic:                                  # (a PdfEdit copy: its own size)
             self.copied = dict(pic, tool="Add Image", w=pic["size"][0], h=pic["size"][1])
         else:
-            paper, k = real_paper(r.width, r.height); mm = 72 / 25.4 * k   # (page points for one real mm)
+            paper, k = real_paper(r.width, r.height, image_dpi(page)[1]); mm = 72 / 25.4 * k   # (page points per real mm)
             box, key = ink_box(im), picture_key(im); bw, bh = box[2] - box[0], box[3] - box[1]
             known = load_settings().get("stamp_sizes", {}).get(key)
             about = False
