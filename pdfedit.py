@@ -1779,10 +1779,12 @@ def _lum_offset(a, b, blur=2):
     return ImageChops.lighter(up.filter(ImageFilter.BoxBlur(blur)), down.filter(ImageFilter.BoxBlur(blur)))
 
 def _grow(mask, r):
-    """mask widened by r pixels on every side (fast at any size: a box blur, then anything touched)."""
+    """mask (0 / 255) widened by r pixels on every side, as MaxFilter(2r + 1) but fast at any size: a box blur
+    across, then anything touched, then the same down (one way at a time, so a lone pixel is never rounded away)."""
     from PIL import ImageFilter
     if r <= 0: return mask
-    return mask.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v else 0)
+    for box in ((r, 0), (0, r)): mask = mask.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0)
+    return mask
 
 def _ink_mask(crop, inner):
     """Mask ('L', 255 = remove) of the marks inside box inner of crop (RGB): anything that clearly differs
@@ -3140,6 +3142,12 @@ def _photo_bw(im):
                                squares(196, 255, lambda v: v >= 8))                        # and some light
     return Image.composite(cut, dots, text.resize(im.size, Image.NEAREST))
 
+def _strokes(mask):
+    """The marks of mask (0 / 255) that are strokes, not grains of the paper or a photo's noise: at least 8 of the 25
+    dots round each are marked (a stroke at 300 dpi is 2 dots wide or more)."""
+    from PIL import ImageChops, ImageFilter
+    return ImageChops.multiply(mask, mask.filter(ImageFilter.BoxBlur(2)).point(lambda v: 255 if v >= 77 else 0))
+
 def _faint_ink(im):
     """Where light ink is (grey text, thin pale lines): dots darker than the cut between the darkest ink and the
     paper near them (BW_TOWARDS the paper, as for the whole picture: soft edges stay with the letters), where
@@ -3153,7 +3161,7 @@ def _faint_ink(im):
     ink, paper = near(ImageFilter.MinFilter), near(ImageFilter.MaxFilter)
     darker = ImageChops.subtract(Image.blend(ink, paper, BW_TOWARDS), im).point(lambda v: 255 if v > 0 else 0)
     clear = ImageChops.subtract(paper, ink).point(lambda v: 255 if v >= BW_FAINT else 0)
-    return ImageChops.multiply(darker, clear)
+    return _strokes(ImageChops.multiply(darker, clear))
 
 def _bw_image(doc, xref, dpi=0):
     """Turn a greyscale picture black and white: scans and other pictures made of ink and paper (photographed
@@ -3218,9 +3226,8 @@ def convert_colours(doc, pages, mode, progress=lambda text: None):
                     doc.update_stream(xref, _bw_stream(doc.xref_stream(xref), form=True))
             for im in page.get_images(full=True):
                 try:
-                    rects = page.get_image_rects(im[0])
-                    inch = max((max(r.width, r.height) for r in rects), default=0) / 72
-                    _bw_image(doc, im[0], max(im[2], im[3]) / inch if inch else 0)
+                    plan = picture_plan(doc, page, im[0])
+                    if plan: _bw_image(doc, *plan)
                 except Exception:
                     pass
         if k % 3 == 1 or k == len(pages): progress(f"Page {k} / {len(pages)}\u2026")
@@ -3287,7 +3294,7 @@ def _clean_scan(im, dpi=300):
             m = ImageChops.darker(m.filter(ImageFilter.BoxBlur(box)).point(lambda v: 255 if v else 0), dark)
         return m                                            # out from its side is not part of it
     lines = ImageChops.lighter(grow(along(dark, (L, 0), 230), (1, 0)), grow(along(dark, (0, L), 230), (0, 1)))
-    lines = lines.filter(ImageFilter.MaxFilter(5))
+    lines = _grow(lines, 2)
     others = ImageChops.subtract(dark, lines)
     lone = others.filter(ImageFilter.BoxBlur(r)).point(lambda v: 255 if v < 255 * CLEAN_SPECK else 0)
     ra = max(6, round(70 * dpi / 300))                      # (about 6 mm around: a colon or full stop always has
@@ -3297,7 +3304,7 @@ def _clean_scan(im, dpi=300):
     # a speck is round: a dash, hyphen or bar on its own (like '-' in an empty table cell) is long and stays
     k = max(2, round(6 * dpi / 300))                        # (marked along 1 mm in a row: long)
     long_ = ImageChops.lighter(dark.filter(ImageFilter.BoxBlur((k, 0))), dark.filter(ImageFilter.BoxBlur((0, k))))
-    long_ = long_.point(lambda v: 255 if v > 205 else 0).filter(ImageFilter.MaxFilter(2 * k + 3))
+    long_ = _grow(long_.point(lambda v: 255 if v > 205 else 0), k + 1)
     lone = ImageChops.subtract(lone, long_)
     # a speck lies on paper: around it mostly white (on a coloured or dark area, like white text on a green
     # band, the little gaps between letters are not specks)
@@ -3306,16 +3313,18 @@ def _clean_scan(im, dpi=300):
     specks = ImageChops.darker(ImageChops.darker(dark, lone), on_paper)
     rest = ImageChops.subtract(ImageChops.subtract(dark, lines), long_)   # a speck goes as a whole: the rest of
     for _ in range(k):                                                    # its mark too (up to about 1 mm)
-        specks = ImageChops.darker(specks.filter(ImageFilter.MaxFilter(3)), rest)
-    specks = specks.filter(ImageFilter.MaxFilter(3))
+        specks = ImageChops.darker(_grow(specks, 1), rest)
+    specks = _grow(specks, 1)
     # light printed text (a grey footer, small print) is crisp: its strokes stand out sharply from the paper right
     # next to them, where smudges, shadows and the paper's tone are soft. Ink: dark, or lighter (to CLEAN_LIGHT)
     # and crisp.
     soft = lum.filter(ImageFilter.GaussianBlur(max(1, 2 * dpi / 300)))
-    crisp = ImageChops.subtract(soft, lum).point(lambda v: 255 if v > CLEAN_CRISP else 0).filter(ImageFilter.MaxFilter(5))
+    crisp = ImageChops.subtract(soft, lum).point(lambda v: 255 if v > CLEAN_CRISP else 0)
+    if dpi >= 250: crisp = _strokes(crisp)                  # (a grain of a photo's noise is crisp too)
+    crisp = _grow(crisp, 2)
     core = ImageChops.lighter(lum.point(lambda v: 255 if v < CLEAN_INK else 0),
                               ImageChops.darker(lum.point(lambda v: 255 if v < CLEAN_LIGHT else 0), crisp))
-    ink = core.filter(ImageFilter.MaxFilter(5))
+    ink = _grow(core, 2)
     # faint grey streaks: long, light, nearly unbroken lines that touch no ink - the shadow of the paper's edge,
     # folds, scanner glass marks (a row of light letters has gaps, so it is no streak)
     faint = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if CLEAN_INK <= v < cut else 0), grey), ink)
@@ -3324,15 +3333,16 @@ def _clean_scan(im, dpi=300):
     rf = max(4, round(24 * dpi / 300))                      # (about 4 mm around: pieces of a fold line too)
     sparse = others.filter(ImageFilter.BoxBlur(rf)).point(lambda v: 255 if v < 255 * CLEAN_FAINT else 0)
     streaks = ImageChops.lighter(streaks, ImageChops.subtract(ImageChops.darker(faint, sparse), crisp))
-    streaks = ImageChops.subtract(streaks.filter(ImageFilter.MaxFilter(3)), ink)
-    # pale grey with no darker core (rough or mottled paper, its grain): paper too. Print, however light, has one.
-    pale = ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if CLEAN_LIGHT <= v < cut else 0), grey), ink)
+    streaks = ImageChops.subtract(_grow(streaks, 1), ink)
+    # grey with no ink core near it (rough or mottled paper, its grain, a photo's noise, the soft shadow of a curled
+    # page): paper too. Print, however light, has one; lines stay.
+    pale = ImageChops.subtract(ImageChops.subtract(ImageChops.darker(lum.point(lambda v: 255 if CLEAN_INK <= v < cut else 0), grey), ink), lines)
     # the outer margin (scanner shadows along the paper's edges): light grey away from ink becomes white too
     edge = Image.new("L", out.size, 255)
     mx, my = round(w * CLEAN_MARGIN), round(h * CLEAN_MARGIN)
     edge.paste(0, (mx, my, w - mx, h - my))
     far = ImageChops.subtract(lum.point(lambda v: 255 if v >= round(255 * CLEAN_EDGE) else 0),
-                              core.filter(ImageFilter.MaxFilter(2 * r + 1)))
+                              _grow(core, r))
     shade = ImageChops.subtract(ImageChops.darker(ImageChops.darker(far, grey), edge), crisp)
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     out.paste(white, mask=pale)
@@ -8231,7 +8241,7 @@ class App(tk.Tk):
         ctl = {}
         def setting(): return (ctl["amount"].value, ctl["auto"].get()) if tones else None
         def run(d, k, x):
-            if pic: self.picture_change(kind, setting(), pic)(d, k, x)
+            if pic: self.picture_change(kind, setting())(d, k, x)
             else: self.pages_change(kind, setting())(d, only(d, [k]), lambda text: None)
         def build(body, changed):
             what = "the picture" if pic else "the scans"
@@ -8264,7 +8274,7 @@ class App(tk.Tk):
             amount.on = False; amount.draw()
             return amount
         def apply(pages):
-            change = self.picture_change(kind, setting(), pic) if pic else self.pages_change(kind, setting())
+            change = self.picture_change(kind, setting()) if pic else self.pages_change(kind, setting())
             if pic:
                 return self.change_one_picture(i, kind, self.PICTURE_DONE.get(kind, f"{kind} of the picture changed."),
                                                lambda: change(self.doc, i, pic["xref"]))
@@ -8297,13 +8307,12 @@ class App(tk.Tk):
                             + ("it was.)" if len(skipped) == 1 else "they were.)"))
         self.say(msg + "   (Undo to bring it back)"); self._note_until = time.time() + 10
 
-    def picture_change(self, kind, setting, pic):
-        """change(doc, k, xref) for one picture (pic: where it is drawn) on page k of doc: True if it changed."""
+    def picture_change(self, kind, setting):
+        """change(doc, k, xref) for one picture on page k of doc: True if it changed."""
         if kind == "Black & White":
             def bw(doc, k, xref):
-                x = _private_image(doc, doc[k], xref)
-                T = pic["transform"]; inch = math.hypot(T.a, T.b) / 72
-                _bw_image(doc, x, int(doc.xref_get_key(x, "Width")[1]) / inch if inch else 0)
+                plan = picture_plan(doc, doc[k], xref)
+                if plan: _bw_image(doc, *plan)
                 return True
             return bw
         change, quality = ((lambda p, dpi: p.convert("L")), 92) if kind == "Greyscale" else (self.tone_change(kind, setting), 88)

@@ -132,7 +132,9 @@
   `jpeg_bytes` and `image_object` are shared with Shrink and Flatten.
 - Clean Background (`_clean_scan`): ink is darker than `CLEAN_INK`, or up to `CLEAN_LIGHT` when crisp (`CLEAN_CRISP`:
   light grey print, where shadows and smudges are soft); faint streaks must be nearly unbroken (`CLEAN_STREAK`), so a
-  row of light letters is no streak; pale grey with no darker core (paper grain) is paper. Photos in scans can still
+  row of light letters is no streak; grey with no ink core near it (paper grain, a photo's noise, a curled page's soft
+  shadow) is paper; at 250 dpi and more a crisp mark must be a stroke (`_strokes`: 8 of 25 dots round it), as must B&W's
+  `_faint_ink`. Masks are widened with `_grow` (separable box blur, as MaxFilter but fast at any size). Photos in scans can still
   lose light areas (a light shirt): not handled yet. Black & White cleans a picture of ink and paper this way before
   its cut (`_bw_image`), so grain and specks don't turn black and light stamps stay whole.
 - `drop_key` falls back to null where deleting doesn't hold (the trailer of a file with an XRef stream): Sanitize
