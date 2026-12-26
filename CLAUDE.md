@@ -61,7 +61,7 @@
   the main button). `picture_tool(kind, i, pic)`: Auto Enhance, Contrast, Brightness, Greyscale, Black & White
   (`picture_change` / `pages_change`); also `hue`, `remove_background`, `clean_background`.
   `change_page_pictures` plans each picture (`picture_plan`) and changes it (`changed_pixels`) on several cores (`Workers`,
-  `_w_change`) when the change is a module function and there are `HEAVY_JOBS` pictures (closures, e.g. Contrast, stay here);
+  `_w_change`) when the change is a module function and there are `HEAVY_JOBS` pictures (or 2 of `HEAVY_PIXELS` together) (closures, e.g. Contrast, stay here);
   `detect_skew` searches roughly on a half-size copy, finely at full size.
   `run_on_pages(...)` applies a page tool (Undo, message); `picture_sub`, `reset_link`, `edit_slider`, `icon_image`.
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out; `text=` shows words in place of the number), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
@@ -125,7 +125,7 @@
   touches backgrounds: the owner removes them with Remove Background, whose strength he chooses.
 - Compact scans (`compact_scans`; Shrink, Scan's "Make the file much smaller"): MRC. `mrc_layers` splits a scan into
   ink (`_ink_cut`: half the local contrast; light ink on dark grounds over `MRC_DARK`), background (`_mean_of` fills under
-  the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); photos (`_photo_boxes`) stay in the background. `mrc_parts` packs
+  the ink; `MRC_BG_DPI`) and ink colours (`MRC_CELL`); a scan over `MRC_MAX_DPI` is reduced to it first; photos (`_photo_boxes`) stay in the background. `mrc_parts` packs
   them (in `Workers`), `_store_mrc` turns the scan picture into a Form drawing them in its square (drawing order, OCR
   text, notes kept), only if smaller; `mrc_parts` keeps a scan whose rebuilt layers don't look the same
   (`looks_same` at `MRC_BG_DPI`, `MRC_SAME`). A scan: one picture covering `SCAN_COVER` of the page (`image_dpi` too).

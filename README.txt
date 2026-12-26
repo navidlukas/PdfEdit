@@ -207,10 +207,12 @@ USING IT
     different there, it goes back one step gentler until it looks the same. A picture that can't
     get smaller without changing how it looks is left as it is.
     Scanned pages are compacted first (often a tenth of their size): the text stays sharp in black
-    and white at the scan's resolution, while paper, shading and photos are kept at 150 dpi, and
+    and white at the scan's resolution (at most 400 dpi: a sharper scan, such as a phone photo
+    of a page, is worked on at 400 dpi, which is faster and still sharper than print), while paper, shading and photos are kept at 150 dpi, and
     the colours of the ink are kept. Each compacted page is checked against the scan, and one that
     wouldn't look the same (a speckled logo, ragged bars) stays as the scan. Searchable text, notes
-    and anything drawn on the pages stay as they were.
+    and anything drawn on the pages stay as they were. Large scans are compacted on several
+    processor cores at once.
     For a file that must fit a limit (an upload or email), use Flatten with a size.
     After Flatten or Shrink the window's title also shows the size the file will
     have once saved.

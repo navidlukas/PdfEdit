@@ -3334,6 +3334,7 @@ def _clean_scan(im, dpi=300):
     return out
 
 HEAVY_JOBS = 3                                            # pictures for heavy changes (Clean Background) on several cores
+HEAVY_PIXELS = 30_000_000                                 # or 2 pictures this big together (two sharp photos of pages)
 
 def change_page_pictures(doc, pages, min_share, change, quality, progress, store=None):
     """change(picture, dpi) -> new picture, for every picture covering at least min_share of its page, on these
@@ -3341,7 +3342,7 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress, store
     to them (a module function, not a closure). store(doc, xref, (what change gave, stored as JPEG)) -> True if
     stored, in place of keeping the new pixels. Returns the pages with no such picture (or none stored)."""
     import pickle
-    todo = []                                              # (page, xref, dpi)
+    todo, pixels = [], 0                                   # (page, xref, dpi); their pixels together
     for i in pages:
         page, area = doc[i], abs(doc[i].rect)
         for im in page.get_images(full=True):
@@ -3349,13 +3350,13 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress, store
                 rects = page.get_image_rects(im[0])
                 if not rects or max(abs(r & page.rect) for r in rects) < min_share * area: continue
                 got = picture_plan(doc, page, im[0])
-                if got: todo.append((i, *got))
+                if got: todo.append((i, *got)); pixels += im[2] * im[3]
             except Exception:
                 continue
     try: pickle.dumps(change); jobs = len(todo)
     except Exception: jobs = 0
     done, at = set(), {i: k for k, i in enumerate(pages, 1)}
-    with Workers(doc, jobs=jobs, least=HEAVY_JOBS) as w:
+    with Workers(doc, jobs=jobs, least=2 if pixels >= HEAVY_PIXELS else HEAVY_JOBS) as w:
         for (i, x, _), got in zip(todo, w.map(_w_change, lambda a: _w_change(a, doc), [(x, dpi, change) for _, x, dpi in todo])):
             if got and (store(doc, x, got) if store else _set_image_pixels(doc, x, *got, False, quality=quality) or True):
                 done.add(i)
@@ -4063,6 +4064,7 @@ MRC_SOLID = 40          # a block this much darker than the paper round it: soli
 MRC_PHOTO_MIN = 9       # blocks: smaller photos stay with the ink
 MRC_BLOCK = 32          # px at 300 dpi
 MRC_BG_DPI, MRC_BG_Q = 150, 45
+MRC_MAX_DPI = 400       # a sharper scan (a phone photo of a page at 650 dpi) is compacted at this: its text as sharp
 MRC_CELL, MRC_FG_Q = 8, 60   # px of the scan per cell of the ink colours (37 dpi at 300)
 
 def _above(a, b):
@@ -4147,6 +4149,9 @@ def mrc_parts(pic, dpi):
     one that wouldn't look the same (MRC_SAME)."""
     if dpi <= MRC_BG_DPI * 1.1: return None
     from PIL import Image
+    if dpi > MRC_MAX_DPI * 1.05:                          # sharper than any printer shows: worked on at MRC_MAX_DPI
+        f = MRC_MAX_DPI / dpi; dpi = MRC_MAX_DPI
+        pic = pic.resize((max(1, round(pic.width * f)), max(1, round(pic.height * f))), Image.LANCZOS)
     ink, bg, fg = mrc_layers(pic, dpi)
     shown = Image.composite(fg.resize(ink.size, Image.BILINEAR), bg.resize(ink.size, Image.BILINEAR), ink)   # (as read)
     k = MRC_BG_DPI / dpi                                  # (compared as sharp as the background: a page that came out
