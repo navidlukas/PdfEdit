@@ -1,9 +1,9 @@
 # PdfEdit: notes for Claude
 
 ## Rules from the owner
-- **Always ask before any push to GitHub.** Keep changes local until the owner says to publish.
-  The owner often combines several updates into one release: when asked, list everything
-  changed since the last release, then ask once before pushing.
+- **Push to GitHub only when the owner says so.** Keep changes local until then; he often combines
+  several updates into one release. When he says push, push straight away: no list of changes and
+  no question first.
 - Raise `APP_VERSION` (top of `pdfedit.py`) only as part of an approved release push.
 - Keep the owner signed in to GitHub in the built-in browser; never sign out.
 - **Keep the code lean, clean and accurate.** No duplicate loops or functions, no dead code, unused
