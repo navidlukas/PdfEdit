@@ -587,17 +587,26 @@ def edit_span(doc, pno, span, text, shift=None):
                     and not any(abs(x - c["origin"][0]) < 0.3 and abs(y - c["origin"][1]) < 0.3 for x, y in left.get(c["c"], []))]
             put_chars(doc, page, of, lost, osize, ohs, orgb, o.get("dir", (1, 0)))
     if text:
-        size, hs, tc, rgb = text_style(span, font)
+        size, hs, _, rgb = text_style(span, font)
         if shift:                           # moved: every letter exactly as it was, just somewhere else
             dx, dy = shift
             pos = [(c["origin"][0] + dx, c["origin"][1] + dy, c["c"]) for c in span["chars"]]
         else:
-            (x0, y0), along, pos = span["origin"], 0.0, []
-            for c in text:                  # letter by letter along the text, with the original stretch and spacing
-                pos.append((x0 + along * hs * co, y0 + along * hs * si, c))
-                along += font.text_length(c, fontsize=size) + tc / hs
+            pos = laid_out(span, font, text)[0]
         put_chars(doc, page, font, pos, size, hs, rgb, (co, si))
     return note
+
+def laid_out(span, font, text, start=None, spacing=None):
+    """Where edit_span puts the letters of text in place of span: ([(x, y, letter)], length along the text), letter
+    by letter from the span's start (or start), with its original stretch and spacing (or this spacing)."""
+    size, hs, tc, _ = text_style(span, font)
+    if spacing is not None: tc = spacing
+    co, si = span.get("dir", (1, 0))
+    (x0, y0), along, pos = start or span["origin"], 0.0, []
+    for c in text:
+        pos.append((x0 + along * hs * co, y0 + along * hs * si, c))
+        along += font.text_length(c, fontsize=size) + tc / hs
+    return pos, along * hs
 
 def font_families():
     """Names of the font families in the fonts folder and installed on the computer, sorted."""
@@ -886,12 +895,16 @@ FLATTEN_MODES = {      # Flatten window: options from the smallest file to the l
 
 SCAN_COVER = 0.85       # a page is a scan when one picture covers this share of it
 
+def unturned(page):
+    """The page's box as stored, before its rotation: pictures' boxes (get_image_info, get_image_rects) are in it."""
+    return page.rect * page.derotation_matrix
+
 def image_dpi(page):
     """(highest image resolution on the page in dpi or 0, True if the page is a scan:
     one image covering most of the page)."""
     best, scan, area = 0, False, abs(page.rect)
     for im in page.get_image_info():
-        r = pymupdf.Rect(im["bbox"]) & page.rect
+        r = pymupdf.Rect(im["bbox"]) & unturned(page)
         if r.is_empty or r.width < 18 or r.height < 18: continue          # ignore icons under 1/4 inch
         dpi = max(im["width"] / (r.width / 72), im["height"] / (r.height / 72))
         best = max(best, dpi)
@@ -1204,7 +1217,7 @@ def page_info(page):
     if f > 1: name = real_paper(w, h, True)[0]
     pixels = ""
     if scan:
-        im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & page.rect))
+        im = max(page.get_image_info(), key=lambda m: abs(pymupdf.Rect(m["bbox"]) & unturned(page)))
         pixels = f"Scan: {im['width']} \u00d7 {im['height']} pixels"
     return (name + (" landscape" if w > h else "") + (f", enlarged {f:.1f} \u00d7" if f > 1 else "")) if name else "", w, h, dpi, pixels
 
@@ -2505,24 +2518,40 @@ while ($true) {
 }
 """
 
+def run_powershell(script, work, what, on_line=None, **settings):
+    """Run a PowerShell script (in folder work) with these settings (as PDFEDIT_ variables, also PDFEDIT_OUT=work): the
+    lines it printed, split at tabs ([kind, ...]), each also handed to on_line as it comes. what: for the message if
+    PowerShell can't be started ("Windows' scanning")."""
+    import subprocess, threading
+    path = os.path.join(work, "script.ps1")
+    with open(path, "w", encoding="utf-8-sig") as f: f.write(script)
+    env = dict(os.environ, PDFEDIT_OUT=work, **{"PDFEDIT_" + k.upper(): str(v) for k, v in settings.items()})
+    lines = []
+    try:
+        p = subprocess.Popen(POWERSHELL + [path], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        stop = threading.Timer(900, p.kill); stop.daemon = True; stop.start()   # (a script that hangs: stopped)
+        for raw in p.stdout:
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if "\t" in line:
+                lines.append(line.split("\t"))
+                if on_line: on_line(lines[-1])
+        p.wait(timeout=60); stop.cancel()
+    except (OSError, subprocess.SubprocessError) as e:
+        lines.append(["ERROR", f"{what} could not be started: {e}"])
+    return lines
+
 def run_scan(**settings):
     """Run SCAN_SCRIPT with these settings (scan="list", or device, source, intent, dpi): the folder it wrote the
     pictures in, and the lines it printed, split at tabs ([kind, ...])."""
-    import subprocess, tempfile
+    import tempfile
     work = tempfile.mkdtemp(prefix="pdfedit_scan_")
-    script = os.path.join(work, "scan.ps1")
-    with open(script, "w", encoding="utf-8-sig") as f: f.write(SCAN_SCRIPT)
-    env = dict(os.environ, PDFEDIT_OUT=work, **{"PDFEDIT_" + k.upper(): str(v) for k, v in settings.items()})
-    try:
-        out = subprocess.run(POWERSHELL + [script], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                             creationflags=NO_WINDOW, timeout=900).stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError) as e:
-        out = f"ERROR\tWindows' scanning could not be started: {e}"
-    return work, [line.rstrip("\r").split("\t") for line in out.splitlines() if "\t" in line]
+    return work, run_powershell(SCAN_SCRIPT, work, "Windows' scanning", **settings)
 
-def scan_pages(files, dpi, tone, straighten, clean, compact=False, progress=lambda text: None):
+def scan_pages(files, dpi, tone, straighten, clean, compact=False, read=None, progress=lambda text: None):
     """Scanned pictures (files) as a new PDF, a page each (its size from the resolution dpi the scanner used), then straightened
-    (Deskew), cleaned (Clean Background) and made black and white (tone "bw") or compact (Compact scans) as chosen."""
+    (Deskew), cleaned (Clean Background), their text read (Read Text, in language read) and made black and white
+    (tone "bw") or compact (Compact scans) as chosen."""
     import io
     from PIL import Image
     doc = pymupdf.open()
@@ -2535,6 +2564,7 @@ def scan_pages(files, dpi, tone, straighten, clean, compact=False, progress=lamb
     pages = list(range(len(doc)))
     if straighten: deskew_pages(doc, pages, progress)
     if clean: clean_background(doc, pages, progress)
+    if read: ocr_pages(doc, pages, read, progress)
     if tone == "bw": convert_colours(doc, pages, "bw", progress)
     elif compact: compact_scans(doc, pages, progress)
     return doc
@@ -3363,7 +3393,7 @@ def change_page_pictures(doc, pages, min_share, change, quality, progress, store
         for im in page.get_images(full=True):
             try:
                 rects = page.get_image_rects(im[0])
-                if not rects or max(abs(r & page.rect) for r in rects) < min_share * area: continue
+                if not rects or max(abs(r & unturned(page)) for r in rects) < min_share * area: continue
                 got = picture_plan(doc, page, im[0])
                 if got: todo.append((i, *got)); pixels += im[2] * im[3]
             except Exception:
@@ -3492,6 +3522,303 @@ def clean_background(doc, pages, progress=lambda text: None):
     """Clean Background: on each page, the scanned picture (one covering most of the page) gets pure white
     paper and no specks. Returns the pages that had no scan (left alone)."""
     return change_page_pictures(doc, pages, CLEAN_SCAN, _clean_scan, 85, progress)
+
+# ---------- Find: every page's text as one line of letters, each with its box and what kind of text it is ----------
+FIND_SEPARATORS = " ,.-/\u00a0\u2010\u2011\u2012\u2013\u2014\u2212"   # ignored when what is sought has a digit
+FIND_TINY = 1.5          # text smaller than this (points) can't be read: hidden
+FIND_KINDS = {"hidden": "hidden", "scan": "scan", "field": "form field", "comment": "comment"}   # (the list's tags)
+
+def find_index(page):
+    """The searchable text of page: [(letter, box or None, kind, where)] in reading order, lines and gaps between
+    words as spaces (box None). kind: "text" (visible), "hidden" (invisible, white on white, tiny or covered by a
+    shape drawn later), "scan" (the invisible text over a scan, from OCR), "field" (a form field's value) or
+    "comment". where: (run number, letter number) in the page's text runs (spans), or the field / comment's xref."""
+    runs, scan, out = list(spans(page)), image_dpi(page)[1], []
+    covers = [(pymupdf.Rect(d["rect"]), d.get("seqno", 0)) for d in page.get_drawings()
+              if d.get("fill") is not None and (d.get("fill_opacity") or 1) >= 0.9]
+    shot = None                                            # (the page, small: is white text on white?)
+    def kind_of(s):
+        nonlocal shot
+        t = s.get("trace") or {}
+        if t.get("type") == 3: return "scan" if scan else "hidden"
+        r = pymupdf.Rect(s["bbox"]); mid = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+        if t.get("opacity", 1) < 0.05 or s["size"] < FIND_TINY or any(seq > t.get("seqno", 1e9) and c.contains(mid) for c, seq in covers):
+            return "hidden"
+        if min(pymupdf.sRGB_to_pdf(s["color"])) > 0.9:     # white text: hidden where the page behind it is white too
+            if shot is None: shot = page.get_pixmap(dpi=30, alpha=False, colorspace=pymupdf.csGRAY)
+            box = (r * page.rotation_matrix * (30 / 72)).irect & shot.irect
+            px = [shot.pixel(x, y)[0] for x in range(box.x0, box.x1) for y in range(box.y0, box.y1)]
+            if not px or sum(px) / len(px) > 235: return "hidden"
+        return "text"
+    last = None
+    for n, s in enumerate(runs):
+        kind, size = kind_of(s), s["size"]
+        for k, c in enumerate(s["chars"]):
+            b = pymupdf.Rect(c["bbox"])
+            if last is not None:
+                if abs(c["origin"][1] - last[1]) > size * 0.5 or c["origin"][0] < last[0].x0 - size:
+                    out.append(("\n", None, None, None))   # a new line
+                elif b.x0 - last[0].x1 > size * 0.25 and out[-1][0] != " " and c["c"] != " ":
+                    out.append((" ", None, None, None))    # a gap between words (no space in the PDF)
+            out.append((c["c"], b, kind, (n, k))); last = (b, c["origin"][1])
+    for w in page.widgets() or []:
+        if isinstance(w.field_value, str) and w.field_value.strip():
+            out += [("\n", None, None, None)] + [(c, w.rect, "field", w.xref) for c in w.field_value]
+    for a in page.annots() or []:
+        if a.info.get("content", "").strip():
+            out += [("\n", None, None, None)] + [(c, a.rect, "comment", a.xref) for c in a.info["content"]]
+    return runs, out
+
+def _folded(text, case):
+    """text as Find compares it: full-width letters, digits and signs as ordinary ones (１２３ = 123, ：= :), accents
+    taken off (é = e), small letters for capitals unless case counts."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return t if case else t.casefold()
+
+def find_in(letters, query, case=False, words=False):
+    """Where query is in letters (find_index): [(first, end)] letter numbers. Line ends and runs of spaces are one
+    space, a word broken over two lines with a hyphen is whole; with a digit in query, spaces, commas, dots, dashes and
+    slashes don't count (2450 finds 2,450.00; an IBAN typed without spaces finds it with them)."""
+    digits = any(c.isdigit() for c in query)
+    def flat(seq):                                         # [(letter, number)] -> compared text and where each came from
+        text, at, join = [], [], False
+        for j, (c, k) in enumerate(seq):
+            if c in "-\u00ad" and j + 2 < len(seq) and seq[j + 1][0] == "\n" and seq[j + 2][0].isalpha():
+                join = True; continue                      # (and the line end after it)
+            if join: join = False; continue
+            if c.isspace():
+                if digits or not text or text[-1] == " ": continue
+                c = " "
+            elif digits and c in FIND_SEPARATORS: continue
+            for f in _folded(c, case): text.append(f); at.append(k)
+        return "".join(text).rstrip(), at
+    q = flat([(c, 0) for c in query])[0].strip()
+    text, at = flat([(c[0], k) for k, c in enumerate(letters)])
+    found, start = [], 0
+    while q and (p := text.find(q, start)) >= 0:
+        a, b = at[p], at[p + len(q) - 1] + 1
+        start = p + len(q)
+        if words and ((a > 0 and letters[a - 1][0].isalnum()) or (b < len(letters) and letters[b][0].isalnum())): continue
+        found.append((a, b))
+    return found
+
+def match_boxes(letters, a, b):
+    """The boxes of letters a..b on the page as displayed (one per line; a field or comment: its own box)."""
+    out = []
+    for c, box, kind, _ in letters[a:b]:
+        if box is None: continue
+        if kind in ("field", "comment"):
+            if box not in out: out.append(box)
+        elif out and abs(out[-1].y0 - box.y0) < box.height * 0.5 and box.x0 >= out[-1].x0: out[-1] = out[-1] | box
+        else: out.append(pymupdf.Rect(box))
+    return out
+
+def match_line(letters, a, b, room=46):
+    """The line a match is on, for the list: its words round the match, shortened to about room letters."""
+    s = a
+    while s > 0 and letters[s - 1][0] != "\n": s -= 1
+    e = b
+    while e < len(letters) and letters[e][0] != "\n": e += 1
+    line = "".join(c[0] for c in letters[s:e]).strip()
+    if len(line) <= room: return line
+    k = max(0, min(a - s - room // 3, len(line) - room))
+    return ("\u2026" if k else "") + line[k:k + room].strip() + ("\u2026" if k + room < len(line) else "")
+
+def replace_matches(doc, i, runs, letters, matches, new):
+    """Replace these matches (find_in) on page i with new: in the text itself, in its own font, size and colour, the
+    rest of each line moved along; in a form field or comment, its text. Matches on scans and hidden text are left.
+    Returns (how many were replaced, whether a line now runs past the page's right margin)."""
+    page, by_run, other, done = doc[i], {}, {}, 0
+    for a, b in matches:
+        kind = letters[a][2]
+        if kind in ("field", "comment"):
+            other.setdefault(letters[a][3], []).append((a, b))
+        elif kind == "text":
+            parts = [(c[3], k) for k, c in enumerate(letters[a:b], a) if c[3] is not None]
+            first = parts[0][0][0] if parts else None
+            for (n, k), _ in parts:                        # the first run gets the new text, the others lose theirs
+                by_run.setdefault(n, {})[k] = new if n == first and k == parts[0][0][1] else ""
+            done += bool(parts)
+    def plan(s, change):                                   # a run with its matched letters replaced: every other
+        chars, k, pos, dx = s["chars"], 0, [], 0.0         # letter where it was (justified spacing kept), those after a
+        text = "".join(change.get(k, c["c"]) for k, c in enumerate(chars))   # change moved along by it
+        font = pick_font(doc, page, s, text.strip() or "a")[0]
+        co, si = s.get("dir", (1, 0))
+        while k < len(chars):
+            o = chars[k]["origin"]
+            if k not in change:
+                pos.append((o[0] + dx * co, o[1] + dx * si, chars[k]["c"])); k += 1; continue
+            j = k
+            while j < len(chars) and j in change: j += 1
+            b = chars[j - 1]["bbox"]                       # (to the end of the last letter: the gap after it stays)
+            old = (b[2] - o[0]) * co + ((b[3] if si > 0 else b[1]) - o[1]) * si
+            size, hs = text_style(s, font)[:2]             # the new word spaced as the letters it replaces
+            own = sum(font.text_length(c["c"], fontsize=size) for c in chars[k:j]) * hs
+            gap = (old - own) / max(1, j - k - 1) if j - k > 1 else 0.0
+            laid, length = laid_out(s, font, "".join(change[m] for m in range(k, j)), (o[0] + dx * co, o[1] + dx * si), gap)
+            pos += laid; dx += length - (gap if length else 0) - old; k = j
+        return pos, dx, font
+    lines = {}                                             # the runs changed, and every run on their lines
+    for n in by_run:
+        s = runs[n]
+        line = [m for m, o in enumerate(runs) if abs(o["origin"][1] - s["origin"][1]) < s["size"] * 0.5
+                and o.get("dir", (1, 0)) == s.get("dir", (1, 0))]
+        lines[min(line)] = sorted(line, key=lambda m: runs[m]["origin"][0])
+    past = False
+    for line in lines.values():
+        plans, shift, moves, prev = {m: plan(runs[m], by_run[m]) for m in line if m in by_run}, 0.0, {}, None
+        for m in line:                                     # each run moves by the changes left of it in the same words:
+            if prev is not None and runs[m]["bbox"][0] - runs[prev]["bbox"][2] > runs[prev]["size"] * 1.5:
+                shift = 0.0                                # (a column further along, such as an amount, stays put)
+            moves[m] = shift; shift += plans[m][1] if m in plans else 0; prev = m
+            past = past or runs[m]["bbox"][2] + shift > page.rect.width - 18
+        for m in reversed(line):                           # right to left: nothing written over what is still to move
+            s, d = runs[m], moves[m]; co, si = s.get("dir", (1, 0))
+            if m in plans:
+                pos, _, font = plans[m]
+                edit_span(doc, i, s, "")                   # (the run taken out, neighbours it touches put back)
+                size, hs, _, rgb = text_style(s, font)
+                put_chars(doc, page, font, [(x + d * co, y + d * si, c) for x, y, c in pos], size, hs, rgb, (co, si))
+            elif abs(d) > 0.01: edit_span(doc, i, s, s["text"], shift=(d * co, d * si))
+    for xref, found in other.items():
+        text = "".join(c[0] for c in letters if c[3] == xref)
+        for a, b in sorted(found, reverse=True):
+            k = next(k for k, c in enumerate(letters) if c[3] == xref)
+            text = text[:a - k] + new + text[b - k:]
+        w = next((w for w in page.widgets() or [] if w.xref == xref), None)
+        if w: w.field_value = text; w.update()
+        else:
+            note = next(a for a in page.annots() if a.xref == xref); note.set_info(content=text); note.update()
+        done += len(found)
+    return done, past
+
+def erase_matches(doc, i, letters, matches):
+    """Remove these matches for good: the letters of text (hidden text too), the words in a scan's picture (Smart
+    Erase), the words in a form field or comment. Returns how many were removed."""
+    page, words, scans, other = doc[i], [], [], {}
+    for a, b in matches:
+        kind = letters[a][2]
+        if kind in ("field", "comment"): other.setdefault(letters[a][3], []).append((a, b))
+        elif kind == "scan": scans += match_boxes(letters, a, b)
+        else:
+            for c in letters[a:b]:                        # each letter, a little inside its box (its neighbours stay)
+                if c[1] is not None and c[0].strip():
+                    r = c[1]; words.append(pymupdf.Rect(r.x0 + r.width * 0.3, r.y0 + r.height * 0.2,
+                                                        r.x1 - r.width * 0.3, r.y1 - r.height * 0.2))
+    for r in words: page.add_redact_annot(r)
+    if words: page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    for r in scans: erase_content(doc, i, (r + (-2, -2, 2, 2)) * page.rotation_matrix)
+    if other: replace_matches(doc, i, [], letters, [m for found in other.values() for m in found], "")
+    return len(matches)
+
+# ---------- Read Text (OCR): Windows' own text reader turns the words of a scan into invisible text over them ----------
+OCR_DPI = 300           # scans are read at this resolution (on the paper they stand for), at most what Windows takes
+OCR_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Foundation.IAsyncOperation`1, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.Streams.RandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+  $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+  $awaiter = [WindowsRuntimeSystemExtensions].GetMember('GetAwaiter').Where({ $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }, 'First')[0]
+  function Await($op, $type) { $awaiter.MakeGenericMethod($type).Invoke($null, @($op)).GetResult() }
+  $inv = [Globalization.CultureInfo]::InvariantCulture
+  if ($env:PDFEDIT_OCR -eq 'list') {
+    "MAX`t" + [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+    foreach ($l in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) { "LANG`t" + $l.LanguageTag + "`t" + $l.DisplayName }
+    exit
+  }
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($env:PDFEDIT_LANG))
+  if ($null -eq $engine) { "ERROR`tWindows can't read this language ($env:PDFEDIT_LANG)."; exit }
+  $k = 0
+  foreach ($path in ($env:PDFEDIT_FILES -split "`n")) {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    foreach ($line in $result.Lines) {
+      foreach ($w in $line.Words) {
+        $b = $w.BoundingRect
+        "WORD`t$k`t" + $b.X.ToString($inv) + "`t" + $b.Y.ToString($inv) + "`t" + $b.Width.ToString($inv) + "`t" + $b.Height.ToString($inv) + "`t" + $w.Text
+      }
+    }
+    $stream.Dispose()
+    "DONE`t$k"; $k++
+  }
+} catch { "ERROR`t" + $_.Exception.Message }
+"""
+
+def run_ocr(on_line=None, **settings):
+    """Run OCR_SCRIPT (ocr="list" for the languages, or lang and the pictures, files) on Windows: the lines it
+    printed, split at tabs; on_line hears each one as it comes. Elsewhere: none."""
+    if sys.platform != "win32": return []
+    import tempfile, shutil
+    work = tempfile.mkdtemp(prefix="pdfedit_ocr_")
+    try: return run_powershell(OCR_SCRIPT, work, "Windows' text reader", on_line, **settings)
+    finally: shutil.rmtree(work, ignore_errors=True)
+
+_OCR_LANGS = []
+def ocr_languages():
+    """The languages Windows can read: (the largest picture it takes, in pixels; [(tag, name)]), asked once."""
+    if not _OCR_LANGS:
+        lines = run_ocr(ocr="list")
+        most = next((int(l[1]) for l in lines if l[0] == "MAX" and l[1].isdigit()), 0)
+        _OCR_LANGS.append((most, [(l[1], l[2]) for l in lines if l[0] == "LANG" and len(l) > 2]))
+    return _OCR_LANGS[0]
+
+def needs_text(page):
+    """A scanned page with (almost) no text of its own yet: Read Text can read it."""
+    return image_dpi(page)[1] and len(page.get_text().strip()) < 10
+
+def ocr_pages(doc, pages, lang, progress=lambda text: None, run=None):
+    """Read Text: the scanned pages among pages (0-based) without text get each word Windows reads as invisible text
+    exactly over it (the page looks the same; its text can be found, selected and copied). Returns the pages left
+    alone (not scans, already with text, or nothing read). run: run_ocr (tests give their own)."""
+    import tempfile, shutil
+    todo = [i for i in pages if needs_text(doc[i])]
+    if not todo: return list(pages)
+    most = ocr_languages()[0] or 10000
+    work, zooms, files = tempfile.mkdtemp(prefix="pdfedit_ocr_"), [], []
+    try:
+        for i in todo:                                     # each page as Windows will see it (turned as displayed)
+            page = doc[i]
+            z = min(OCR_DPI / 72 / paper_scale(page), (most - 1) / max(page.rect.width, page.rect.height))
+            files.append(os.path.join(work, f"p{i}.png")); zooms.append(z)
+            page.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False).save(files[-1])
+        got = {}
+        def heard(line):
+            if line[0] == "DONE": progress(f"page {int(line[1]) + 1} / {len(todo)}\u2026")
+        for line in (run or run_ocr)(lang=lang, files="\n".join(files), on_line=heard):
+            if line[0] == "ERROR": raise RuntimeError(line[1])
+            if line[0] == "WORD" and len(line) > 6 and line[6].strip():
+                got.setdefault(int(line[1]), []).append((line[6], *map(float, line[2:6])))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for k, i in enumerate(todo):
+        if k in got: add_text_layer(doc[i], [(t, x / zooms[k], y / zooms[k], w / zooms[k], h / zooms[k]) for t, x, y, w, h in got[k]])
+    return [i for i in pages if i not in [todo[k] for k in got]]
+
+def add_text_layer(page, words):
+    """Invisible text for each word (text, x, y, w, h: its box on the page as displayed), exactly over it: in the
+    standard Chinese font (any letter, nothing stored in the file), sized to the box, turned with the page; a space
+    after each word except Chinese, Japanese and Korean ones (written without spaces)."""
+    rot = page.rotation
+    sh = page.new_shape()
+    for text, x, y, w, h in words:
+        size = h * 0.95
+        base = pymupdf.Point(x, y + h * 0.8) * page.derotation_matrix
+        k = w / max(0.1, pymupdf.get_text_length(text, fontname="china-s", fontsize=size))
+        if not any(ord(c) >= 0x2E80 for c in text): text += " "   # (words of spaced languages keep a space after them)
+        sh.insert_text(base, text, fontname="china-s", fontsize=size, render_mode=3, rotate=rot,
+                       morph=(base, pymupdf.Matrix(1, k) if rot % 180 else pymupdf.Matrix(k, 1)))
+    sh.commit()
 
 # ---------- Contrast and Brightness: a slider, and Auto from the picture's own darkest and lightest tones ----------
 CONTRAST_MIN = 0.02     # pictures smaller than this share of the page (icons) are left alone
@@ -4244,7 +4571,7 @@ def image_items(doc):
     places = {}
     for i, page in enumerate(doc):
         for im in page.get_image_info(xrefs=True):
-            if im.get("xref", 0): places.setdefault(im["xref"], []).append((i, pymupdf.Rect(im["bbox"]) & page.rect, paper_scale(page)))
+            if im.get("xref", 0): places.setdefault(im["xref"], []).append((i, pymupdf.Rect(im["bbox"]) & unturned(page), paper_scale(page)))
     out = []
     for x, at in places.items():
         try:
@@ -4994,6 +5321,9 @@ class Dialog(tk.Toplevel):
 # ---------- tooltips: what a button or menu item does (mouse still on it for 3 seconds) ----------
 # ---------- tool icons (drawn from simple outline paths, sharp at any screen scale) ----------
 TOOL_ICONS = {
+    "find": "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM15.5 15.5L20 20",
+    "up": "M12 19V5M6 11l6-6 6 6", "down": "M12 5v14M6 13l6 6 6-6",
+    "Read Text": "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 9h8M12 9v7",
     "Fit": "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",          # (the zoom control's Fit: four corners of a square)
     "Add Text": "M5 6h14M12 6v13M9 19h6", "Copy Area": "M8 8h11v11H8zM5 16V5h11",
     "Erase": "M15 4l5 5-9 9H7l-3-3zM12 7l5 5",
@@ -5277,7 +5607,7 @@ def badge_icon(kind, px):
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend",
-              "Greyscale", "Black & White", "Clean Background", "Shrink")),
+              "Greyscale", "Black & White", "Clean Background", "Read Text", "Shrink")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
     ("Security", ("Flatten", "Unlock", "Sanitize")),
 )
@@ -5290,7 +5620,7 @@ TIP_DELAY = 3000                                          # ms without moving th
 TIPS = {
     "File": "Open and save PDFs, document properties and PdfEdit settings.",
     "section Edit": "Change what is on the pages: Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark and "
-                    "Blend; and the whole document: Greyscale, Black & White, Clean Background and Shrink. "
+                    "Blend; and the whole document: Greyscale, Black & White, Clean Background, Read Text and Shrink. "
                     "(Right-click a picture for its own tools.)",
     "Add Text": "Click on the page where the new text should go, then type it and choose font, size and colour.",
     "Copy Area": "Drag a box around anything on the page (a picture, text, a logo...) to copy it as one picture, "
@@ -5306,6 +5636,9 @@ TIPS = {
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
     "Auto Rotate": "Turn sideways or upside-down pages the right way up: this page or all pages. Pages it can't judge are left as they are.",
     "Deskew": "Straighten scanned pages that are slightly tilted: this page or all pages. No quality is lost.",
+    "Read Text": "Scanned pages: read their text (Windows' own text reader, on this PC), so it can be found, selected "
+                 "and copied. The page looks the same.",
+    "Find": "Find text in the document; replace it or erase it (Ctrl+F).",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
@@ -5352,6 +5685,7 @@ class App(tk.Tk):
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
         self.fitted, self.fit_size = False, None           # (at Fit until zoomed: fit_again)
+        self.mark_imgs = {}                                # (Find's see-through marks, by size and colour)
         if sys.platform == "win32":
             try:                                           # own taskbar button with the PdfEdit icon (not Python's)
                 import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PdfEdit.PdfEdit")
@@ -5431,10 +5765,11 @@ class App(tk.Tk):
             b = BarButton(bar, cmd, text=txt, font=self.bar_font, fg="#555555")
             self.bar_items.append(b); self.bar_text_btns.append(b)
             self.bar_tips[b] = TIPS.get(tip, "")
-        self.bar_sep = tk.Frame(bar, width=1, height=20, bg=LINE); self.bar_sep.margin = 6   # (6 px each side)
-        self.bar_items.append(self.bar_sep)
+        self.bar_seps = [tk.Frame(bar, width=1, height=20, bg=LINE) for _ in range(2)]   # (6 px each side)
         self.bar_icon_btns = []
-        for k, cmd, tip in (("undo", self.do_undo, "Undo"), ("redo", self.do_redo, "Redo")):
+        for k, cmd, tip in ((None, None, None), ("undo", self.do_undo, "Undo"), ("redo", self.do_redo, "Redo"),
+                            (None, None, None), ("find", self.find, "Find")):
+            if not k: self.bar_items.append(self.bar_seps[len(self.bar_icon_btns) // 2]); continue
             b = BarButton(bar, cmd); b.icon = k
             self.bar_items.append(b); self.bar_icon_btns.append(b); self.bar_tips[b] = TIPS.get(tip, "")
         tk.Frame(self, height=1, bg=LINE).pack(fill="x")
@@ -5502,6 +5837,7 @@ class App(tk.Tk):
         for k, f in {f"<{MOD}-s>": self.save, f"<{MOD}-S>": self.save_as, f"<{MOD}-z>": self.do_undo,
                      "<Command-Z>" if MAC else "<Control-y>": self.do_redo,
                      f"<{MOD}-0>": lambda: self.set_zoom(None), f"<{MOD}-9>": lambda: self.set_zoom("fit"),
+                     f"<{MOD}-f>": self.find, f"<{MOD}-h>": lambda: self.find(replace=True),
                      f"<{MOD}-i>": self.show_info, f"<{MOD}-p>": self.print_pdf, "<Escape>": self.cancel_mode, "<Return>": self.apply_crop,
                      f"<{MOD}-v>": self.paste_key, f"<{MOD}-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
@@ -5795,7 +6131,7 @@ class App(tk.Tk):
             img = tk.PhotoImage(data=tool_icon(b.icon, P(18), "#444444", 1.8))
             hov = tk.PhotoImage(data=tool_icon(b.icon, P(18), DIALOG_COLOR, 1.8))
             self.bar_icons[b.icon] = (img, hov); b.layout(P(6), size=(P(32), P(32)), image=img, hover_image=hov)
-        self.bar_sep.config(width=1, height=P(20)); self.bar_sep.margin = P(6)
+        for sep in self.bar_seps: sep.config(width=1, height=P(20)); sep.margin = P(6)
         self.lock.pack_configure(padx=(P(14), 0)); self.zoom_cv.pack_configure(padx=(P(14), 0))
         self.status.pack_configure(padx=(0, P(14))); self.size_lbl.config(padx=P(4))
         self.make_lock_images()
@@ -6008,6 +6344,7 @@ class App(tk.Tk):
             else:
                 self.cv.create_image(x, y, image=got[0], anchor="nw", tags=(f"img{i}", "img"))
         if self.edit: self.edit_follow()
+        self.draw_marks()
         i = self.current()
         self.show_page_info(i)
         self.draw_zoom(f"{round(self.zoom / self.actual * 100)}%")
@@ -6953,6 +7290,8 @@ class App(tk.Tk):
         if s:
             kind = "table" if "table" in s else "picture" if "xref" in s else "text"
             menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
+            if kind == "text" and (word := self.word_at(e, i, s)):
+                menu.add_command(label=f"Find \u201c{word}\u201d", command=lambda: self.find(query=word))
         if getattr(self, "copied", None) or clipboard_picture():
             menu.add_command(label=keys("Paste      Ctrl+V"), command=self.paste_key)
         if s and "xref" in s:
@@ -6972,6 +7311,15 @@ class App(tk.Tk):
         if not menu.index("end") is None:
             try: menu.tk_popup(e.x_root, e.y_root)
             finally: menu.grab_release()
+
+    def word_at(self, e, i, s):
+        """The word of text run s (page i) under the mouse, for Find (its letter by where the mouse is along the run)."""
+        x0, _, x1, _ = self.span_box(i, s)
+        t = s["text"]; k = min(len(t) - 1, max(0, int((self.cv.canvasx(e.x) - x0) / max(1, x1 - x0) * len(t))))
+        a = b = k
+        while a > 0 and not t[a - 1].isspace(): a -= 1
+        while b < len(t) and not t[b].isspace(): b += 1
+        return t[a:b].strip(".,;:()[]\"'")[:40]
 
     def copy_item(self, i, s):
         """Copy a text run (as real text, and its words to the Windows clipboard), a picture or a table (as a
@@ -6999,6 +7347,204 @@ class App(tk.Tk):
         if note: self.say(note)
 
     # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
+
+    # ---------- Find & Replace, in the panel ----------
+    FIND_MARK, FIND_HERE = (255, 214, 0, 105), (255, 140, 0, 130)   # a match on the page / the one shown in the list
+
+    def find(self, replace=False, query=None, at=None, note=""):
+        """Find & Replace in the panel (Ctrl+F, the top bar's magnifier, a word's right-click menu): every match on every
+        page as you type, marked on the pages and listed; Replace (this one, then the next) and Replace All in the text
+        itself, its font, size and colour kept; Erase All; Read Text for scans without text yet. at: (page, letter) to
+        go on from (after a change); note: what was just done."""
+        e = self.edit
+        if e and getattr(e, "find", None):                 # (open already: back to its boxes)
+            if query is not None: e.find["q"].set(query)
+            box = e.find["boxes"][1 if replace else 0]; box.focus_set(); box.selection_range(0, "end")
+            return
+        if not self.tool_ready(): return
+        st = self.find_st = getattr(self, "find_st", None) or {"q": "", "r": "", "case": False, "words": False}
+        if query is not None: st["q"] = query
+        F = {}                                             # the panel's parts and what it found
+        def build(body, changed):
+            self.section(body, "Find")
+            F["q"], F["r"] = tk.StringVar(body, st["q"]), tk.StringVar(body, st["r"])
+            qe = tk.Entry(body, textvariable=F["q"]); qe.pack(fill="x", padx=24, ipady=4)
+            row = tk.Frame(body); row.pack(fill="x", padx=24, pady=(6, 0))
+            F["count"] = tk.Label(row, text="", fg=MUTED, anchor="w"); F["count"].pack(side="left")
+            for k, step in (("down", 1), ("up", -1)):
+                tk.Button(row, image=self.icon_image(k, TEXT), padx=8, pady=4,
+                          command=lambda s=step: go(s)).pack(side="right", padx=(4, 0))
+            row = tk.Frame(body); row.pack(fill="x", padx=24, pady=(6, 0))
+            F["case"], F["words"] = tk.BooleanVar(body, st["case"]), tk.BooleanVar(body, st["words"])
+            for key, text in (("case", "Match case"), ("words", "Whole words")):
+                tk.Checkbutton(row, text=text, variable=F[key], command=later).pack(side="left", padx=(0, 18))
+            self.section(body, "Replace with")
+            re_ = tk.Entry(body, textvariable=F["r"]); re_.pack(fill="x", padx=24, ipady=4)
+            row = tk.Frame(body); row.pack(fill="x", padx=24, pady=(6, 0))
+            row.columnconfigure((0, 1), weight=1, uniform="b")
+            tk.Button(row, text="Replace", command=replace_one).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+            tk.Button(row, text="Erase All", command=erase_all).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+            F["note"] = tk.Label(body, text=note, fg=SUCCESS if note else MUTED, anchor="w", justify="left")
+            F["note"].pack(fill="x", padx=24, pady=(10, 0))
+            F["read"] = tk.Button(body, text="Read Text", command=lambda: self.read_text(F["unread"]))
+            self.section(body, "Found")
+            F["list"] = tk.Listbox(body, height=12, activestyle="none", relief="flat", highlightthickness=0, bd=0,
+                                   bg=PANEL_BG, fg=TEXT, selectbackground=HOVER_BG, selectforeground=DIALOG_COLOR,
+                                   font=self.ui_font, exportselection=False)
+            F["list"].pack(fill="both", expand=True, padx=24)
+            F["list"].bind("<<ListboxSelect>>", lambda ev: F["list"].curselection() and show(F["list"].curselection()[0]))
+            qe.bind("<Return>", lambda ev: (go(1), "break")[1]); qe.bind("<Shift-Return>", lambda ev: (go(-1), "break")[1])
+            re_.bind("<Return>", lambda ev: (replace_one(), "break")[1])   # (not the panel's Enter: Replace All)
+            F["q"].trace_add("write", lambda *a: later()); F["boxes"] = (qe, re_)
+            return re_ if replace else qe
+        def later():                                       # search again a moment after the last key
+            if F.get("job"): self.after_cancel(F["job"])
+            F["job"] = self.after(200, search)
+        def search():
+            st.update(q=F["q"].get(), case=F["case"].get(), words=F["words"].get())
+            if F.get("more"): self.after_cancel(F["more"])
+            F.update(found=[], cur=-1, page=0, unread=[], job=None, more=None, index=F.get("index", {}))
+            F["list"].delete(0, "end"); more()
+        def more():                                        # a few pages at a time: the window stays free
+            if self.edit is not e_ or F["job"]: return
+            q, n = st["q"].strip(), len(self.doc)
+            for i in range(F["page"], min(n, F["page"] + 6)):
+                if i not in F["index"]: F["index"][i] = find_index(self.doc[i])
+                if needs_text(self.doc[i]): F["unread"].append(i)
+                letters = F["index"][i][1]
+                for a, b in find_in(letters, q, st["case"], st["words"]) if q else []:
+                    kind = letters[a][2]
+                    F["found"].append((i, a, b, kind))
+                    tag = FIND_KINDS.get(kind, "")
+                    page = str(i + 1).rjust(len(str(n)), "\u2007")   # (figure spaces: the lines start together)
+                    F["list"].insert("end", f"Page {page}    {match_line(letters, a, b)}" + (f"    \u00b7 {tag}" if tag else ""))
+                    if F["cur"] < 0 and (at is None or (i, a) >= at): show(len(F["found"]) - 1)
+            F["page"] = min(n, F["page"] + 6)
+            if F["page"] < n: F["count"].config(text=f"{len(F['found'])} so far, page {F['page']} / {n}\u2026"); F["more"] = self.after(1, more)
+            else: told()
+            self.draw_marks()
+        def told():                                        # the count, and what Replace leaves
+            found, k = F["found"], F["cur"]
+            F["count"].config(text=(f"{k + 1} of {len(found)}" if k >= 0 else f"{len(found)} found") if st["q"].strip() else "")
+            scans = sum(f[3] == "scan" for f in found); hidden = sum(f[3] == "hidden" for f in found)
+            parts = [note] if note else []
+            if scans: parts.append(f"{scans} on scans: found, but only Erase All changes them (the words are part of the picture).")
+            if hidden: parts.append(f"{hidden} hidden (white, tiny or covered): Replace leaves {'it' if hidden == 1 else 'them'}, Erase All removes {'it' if hidden == 1 else 'them'}.")
+            if F["unread"]: parts.append(f"{describe_pages([p + 1 for p in F['unread']]).capitalize()}: scanned without text, so not searched yet.")
+            F["note"].config(text="\n".join(parts), fg=SUCCESS if note and len(parts) == 1 else MUTED)
+            if F["unread"]: F["read"].pack(anchor="w", padx=24, pady=(8, 0), after=F["note"])
+            else: F["read"].pack_forget()
+        def show(k):                                       # match k: chosen in the list, scrolled into view, orange
+            F["cur"] = k; i, a, b, _ = F["found"][k]
+            F["list"].selection_clear(0, "end"); F["list"].selection_set(k); F["list"].see(k)
+            boxes = [r * self.doc[i].rotation_matrix for r in match_boxes(F["index"][i][1], a, b)]
+            if boxes and self.tops:
+                r, cw, ch = boxes[0], self.cv.winfo_width(), self.cv.winfo_height()
+                x, y = self.lefts[i] + r.x0 * self.zoom, self.tops[i] + r.y0 * self.zoom
+                vx, vy = self.cv.canvasx(0), self.cv.canvasy(0)
+                if not (vx <= x <= vx + cw - 40 and vy + 20 <= y <= vy + ch - 40): self.view_to(x - cw / 3, y - ch / 3)
+            told(); self.show()
+        def go(step):
+            if F["found"]: show((F["cur"] + step) % len(F["found"]))
+        def changed_by(do, what):                          # Replace / Erase on the document: Undo, then Find again
+            was, snap = self.dirty, self.snapshot()
+            here = F["found"][F["cur"]][:2] if F["cur"] >= 0 else None
+            st["r"] = F["r"].get()
+            try: counted = do()
+            except Exception as ex:
+                self.doc, self.dirty = pymupdf.open("pdf", snap[0]), was; self.reset()
+                return self.error("Find & Replace", f"Could not change the text:\n{ex}")
+            if not counted: self.dirty = was; return self.find(at=here)
+            self.checkpoint(snap); self.reset_keep_view()
+            self.find(at=here, note=what(counted))
+        def pages_of(found):
+            out = {}
+            for i, a, b, kind in found: out.setdefault(i, []).append((a, b))
+            return out
+        def replace_in(found):
+            got = [replace_matches(self.doc, i, *F["index"][i], m, F["r"].get()) for i, m in pages_of(found).items()]
+            return sum(g[0] for g in got), any(g[1] for g in got)
+        def replace_one():
+            if F["cur"] < 0: return
+            if F["found"][F["cur"]][3] in ("scan", "hidden"): return go(1)    # (not replaceable: on to the next)
+            changed_by(lambda: replace_in([F["found"][F["cur"]]])[0], lambda n: "")
+        def replace_all(pages=None):
+            found = [f for f in F["found"] if f[3] not in ("scan", "hidden")]
+            if not found: return self.find(note="Nothing to replace: the matches are on scans or hidden.")
+            res = {}
+            def do(): res["n"], res["past"] = replace_in(found); return res["n"]
+            changed_by(do, lambda n: f"\u2713 Replaced {n} in the text's own font and size. Undo brings it back."
+                       + ("\nA line now runs past the page's margin: please check it." if res["past"] else ""))
+        def erase_all():
+            found = F["found"]
+            if not found: return
+            if not self.ask_yes_no("Erase All", f"Remove all {len(found)} matches for good? They are taken out of the "
+                                   "text (and of the picture on scans); Undo brings them back until you save."): return
+            changed_by(lambda: sum(erase_matches(self.doc, i, F["index"][i][1], m) for i, m in pages_of(found).items()),
+                       lambda n: f"\u2713 Erased {n}. Undo brings {'it' if n == 1 else 'them'} back.")
+        self.edit_panel("Find & Replace", f"All {len(self.doc)} page{'s' if len(self.doc) != 1 else ''}", self.current(),
+                        build, None, replace_all, main="Replace All", cancel="Close")
+        e_ = self.edit; e_.find = F
+        search()
+
+    def draw_marks(self):
+        """The matches of Find on the pages in view: yellow, the one chosen orange (see-through, over the page)."""
+        self.cv.delete("found")
+        F = getattr(self.edit, "find", None)
+        if not F or not self.tops: return
+        a, b = self.page_at(self.cv.canvasy(0)), self.page_at(self.cv.canvasy(self.cv.winfo_height()))
+        cache = self.mark_imgs
+        for k, (i, s, e, _) in enumerate(F.get("found", [])):
+            if not a <= i <= b: continue
+            colour = self.FIND_HERE if k == F["cur"] else self.FIND_MARK
+            for r in match_boxes(F["index"][i][1], s, e):
+                r = r * self.doc[i].rotation_matrix
+                w, h = max(2, round(r.width * self.zoom)), max(2, round(r.height * self.zoom))
+                key = (w, h, colour)
+                if key not in cache:
+                    cache[key] = tk.PhotoImage(data=drawn_png(w, h, lambda dr, k_, c=colour: dr.rectangle((0, 0, w * k_, h * k_), fill=c)))
+                self.cv.create_image(self.lefts[i] + r.x0 * self.zoom, self.tops[i] + r.y0 * self.zoom, anchor="nw",
+                                     image=cache[key], tags="found")
+        if len(cache) > 400: cache.clear()
+
+    def read_text(self, pages=None):
+        """Read Text (Edit, or the Find panel for its scans without text): Windows reads the words of scanned pages
+        without text, and each becomes invisible text over it. In the panel: the language (when Windows has several)
+        and the pages; at once when there is nothing to choose."""
+        if not self.tool_ready(): return
+        if sys.platform != "win32":
+            return self.info("Read Text", "Read Text uses Windows' own text reader (Windows 10 or 11), so it isn't available here.")
+        langs = ocr_languages()[1]
+        if not langs:
+            return self.info("Read Text", "Windows has no text reader language yet. Add one (for example English, or Chinese "
+                             "(Simplified)) in Windows Settings \u203a Time & language \u203a Language & region, then try again.")
+        n = len(self.doc)
+        unread = [i for i in range(n) if needs_text(self.doc[i])]
+        if not unread: return self.say("Every page already has its text: nothing to read.")
+        saved = load_settings().get("ocr_lang")
+        st = {"lang": saved if saved in dict(langs) else langs[0][0]}
+        def apply(chosen):
+            save_setting("ocr_lang", st["lang"])
+            self.run_on_pages("Read Text", "Could not read the text", lambda d, p, progress: ocr_pages(d, p, st["lang"], progress),
+                              chosen, "no scan without text: nothing to read.", "text read: it can now be found, selected and copied")
+        if len(langs) == 1 and (n == 1 or pages): return apply(pages or unread)
+        def build(body, changed):
+            self.section(body, "Language")
+            row = tk.Frame(body); row.pack(fill="x", padx=24)
+            chips = {}
+            def pick(tag):
+                st["lang"] = tag
+                for t, b in chips.items(): self.paint_chip(b, t == tag)
+            for tag, name in langs: chips[tag] = self.chip(row, name, lambda t=tag: pick(t), width=0)
+            pick(st["lang"])
+            tk.Label(body, text="The languages Windows can read. Add others in Windows Settings \u203a Time & language "
+                     "\u203a Language & region.", fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=24, pady=(8, 0))
+            tk.Label(body, text="Each word becomes invisible text over the scan: the page looks the same, and its text can "
+                     "be found, selected and copied. Read on this PC: nothing is sent anywhere.", fg=MUTED, anchor="w",
+                     justify="left").pack(fill="x", padx=24, pady=(14, 0))
+        i = self.current() if self.current() in unread else unread[0]
+        self.edit_panel("Read Text", f"Scanned pages without text: {describe_pages([p + 1 for p in unread])}", i, build,
+                        None, apply, pages=True, main="Read Text")
 
     def draw_zoom(self, text):
         """The zoom control, as in the design: a #F4F2F2 pill (radius 8, 3 px padding) holding \u2212 (28 x 26),
@@ -7139,7 +7685,7 @@ class App(tk.Tk):
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
-                "Clean Background": self.clean_background, "Blend": self.blend,
+                "Clean Background": self.clean_background, "Blend": self.blend, "Read Text": self.read_text,
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
         self.tool_icons = {}
@@ -7750,9 +8296,10 @@ class App(tk.Tk):
                 chips[key, v] = b = self.chip(row, t, lambda k=key, v=v: choose(k, v), width=0); b.config(padx=10)
         set_device()
         self.section(d, "Then")
-        straighten, clean, compact = (tk.BooleanVar(d, value=False) for _ in range(3))   # (each scan: glass, nothing ticked)
+        straighten, clean, read, compact = (tk.BooleanVar(d, value=False) for _ in range(4))   # (each scan: glass, nothing ticked)
         for name, var, text in (("straighten", straighten, "Straighten crooked pages (Deskew)"),
                                 ("clean", clean, "Clean the background (paper white, specks removed)"),
+                                ("read", read, "Read the text, so it can be found and copied (Read Text)"),
                                 ("compact", compact, "Make the file much smaller (sharp text, photos at 150 dpi)")):
             tick[name] = tk.Checkbutton(d, text=text, variable=var, anchor="w"); tick[name].pack(fill="x", padx=24)
         fit()
@@ -7797,7 +8344,8 @@ class App(tk.Tk):
             try:
                 if files:
                     used = next((int(l[1]) for l in lines if l[0] == "DPI" and l[1].isdigit()), st["dpi"])
-                    steps = straighten.get(), clean.get(), compact.get()   # (read here: the job doesn't touch the window)
+                    lang = read.get() and (load_settings().get("ocr_lang") or next(iter(ocr_languages()[1]), [None])[0])
+                    steps = straighten.get(), clean.get(), compact.get(), lang   # (read here: the job doesn't touch the window)
                     place(in_background("Making the pages", lambda progress: scan_pages(files, used, st["tone"], *steps, progress)))
                     st["count"] += len(files)
             except Exception as ex:
@@ -8066,13 +8614,14 @@ class App(tk.Tk):
         self.say(f"Shrunk: {nice_size(disk or before)} \u2192 about {nice_size(after)}   ({what}).   Save to keep it, or Undo.")
         self._note_until = time.time() + 12; self.size_when_saved(after)
 
-    def edit_panel(self, title, sub, i, build, run, apply, pic=None, pages=False, main="Apply"):
+    def edit_panel(self, title, sub, i, build, run, apply, pic=None, pages=False, main="Apply", cancel="Cancel"):
         """Open a tool in the panel (wider while it is open), for one picture (pic, on page i) or for pages (pages:
         a Pages choice; the page in the middle of the view shows the change). build(body, changed) adds the tool's
         settings to body, calls changed() after each change and returns the widget for the keyboard. run(doc, k, x)
         makes the change on doc's page k (x: the picture's xref there); the page shown is a one-page copy with its
         pictures at screen size, so it is quick. apply(pages) makes it for real (pages: 0-based; [i] for one picture).
-        Cancel, Esc, another tool, Undo or another document close it unchanged."""
+        Cancel, Esc, another tool, Undo or another document close it unchanged. run None: nothing to show (Find).
+        cancel: the other button's text."""
         self.end_edit()
         n = len(self.doc)
         e = self.edit = types.SimpleNamespace(i=i, pic=pic, run=run, follow=pages, base=None, shown=None, compare=False,
@@ -8090,11 +8639,12 @@ class App(tk.Tk):
         if pages and n > 1:                                # Pages: this page, all, or the pages typed
             pg = tk.Frame(f); pg.pack(fill="x")
             e.pages, entry = self.pages_choice(pg, n, e.i, lambda: e.on_pages and e.on_pages())
-        hold = tk.Label(f, text="  Hold to compare with the original", fg=MUTED, anchor="w", compound="left", cursor="hand2",
-                        image=self.icon_image("original", MUTED))
-        hold.pack(fill="x", padx=24, pady=(18, 0))
-        def compare(on): e.compare = on; self.imgs.pop(e.i, None); self.show()
-        hold.bind("<ButtonPress-1>", lambda ev: compare(True)); hold.bind("<ButtonRelease-1>", lambda ev: compare(False))
+        if run:
+            hold = tk.Label(f, text="  Hold to compare with the original", fg=MUTED, anchor="w", compound="left",
+                            cursor="hand2", image=self.icon_image("original", MUTED))
+            hold.pack(fill="x", padx=24, pady=(18, 0))
+            def compare(on): e.compare = on; self.imgs.pop(e.i, None); self.show()
+            hold.bind("<ButtonPress-1>", lambda ev: compare(True)); hold.bind("<ButtonRelease-1>", lambda ev: compare(False))
         def ok():                                          # (also Enter)
             chosen_pages = e.pages()
             if isinstance(chosen_pages, str): return entry.focus_set()
@@ -8102,7 +8652,7 @@ class App(tk.Tk):
         e.ok = ok
         bf = tk.Frame(f); bf.pack(side="bottom", fill="x", padx=24, pady=20)      # Cancel, then the main button
         bf.columnconfigure((0, 1), weight=1, uniform="b")                          # (beside the page: nearest the mouse)
-        tk.Button(bf, text="Cancel", command=self.end_edit).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        tk.Button(bf, text=cancel, command=self.end_edit).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         b = e.main = tk.Button(bf, text=main, command=ok); b.primary = True; b.grid(row=0, column=1, sticky="ew", padx=(4, 0))
         focus = build(body, changed)
         self.tools_inner.place_forget(); f.place(x=0, y=0, relwidth=1, relheight=1)
@@ -8174,7 +8724,7 @@ class App(tk.Tk):
         if not e: return
         self.edit = None
         if e.job: self.after_cancel(e.job)
-        e.frame.destroy(); self.cv.delete("editframe")
+        e.frame.destroy(); self.cv.delete("editframe"); self.cv.delete("found")
         self.tools_inner.place(x=0, y=self.tools_scroll, relwidth=1)
         if self.tools_pinned: self.resize_tools()
         else: self.hide_tools(slide=False)
@@ -8205,7 +8755,7 @@ class App(tk.Tk):
     def edit_preview(self):
         """Show the open tool's change on its page: made on a one-page copy (its pictures at screen size)."""
         e = self.edit
-        if not e: return
+        if not e or not e.run: return
         e.job = None
         if e.follow: e.sub.config(text=f"Page {e.i + 1}")
         if not e.base: e.base = preview_copy(self.doc, e.i, e.pic and e.pic["xref"], self.zoom)

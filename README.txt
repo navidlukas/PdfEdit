@@ -29,7 +29,7 @@ RUN FROM SOURCE (optional)
   3. python pdfedit.py  [file.pdf]
 
 USING IT
-  Top line: File, Open, Save, Print, Undo, Redo. On the right: the page number with the page's paper size
+  Top line: File, Open, Save, Print, Undo, Redo, Find (the magnifier, Ctrl+F). On the right: the page number with the page's paper size
   (A4, Letter landscape, or its size) and, for scans and other pictures, their dpi. Click a size to switch
   between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels. Then the zoom (- 100% + Fit; click the percentage for actual size, Ctrl+0; Fit shows the whole page, Ctrl+9. A PDF opens at Fit and stays fitted when you resize the window, until you zoom. A page larger than any paper, such as a scan saved at 72 dpi that is 1.9 m tall, or a scan larger than any scanner takes (a phone photo of a page kept at the photo's size, 38 x 51 cm), shows as the paper it is, e.g. "A4, enlarged 9.2 x", with its real dpi; it zooms quickly, as only the part in view is drawn, and Shrink and the picture tools treat it as that paper) and the lock (how the PDF is protected; click it for Document Properties).
   While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a maroon bar over the top of
@@ -178,6 +178,30 @@ USING IT
     shadows and smudges are soft). The grain of rough paper goes too, and on phone photos of
     pages the photo's noise and the soft shadow of a curled page. Black & White cleans the same way
     first, so these don't turn into black specks.
+  - Find & Replace (Ctrl+F, the magnifier in the top line, or right-click a word: Find "word"): opens in
+    the panel. Every match on every page is found as you type, marked on the pages (the one chosen in
+    orange) and listed with its page and line; Enter or the arrows go to the next one, Shift+Enter back,
+    a line of the list jumps to it. Capitals don't count (unless Match case), Whole words skips "Ltda"
+    when you look for "Ltd". Numbers and codes are found however they are written: 2450 finds 2,450.00,
+    and an IBAN or account number typed without spaces finds it with spaces, dashes or dots. Full-width
+    digits and signs of Chinese documents (１２３，：) count as ordinary ones, accents don't count
+    (é = e), and a word broken over two lines (with or without a hyphen) is still found. It also finds
+    text typed in form fields and comments, and hidden text: white on white, tiny, or covered by a
+    shape (marked "hidden" in the list).
+    Replace with (Ctrl+H): Replace changes this one and goes on to the next; Replace All changes them
+    all. The new words are written in the text's own font, size and colour, every other letter stays
+    where it was (justified spacing too), the rest of the words on that line move along, and a column
+    further along (an amount) stays put; if a line now runs past the page's margin, you are told.
+    Matches on scans and hidden text are left by Replace. Erase All removes every match for good (from
+    the text, and from the picture on scans, as Smart Erase); it asks first. Undo takes any of these
+    back in one step.
+  - Read Text (Edit, the Find panel, or Scan's "Read the text"): makes scanned pages searchable. Windows'
+    own text reader (Windows 10 and 11, on this PC: nothing is sent anywhere) reads each word, and it
+    becomes invisible text exactly over it: the page looks the same, and its text can be found, selected
+    and copied, here and in other programs. Only scanned pages without text are read. Windows reads the
+    languages installed in Settings > Time & language > Language & region: for Chinese documents add
+    Chinese (Simplified) there once (with it, mixed Chinese and English pages are read). Printed text is
+    read well; handwriting and stamps hardly or not at all. Not on a Mac yet.
   - Tools in the panel: a tool opens in the panel only when there is something to set or choose
     (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
     and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it

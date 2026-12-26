@@ -99,6 +99,17 @@
   `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
   Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel, Print and Export (`chosen.ranges()`: each part typed).
   Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
+  Find & Replace (`find`, panel via `edit_panel` with run None and cancel "Close"; Ctrl+F / Ctrl+H, top-bar magnifier,
+  right-click `word_at`): `find_index(page)` (letters with boxes and kinds: text / hidden / scan / field / comment;
+  hidden: invisible, white on white, under `FIND_TINY`, or under a later opaque shape by `seqno`), `find_in` (folded by
+  `_folded`; with a digit, `FIND_SEPARATORS` ignored; hyphenated words joined), `match_boxes`, `match_line`,
+  `replace_matches` (only the matched letters rewritten, others in place, the rest of the words on the line moved
+  along with `laid_out`, a far column kept), `erase_matches`; `draw_marks` puts see-through marks over the pages.
+  The panel searches a few pages at a time (`more`); a change reopens it (`at`, `note`), Undo in one step.
+  Read Text (`read_text`, `ocr_pages`): `OCR_SCRIPT` (Windows.Media.Ocr through PowerShell, `run_ocr` / `run_powershell`,
+  lines as they come), `ocr_languages` (asked once), `needs_text`, `add_text_layer` (invisible "china-s" text sized to
+  each word, turned with the page). Windows only; tests replace `run_ocr`. `unturned(page)`: the page box pictures'
+  boxes are in (a turned scan is a scan).
   Scan (File > Scan, Windows only, `scan`): `run_scan` runs `SCAN_SCRIPT` (PowerShell + WIA, `POWERSHELL` as for Word)
   for the scanner list (its sources and each source's resolutions: greyed out with `paint_choices`, as in Print) and the
   pictures (the scanner's own format, BMP if it names none; feeder one page per transfer, as some refuse 'all';
