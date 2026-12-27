@@ -5800,6 +5800,8 @@ def badge_icon(kind, px):
         draw_path(dr, path, s / 24, fore, round(2.2 * s / 24))
     return drawn_png(px, px, draw)
 
+TOOLS_EDGE = 8           # px: the maroon strip on the left edge while the panel isn't pinned; the mouse on it opens it
+TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TOOL_SECTIONS = (                                          # the tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend")),
     ("Whole document", ("Greyscale", "Black & White", "Clean Background", "Read Text", "Shrink")),
@@ -6018,9 +6020,12 @@ class App(tk.Tk):
         self.saved_lbl.pack(side="right", padx=(0, 18))
         # the tools on the left (build_tools), then the page view
         body = tk.Frame(self, bg=BG); body.pack(fill="both", expand=True)
-        self.tools = tk.Frame(body, bg=PANEL_BG); self.tools.pack(side="left", fill="y"); self.tools.pack_propagate(False)
-        tk.Frame(body, width=1, bg=LINE).pack(side="left", fill="y")
-        view = tk.Frame(body, bg=BG); view.pack(side="left", fill="both", expand=True)
+        self.tools = tk.Frame(body, bg=PANEL_BG); self.tools.pack_propagate(False)     # (placed by place_tools)
+        self.panel_line = tk.Frame(body, width=1, bg=LINE)
+        self.edge = tk.Frame(body, width=TOOLS_EDGE, bg=DIALOG_COLOR, cursor="hand2")   # (unpinned: the mouse on it
+        self.edge.bind("<Enter>", lambda e: self.show_tools()); self.edge.bind("<Button-1>", lambda e: self.show_tools())
+        self.add_tip(self.edge, "Tools: move the mouse here")                             #  slides the panel in)
+        view = self.view = tk.Frame(body, bg=BG); view.pack(side="left", fill="both", expand=True)
         self.cv = tk.Canvas(view, bg=BG, highlightthickness=0, yscrollincrement=1)    # pixel exact (smooth zoom)
         def yscroll(*a):                                   # scrollbar arrows: one SCROLL_STEP per click
             if len(a) == 3 and a[0] == "scroll" and a[2] == "units": return self.cv.yview_scroll(int(a[1]) * SCROLL_STEP, "units")
@@ -6166,20 +6171,21 @@ class App(tk.Tk):
         self.show_lock()
 
     def layout_bar(self, e=None):
-        """The top bar to the design's measurements (56 px high, 18 px at the ends, 6 px between buttons, each
-        centred): the PDF mark (10 px after it), Open, Save, Print | Undo, Redo | the file's name and size; from the
-        right the protection, Find (8 px before it), the zoom and the page (14 px after it). Where the window is too
-        narrow: Open / Save / Print lose their words, the name loses its middle, then the page goes."""
+        """The top bar (design "A", slim; 18 px at the ends, 6 px between buttons, each centred): the PDF mark (10 px
+        after it), Open, Save, Print | Undo, Redo | the file's name and size; from the right the protection, Find (8 px
+        before it), the zoom and the page (14 px after it). Where the window is too narrow: Open / Save / Print lose
+        their words, the name loses its middle, then the page goes."""
         W = self.bar.winfo_width()
         if W <= 1: return
-        P = self.bar_px; H = P(56); mid = lambda w: (H - w.winfo_reqheight()) // 2
+        P, H, B = self.bar_px, int(self.bar.cget("height")), self.btn_h
+        mid = lambda w: (H - w.winfo_reqheight()) // 2
         def left_part(words):                              # (each item and its x, to the divider before the name)
             if words != self.bar_words:
                 self.bar_words = words
                 for b in self.bar_items:
-                    if b: b.text = b.label if words else ""; b.layout(P(8), size=b.sizes[words], icon_px=P(18), gap=P(7))
-            x, out = P(18) + P(28) + P(16), []             # (the mark, 10 + 6 px; buttons 6 px apart; a divider
-            for b in self.bar_items:                       #  8 + 6 px either side; the name 14 + 6 px after it)
+                    if b: b.text = b.label if words else ""; b.layout(P(7), size=b.sizes[words], icon_px=self.icon_px, gap=P(6))
+            x, out = P(18) + int(self.brand.cget("width")) + P(16), []   # (the mark, 10 + 6 px; buttons 6 px apart;
+            for b in self.bar_items:                       #  a divider 8 + 6 px either side; the name 14 + 6 px after)
                 if b is None: x += P(8); out.append((None, x)); x += 1 + P(14); continue
                 out.append((b, x)); x += b.sizes[words][0] + P(6)
             return out, x + P(14)
@@ -6194,11 +6200,11 @@ class App(tk.Tk):
         if x + name_w > right: items, x = left_part(False)  # (the whole name first: Open / Save / Print lose their words)
         if x + min(name_w, P(120)) > right:                # (no room for the page: it goes, the name has its space)
             right = spots[2][1] - P(20); spots = spots[:3]
-        self.brand.place(x=P(18), y=(H - P(28)) // 2)
+        self.brand.place(x=P(18), y=mid(self.brand))
         sep = iter(self.seps)
         for b, bx in items:
-            if b is None: next(sep).place(x=bx, y=(H - P(22)) // 2, width=1, height=P(22))
-            else: b.place(x=bx, y=(H - b.sizes[self.bar_words][1]) // 2)
+            if b is None: next(sep).place(x=bx, y=(H - round(B * 0.6)) // 2, width=1, height=round(B * 0.6))
+            else: b.place(x=bx, y=(H - B) // 2)
         self.doc_lbl.config(text=fit_text(self.full_name, self.bar_bold, max(P(40), right - x - self.disk_lbl.winfo_reqwidth())))
         lift = round(text_lift(self, self.bar_font))       # (words in labels centred by their capitals, as on buttons)
         self.doc_lbl.place(x=x, y=mid(self.doc_lbl) - lift)
@@ -6414,31 +6420,35 @@ class App(tk.Tk):
     def error(self, title, text, parent=None): self.message(title, text, "error", parent=parent)
 
     def bar_px(self, n):
-        """n pixels of the design (Text Size 10 at 100 % screen scale), at this screen and Text Size."""
+        """n pixels of the design at this screen's scale (100 %: as they are)."""
         return max(1, round(n * self.bar_scale))
 
     def size_bar(self):
-        """The design's measurements at this screen and Text Size: the top bar 56 px high, its buttons 34 px high
-        with 18 px icons (8 px round an icon alone, 12 px round an icon and its word, 7 px between them), 13 px words;
-        the PDF mark 28 px; dividers 1 x 22 px; the status bar 28 px with 12 px words; File menu icons 16 px; the
-        tool panel (size_tools)."""
-        self.bar_scale = self.winfo_fpixels("1i") / 96 * self.ui_font.cget("size") / 10
-        P = self.bar_px
-        for f, n in ((self.bar_font, 13), (self.bar_bold, 13), (self.bar_small, 12), (self.bar_tiny, 11)): f.configure(size=-P(n))
-        self.bar.config(height=P(56)); self.sbar.config(height=P(28))
+        """The bars' measurements (design "A", slim): their words are the chosen Text Size; icons as tall as a line
+        of it, buttons a line plus 12 px, the top bar 10 px taller (38 px at 13 px words), the status bar a line plus
+        6 px; the PDF mark 6 px less than a button; spaces in screen pixels (bar_px). Also the File menu's icons and
+        the tool panel (size_tools)."""
+        self.bar_scale = self.winfo_fpixels("1i") / 96
+        P, n = self.bar_px, self.ui_font.cget("size")
+        for f in (self.bar_font, self.bar_bold, self.bar_small): f.configure(size=n)
+        self.line = self.bar_font.metrics("linespace")
+        self.icon_px = max(12, round(self.line * 0.95))
+        I, B = self.icon_px, self.line + P(12)
+        self.btn_h = B
+        self.bar.config(height=B + P(10)); self.sbar.config(height=self.line + P(6))
         for b in self.bar_items:
             if not b: continue
-            alone = P(18) + 2 * P(8)
             b.label = getattr(b, "label", b.text)
-            b.sizes = {False: (alone, P(34)), True: (P(18) + P(7) + self.bar_font.measure(b.label) + 2 * P(12) if b.label else alone, P(34))}
+            b.sizes = {False: (B, B), True: (I + P(6) + self.bar_font.measure(b.label) + 2 * P(10) if b.label else B, B)}
         self.bar_words = None
-        self.find_btn.layout(P(8), size=(P(34), P(34)), icon_px=P(18))
-        c, n = self.brand, P(28)                           # the PDF mark (the File menu)
-        c.config(width=n, height=n); c.delete("all")
-        c.create_image(0, 0, anchor="nw", image=PillButton.shape(n, n, P(7), DIALOG_COLOR))
-        c.create_text(n / 2, n / 2 - text_lift(self, self.bar_tiny), text="PDF", fill="#FFFFFF", font=self.bar_tiny)
+        self.find_btn.layout(P(7), size=(B, B), icon_px=I)
+        c, m = self.brand, B - P(6)                        # the PDF mark (the File menu)
+        self.bar_tiny.configure(size=-max(7, round(m * 0.39)))
+        c.config(width=m, height=m); c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=PillButton.shape(m, m, round(m / 4), DIALOG_COLOR))
+        c.create_text(m / 2, m / 2 - text_lift(self, self.bar_tiny), text="PDF", fill="#FFFFFF", font=self.bar_tiny)
         for label, icon in self.menu_icons:
-            self.file_menu.entryconfig(self.file_menu.index(label), image=icon_photo(icon, P(16), "#77706A", 1.8))
+            self.file_menu.entryconfig(self.file_menu.index(label), image=icon_photo(icon, I, "#77706A", 1.8))
         self._zoom_text = None; self.draw_zoom(getattr(self, "zoom_shown", "100%"))
         self.show_lock()
         if hasattr(self, "tool_sections"): self.size_tools()
@@ -6506,7 +6516,8 @@ class App(tk.Tk):
         b, P = self.lock, self.bar_px
         b.text, b.icon = text, "lock_closed" if state == "locked" else "lock_open"
         b.fg = b.icon_fg = LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR
-        if text: b.layout(P(8), pad=(P(12), P(8)), icon_px=P(16), gap=P(7))
+        if text: b.layout(P(7), size=(self.icon_px + P(6) + self.bar_font.measure(text) + 2 * P(10), self.btn_h),
+                          icon_px=self.icon_px, gap=P(6))
         else: b.config(width=1)
         self.layout_bar()
 
@@ -8039,8 +8050,8 @@ class App(tk.Tk):
                         None, apply, pages=True, main="Read Text")
 
     def draw_zoom(self, text):
-        """The zoom control, as in the design: a soft grey pill (radius 9, 3 px padding) holding \u2212, the percentage
-        (52 px wide), + and Fit (34 x 28 px each, 16 px icons), 2 px apart; the part under the mouse turns white."""
+        """The zoom control, as in the design: a soft grey pill (radius 9, 3 px padding, as tall as a button) holding
+        \u2212, the percentage, + and Fit, 2 px apart; the part under the mouse turns white."""
         self.zoom_shown = text
         cv, P = self.zoom_cv, self.bar_px
         key = (text, self.bar_scale)
@@ -8048,7 +8059,8 @@ class App(tk.Tk):
             if self._zoom_text[0] != text: cv.itemconfigure("pct", text=text); self._zoom_text = key
             return
         self._zoom_text = key
-        pad, bw, bh, mid, g = P(3), P(34), P(28), P(52), P(2)
+        pad, g = P(3), P(2)                                # (as tall as a button; the parts a line plus 6 px)
+        bh = self.btn_h - 2 * pad; bw, mid = bh + P(6), self.bar_font.measure("000%") + P(16)
         w, h = pad * 2 + bw * 3 + mid + g * 3, pad * 2 + bh
         cv.config(width=w, height=h); cv.delete("all")
         cv.create_image(0, 0, anchor="nw", image=PillButton.shape(w, h, P(9), PILL_BG))
@@ -8056,7 +8068,7 @@ class App(tk.Tk):
         for k, x0 in enumerate(xs):
             cv.create_image(x0, pad, anchor="nw", image=PillButton.shape(mid if k == 1 else bw, bh, P(7), "#FFFFFF"),
                             state="hidden", tags=(f"zh{k}", "zh"))
-        n = P(16)
+        n = self.icon_px - P(2)
         for x0, icon in ((xs[0], "minus"), (xs[2], "plus"), (xs[3], "Fit")):   # (whole pixels: sharp)
             cv.create_image(x0 + (bw - n) // 2, (h - n) // 2, anchor="nw", image=icon_photo(icon, n, "#555555", 1.8))
         cv.create_text(xs[1] + mid / 2, h / 2 - text_lift(self, self.bar_font), text=text, font=self.bar_font,
@@ -8182,14 +8194,18 @@ class App(tk.Tk):
         # the panel on the left: every tool by section (a tool with settings opens in it, wider)
         p = self.tools_inner = tk.Frame(self.tools, bg=PANEL_BG)          # (moves up and down with the wheel when
         p.place(x=0, y=0, relwidth=1); self.tools_scroll = 0              #  the window is too low for all tools)
+        head = self.tools_head = tk.Frame(p, bg=PANEL_BG)
+        tk.Label(head, text="Tools", bg=PANEL_BG, fg="#9A948D", font=self.bar_font).pack(side="left")
+        self.pin_btn = PillButton(head, self.toggle_pin, font=self.bar_font, fg="#77706A", icon="pin", bg=PANEL_BG, soft=True)
+        self.pin_btn.pack(side="right"); self.add_tip(self.pin_btn, "Pin: keep the tools open. Click again to let them hide.")
         self.tool_sections = []
         for name, tools in TOOL_SECTIONS:
             hdr = tk.Label(p, text=" ".join(name.upper()), bg=PANEL_BG, fg="#A09A93", anchor="w")
             self.add_tip(hdr, TIPS.get("section " + name, ""))
             rows = []
             for t in tools:
-                b = PillButton(p, cmds[t], text=t, font=self.bar_font, fg="#383838", icon=t, icon_fg="#77706A",
-                               bg=PANEL_BG, align="w", soft=True)
+                b = PillButton(p, lambda c=cmds[t]: self.tool_pick(c), text=t, font=self.bar_font, fg="#383838", icon=t,
+                               icon_fg="#77706A", bg=PANEL_BG, align="w", soft=True)
                 b.tool = t; self.add_tip(b, TIPS.get(t, "")); rows.append(b)
                 self.tool_buttons.append(b)
                 if t in ("Erase", "Smart Erase", "Copy Area"): self.erase_btns[t] = b
@@ -8204,22 +8220,27 @@ class App(tk.Tk):
             w.bind("<Button-5>", lambda e: wheel(type("E", (), {"delta": -120})()))
             for c in w.winfo_children(): bind_wheel(c)
         bind_wheel(self.tools)
-        self.tools_w, self.edit = 0, None
+        self.tools_w, self.edit, self.tools_shown, self._tools_job = 0, None, False, None
+        self.tools_pinned = load_settings().get("tools_pinned", True)
         self.size_tools()
 
     def size_tools(self):
-        """The tool panel to the design's measurements at the Text Size: 248 px wide (wider for long names), 14 px
-        at the top, 12 px at the sides; section names 10.5 px spaced capitals (12 px above, 5 px below); tools 30 px
-        high (18 px icons, 11 px to the name), so all of them fit a full-HD screen."""
-        P = self.bar_px
-        self.list_w = max(P(224), P(10) * 2 + P(18) + P(11) + max(self.bar_font.measure(t) for _, ts in TOOL_SECTIONS for t in ts))
-        first = True
+        """The tool panel (design "A") at the Text Size: its words the chosen size, rows a line plus 12 px with icons
+        as tall as a line, section names 2 points smaller in spaced capitals; 12 px at the sides; at least 248 px wide."""
+        P, L, I = self.bar_px, self.line, self.icon_px
+        self.list_w = max(P(224), P(10) * 2 + I + P(11) + max(self.bar_font.measure(t) for _, ts in TOOL_SECTIONS for t in ts))
+        self.tools_head.pack(fill="x", padx=P(12) + P(10), pady=(P(10), 0))
+        self.pin_btn.text = "Pinned" if self.tools_pinned else "Pin"
+        self.pin_btn.layout(P(6), size=(I + P(5) + self.bar_font.measure(self.pin_btn.text) + 2 * P(8), L + P(8)),
+                            icon_px=I - P(2), gap=P(5))
+        self.pin_btn.set_on(self.tools_pinned)
+        small = (self.bar_font.actual()["family"], max(7, self.ui_font.cget("size") - 2), "bold")
         for hdr, rows in self.tool_sections:
-            hdr.config(font=(self.bar_small.actual()["family"], -P(10.5), "bold"))
-            hdr.pack(fill="x", padx=P(12) + P(10), pady=(P(14) if first else P(12), P(5))); first = False
+            hdr.config(font=small)
+            hdr.pack(fill="x", padx=P(12) + P(10), pady=(P(12), P(5)))
             for b in rows:
-                b.layout(P(7), pad=(P(10), 0), size=(self.list_w, P(30)), icon_px=P(18), gap=P(11)); b.pack(padx=P(12))
-        self.resize_tools()
+                b.layout(P(7), pad=(P(10), 0), size=(self.list_w, L + P(12)), icon_px=I, gap=P(11)); b.pack(padx=P(12))
+        self.place_tools()
 
     def tools_width(self):
         """The panel's width: a share of the window while a tool is open in it, else the tool list's."""
@@ -8232,6 +8253,73 @@ class App(tk.Tk):
         """The panel takes its width again (Text Size, the window's size, a tool opened or closed in it)."""
         w = self.tools_width()
         if w != self.tools_w or int(self.tools.cget("width")) != w: self.tools_w = w; self.tools.config(width=w)
+
+    def panel_held(self):
+        """The panel stays on the left (the pages laid out beside it): pinned, or a tool is open in it."""
+        return self.tools_pinned or bool(self.edit)
+
+    def place_tools(self):
+        """The panel on the left while held; else hidden, with the maroon strip there (the mouse on it slides it in)."""
+        self.resize_tools()
+        if self.panel_held():
+            self.edge.pack_forget(); self.tools.config(highlightthickness=0)
+            if self.tools.winfo_manager() == "place": self.tools.place_forget()
+            if self.tools.winfo_manager() != "pack":
+                self.tools.pack(side="left", fill="y", before=self.view)
+                self.panel_line.pack(side="left", fill="y", before=self.view)
+            self.tools_shown = False
+        else:
+            if self.tools.winfo_manager() == "pack": self.tools.pack_forget(); self.panel_line.pack_forget()
+            if not self.edge.winfo_ismapped(): self.edge.pack(side="left", fill="y", before=self.view)
+
+    def show_tools(self):
+        """The mouse on the strip: the panel slides in over the page (the page stays where it is)."""
+        if self.panel_held() or self.tools_shown: return
+        self.tools.config(highlightthickness=1, highlightbackground=LINE)   # (its edge over the page)
+        self.tools_shown = True; self.slide_tools(-self.tools_w, 0)
+        self.watch_tools()
+
+    def hide_tools(self, slide=True):
+        if not self.tools_shown or self.panel_held(): return
+        self.tools_shown = False
+        if slide: self.slide_tools(0, -self.tools_w)
+        else: self.tools.place_forget()
+
+    def slide_tools(self, x0, x1):
+        if self._tools_job: self.after_cancel(self._tools_job); self._tools_job = None
+        start = time.time()
+        def step():
+            t = 1 - (1 - min(1, (time.time() - start) / TOOLS_SLIDE)) ** 3          # eases out
+            if x1 < 0 and t >= 1: self.tools.place_forget()
+            else: self.tools.place(in_=self.view, x=round(x0 + (x1 - x0) * t), y=0, width=self.tools_w, relheight=1); self.tools.lift()
+            self._tools_job = self.after(12, step) if t < 1 else None
+        step()
+
+    def watch_tools(self):
+        """While the panel is slid in: hide it once the mouse has left it (unless a window of PdfEdit is open)."""
+        def check():
+            if not self.tools_shown or self.panel_held(): return
+            try:
+                mx, my = self.winfo_pointerxy()
+                x0, y0 = self.tools.winfo_rootx(), self.tools.winfo_rooty()
+                inside = x0 - 6 <= mx <= x0 + self.tools.winfo_width() + 12 and y0 - 6 <= my <= y0 + self.tools.winfo_height() + 6
+                busy = self.grab_current() is not None
+            except tk.TclError:
+                return
+            if inside or busy: self.after(150, check)
+            else: self.hide_tools()
+        self.after(150, check)
+
+    def tool_pick(self, command):
+        """A tool was clicked: the slid-in panel goes away (unless pinned), then the tool starts."""
+        self.hide_tools(slide=False); command()
+
+    def toggle_pin(self):
+        """Pin: keep the panel on the left, or let it hide behind the strip (remembered)."""
+        self.tools_pinned = not self.tools_pinned
+        try: save_setting("tools_pinned", self.tools_pinned)
+        except Exception: pass
+        self.size_tools(); self.update_idletasks(); self.relayout()
 
     def relayout(self):
         """Lay the pages out again (the space for them changed): what is on screen stays where it is when the
@@ -9041,7 +9129,7 @@ class App(tk.Tk):
         b = e.main = tk.Button(bf, text=main, command=ok); b.primary = True; b.grid(row=0, column=1, sticky="ew", padx=(4, 0))
         focus = build(body, changed)
         self.tools_inner.place_forget(); f.place(x=0, y=0, relwidth=1, relheight=1)
-        self.resize_tools(); self.update_idletasks()
+        self.place_tools(); self.update_idletasks()
         self.place_hint()
         wrap = self.tools_w - 48
         for w in (f, *self.descendants(f)):                # notes wrap to the panel's width (beside a tick box: less)
@@ -9107,7 +9195,7 @@ class App(tk.Tk):
         if e.job: self.after_cancel(e.job)
         e.frame.destroy(); self.cv.delete("editframe"); self.cv.delete("found")
         self.tools_inner.place(x=0, y=self.tools_scroll, relwidth=1)
-        self.resize_tools(); self.update_idletasks()
+        self.place_tools(); self.update_idletasks()
         self.place_hint()
         self.imgs.pop(e.i, None); self.relayout()
 

@@ -39,9 +39,12 @@ USING IT
   While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a maroon bar over the top of
   the page says what to do, with Cancel (or Esc).
   The tools are in the panel on the left, by section (Edit, Whole document, Page, Security); the tool in use is
-  marked. With a small window the mouse wheel scrolls the panel. Every page has 15 px of grey on each side (top,
+  marked. Pin (at the top of the panel) keeps it there; unpinned, it hides behind a thin maroon strip on the left
+  edge: move the mouse to the strip and it slides in over the page, move away and it slides back (remembered).
+  With a small window the mouse wheel scrolls the panel. Every page has 15 px of grey on each side (top,
   bottom, left, right) when zoomed in, and is centred when it is narrower than the window.
   File > Text Size changes the size of every text in PdfEdit: the bars, the panel, the notes, menus and windows.
+  The top and status bars are only as tall as their text needs.
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show

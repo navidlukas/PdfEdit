@@ -89,15 +89,18 @@
   put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`;
   the others are filled `BUTTON_BG` (Windows draws no outline round a Tk button).
   Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`, `BG`, `PILL_BG`).
-- The look is the owner's design "A" (quiet, light): a white top bar (`layout_bar`, `size_bar`, measurements by
-  `bar_px`, so everything follows File > Text Size): the PDF mark `brand` (File menu with icons), Open / Save / Print
+- The look is the owner's design "A" (quiet, light), slim: a white top bar (`layout_bar`, `size_bar`): its words are
+  the chosen Text Size, heights come from a line of it (`line`, `icon_px`, `btn_h`: a line + 12 px; the bar 10 px more;
+  the status bar a line + 6 px), spaces are screen pixels (`bar_px`): the PDF mark `brand` (File menu with icons), Open / Save / Print
   (words drop when narrow), Undo / Redo, the file's name `doc_lbl` (`fit_text`) and `disk_lbl`; on the right `page_lbl`,
   `size_lbl`, `dpi_lbl`, the zoom pill (`draw_zoom`), Find, the protection (`lock`, `show_lock`). The status bar
   (`sbar`: `status`, `saved_lbl` by `show_saved`). Buttons there and in the panel are `PillButton`s (rounded, icon and /
   or words centred by their capitals with `text_lift`; `set_on` marks a tool in use, soft maroon in the panel);
   `icon_photo` keeps icons. The owner found the floating design (bars and cards over the page) clunky: don't bring it back.
-- Tools: the panel on the left, always there (`build_tools`, `size_tools`, `TOOL_SECTIONS`; no search box: the
-  owner removed it). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
+- Tools: the panel on the left (`build_tools`, `size_tools`, `TOOL_SECTIONS`; no search box: the owner removed it).
+  Pin (`toggle_pin`, "tools_pinned" in Settings) keeps it packed beside the pages (`place_tools`; also while a tool is
+  open in it: `panel_held`); unpinned it hides behind the maroon `edge` strip (`TOOLS_EDGE`) and slides in over the page
+  (`show_tools`, `slide_tools`, `watch_tools`, `hide_tools`; `tool_pick` hides it before a tool starts). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
   document (Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate,
   Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
