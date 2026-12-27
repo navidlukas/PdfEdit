@@ -101,7 +101,7 @@
   Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
   Find & Replace (`find`, panel via `edit_panel` with run None and cancel "Close"; Ctrl+F / Ctrl+H, top-bar magnifier,
   right-click `word_at`): `find_index(page)` (letters with boxes and kinds: text / hidden / scan / field / comment;
-  hidden: invisible, white on white, under `FIND_TINY`, or under a later opaque shape by `seqno`), `find_in` (folded by
+  hidden: invisible, white on white, under `FIND_TINY`, or under a later opaque shape by `seqno`), `find_in` (in `reading_order`: top to bottom, left to right as shown; folded by
   `_folded`; with a digit, `FIND_SEPARATORS` ignored; hyphenated words joined), `match_boxes`, `match_line`,
   `replace_matches` (only the matched letters rewritten, others in place, the rest of the words on the line moved
   along with `laid_out`, a far column kept), `erase_matches`; `draw_marks` puts see-through marks over the pages.

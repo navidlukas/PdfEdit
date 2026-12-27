@@ -3542,7 +3542,7 @@ FIND_TINY = 1.5          # text smaller than this (points) can't be read: hidden
 FIND_KINDS = {"hidden": "hidden", "scan": "scan", "field": "form field", "comment": "comment"}   # (the list's tags)
 
 def find_index(page):
-    """The searchable text of page: [(letter, box or None, kind, where)] in reading order, lines and gaps between
+    """The searchable text of page: [(letter, box or None, kind, where)] in the PDF's order, lines and gaps between
     words as spaces (box None). kind: "text" (visible), "hidden" (invisible, white on white, tiny or covered by a
     shape drawn later), "scan" (the invisible text over a scan, from OCR), "field" (a form field's value) or
     "comment". where: (run number, letter number) in the page's text runs (spans), or the field / comment's xref."""
@@ -3581,6 +3581,18 @@ def find_index(page):
         if a.info.get("content", "").strip():
             out += [("\n", None, None, None)] + [(c, a.rect, "comment", a.xref) for c in a.info["content"]]
     return runs, out
+
+def reading_order(page, letters, hits):
+    """Find's matches (first, end letter) as the page is read: top to bottom, each line left to right, as it is
+    shown (turned with the page), not in the order the PDF happens to draw its text."""
+    m = page.rotation_matrix
+    box = lambda h: (letters[h[0]][1] or pymupdf.Rect()) * m
+    rows = []
+    for h in sorted(hits, key=lambda h: box(h).y0 + box(h).y1):
+        r = box(h)
+        if rows and r.y0 + r.y1 < 2 * rows[-1][0]: rows[-1][1].append(h)   # (its middle above the line's foot: same line)
+        else: rows.append([r.y1, [h]])
+    return [h for _, row in rows for h in sorted(row, key=lambda h: box(h).x0)]
 
 def _folded(text, case):
     """text as Find compares it: full-width letters, digits and signs as ordinary ones (１２３ = 123, ：= :), accents
@@ -7615,7 +7627,7 @@ class App(tk.Tk):
                 if i not in F["index"]: F["index"][i] = find_index(self.doc[i])
                 if needs_text(self.doc[i]): F["unread"].append(i)
                 letters = F["index"][i][1]
-                for a, b in find_in(letters, q, st["case"], st["words"]) if q else []:
+                for a, b in reading_order(self.doc[i], letters, find_in(letters, q, st["case"], st["words"]) if q else []):
                     kind = letters[a][2]
                     F["found"].append((i, a, b, kind))
                     tag = FIND_KINDS.get(kind, "")
