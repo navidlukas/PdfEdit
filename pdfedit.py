@@ -5800,6 +5800,7 @@ def badge_icon(kind, px):
         draw_path(dr, path, s / 24, fore, round(2.2 * s / 24))
     return drawn_png(px, px, draw)
 
+TITLE = "#3B3637"        # the tool panel's section names: dark, so they read clearly (the owner asked)
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge while the panel isn't pinned; the mouse on it opens it
 TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TOOL_SECTIONS = (                                          # the tool panel: sections and their tools
@@ -8200,7 +8201,7 @@ class App(tk.Tk):
         self.pin_btn.pack(side="right"); self.add_tip(self.pin_btn, "Pin: keep the tools open. Click again to let them hide.")
         self.tool_sections = []
         for name, tools in TOOL_SECTIONS:
-            hdr = tk.Label(p, text=" ".join(name.upper()), bg=PANEL_BG, fg="#A09A93", anchor="w")
+            hdr = tk.Label(p, text=" ".join(name.upper()), bg=PANEL_BG, fg=TITLE, anchor="w")
             self.add_tip(hdr, TIPS.get("section " + name, ""))
             rows = []
             for t in tools:
@@ -8302,7 +8303,8 @@ class App(tk.Tk):
             try:
                 mx, my = self.winfo_pointerxy()
                 x0, y0 = self.tools.winfo_rootx(), self.tools.winfo_rooty()
-                inside = x0 - 6 <= mx <= x0 + self.tools.winfo_width() + 12 and y0 - 6 <= my <= y0 + self.tools.winfo_height() + 6
+                inside = (self.winfo_rootx() - 2 <= mx <= x0 + self.tools.winfo_width() + 12   # (the strip too: the mouse
+                          and y0 - 6 <= my <= y0 + self.tools.winfo_height() + 6)              #  there keeps it out)
                 busy = self.grab_current() is not None
             except tk.TclError:
                 return
