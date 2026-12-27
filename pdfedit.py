@@ -87,8 +87,13 @@ FONT_EXTS = (".ttf", ".otf", ".ttc", ".otc")
 # Used only when the PDF's own font is not stored in the PDF and not found in the font folders:
 # a free font with the same letter widths (or a similar look), if you put it in the fonts folder.
 # (Helvetica, Times and Courier are left out: the built-in standard PDF fonts already match them.)
-SUBSTITUTES = {"arial": "Liberation Sans", "helveticaneue": "Liberation Sans", "timesnewroman": "Liberation Serif",
-               "couriernew": "Liberation Mono", "calibri": "Carlito", "cambria": "Caladea",
+SUBSTITUTES = {"arial": "Arimo", "helveticaneue": "Arimo", "timesnewroman": "Tinos",   # free fonts of the same
+               "couriernew": "Cousine", "calibri": "Carlito", "cambria": "Caladea",    # letter widths (or look),
+               "mingliu": "Noto Serif TC", "pmingliu": "Noto Serif TC", "microsoftjhenghei": "Noto Sans TC",  # all
+               "simsun": "Noto Serif SC", "nsimsun": "Noto Serif SC", "simhei": "Noto Sans SC",            # on Google
+               "microsoftyahei": "Noto Sans SC", "msmincho": "Noto Serif JP", "yumincho": "Noto Serif JP",  # Fonts
+               "msgothic": "Noto Sans JP", "mspgothic": "Noto Sans JP", "meiryo": "Noto Sans JP", "yugothic": "Noto Sans JP",
+               "batang": "Noto Serif KR", "gulim": "Noto Sans KR", "dotum": "Noto Sans KR", "malgungothic": "Noto Sans KR",
                "suisseintl": "Inter", "sfpro": "Inter", "sfprotext": "Inter", "sfprodisplay": "Inter",
                "futura": "Jost", "gotham": "Montserrat", "proximanova": "Montserrat", "avenir": "Nunito Sans",
                "avenirnext": "Nunito Sans", "segoeui": "Selawik"}
@@ -211,10 +216,14 @@ def find_font(name, flags=0, family=None):
         if f: return f, e
     return None, None
 
+def stand_in(name):
+    """The free stand-in from SUBSTITUTES for a font name (its family name), or None."""
+    fam = family_of(name)
+    return SUBSTITUTES.get(fam) or next((v for k, v in SUBSTITUTES.items() if fam.startswith(k)), None)
+
 def substitute_font(name, flags=0):
     """A free stand-in from SUBSTITUTES, if it is in the font folders: (Font, index entry) or (None, None)."""
-    fam = family_of(name)
-    sub = SUBSTITUTES.get(fam) or next((v for k, v in SUBSTITUTES.items() if fam.startswith(k)), None)
+    sub = stand_in(name)
     return find_font(name, flags, family=norm(sub)) if sub else (None, None)
 
 def covers(font, text, L=None):
@@ -5297,6 +5306,68 @@ def _check_for_update(today):
     except Exception:
         pass
 
+# ---------- fonts from the internet: Google Fonts (since 2010; free fonts, open licences) ----------
+# A PDF asking for a font that is neither in it nor on this PC: the font itself (by its name), else its free
+# stand-in (SUBSTITUTES), is fetched in the background into the fonts folder. Only the font's name is sent.
+FONT_WEB = "https://fonts.googleapis.com/css2"
+FONT_RETRY_DAYS = 30    # a font not found is looked up again after this
+STANDARD_14 = {"helvetica", "times", "timesroman", "courier", "symbol", "zapfdingbats"}
+
+def missing_font_names(doc):
+    """The fonts this PDF asks for without containing them (as named in the PDF; not the standard 14)."""
+    out = []
+    for page in doc:
+        for _, ext, ftype, base, *_ in page.get_fonts():
+            name = re.sub(r"^[A-Z]{6}\+", "", base)
+            if ext == "n/a" and ftype != "Type3" and name and family_of(name) not in STANDARD_14 and name not in out:
+                out.append(name)
+    return out
+
+def web_families(name):
+    """Google Fonts family names to try for a PDF font name: [(family, stand-in?)] ('OpenSans-Bold': 'Open Sans')."""
+    base = re.sub(r"(MT|PS|PSMT)$", "", re.split(r"[-,]", re.sub(r"^[A-Z]{6}\+", "", name))[0])
+    for w in sorted(STYLE_WORDS, key=len, reverse=True):
+        if base.lower().endswith(w) and len(base) > len(w) + 2: base = base[:-len(w)]
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[0-9])(?=[A-Za-z])", " ", base).strip()
+    out = [(f, False) for f in dict.fromkeys((spaced, base)) if f]
+    sub = stand_in(name)
+    return out + ([(sub, True)] if sub and norm(sub) not in {norm(f) for f, _ in out} else [])
+
+def fetch_web_font(name):
+    """Look the font up on Google Fonts and put it in the fonts folder: (family, style, stand-in?) or None if
+    it isn't there. Raises OSError when the internet can't be reached (looked up again another time)."""
+    import urllib.request, urllib.error, urllib.parse
+    weight, italic = wanted_style(name)
+    def get(url):                                         # (an unknown program gets TrueType files)
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"PdfEdit/{APP_VERSION}"}), timeout=30) as r:
+            return r.read()
+    for fam, standin in web_families(name):
+        for w, it in dict.fromkeys(((weight, italic), (700 if weight >= 600 else 400, italic), (weight, False), (400, False))):
+            try:
+                css = get(f"{FONT_WEB}?family={urllib.parse.quote(fam)}:ital,wght@{int(it)},{w}").decode("utf-8", "replace")
+            except urllib.error.HTTPError:
+                continue                                  # (no such family, or not in this weight)
+            url = re.search(r"url\((https://fonts\.gstatic\.com/[^)\s]+\.ttf)\)", css)
+            if not url: continue
+            data = get(url.group(1))
+            from io import BytesIO
+            from fontTools.ttLib import TTFont
+            got = TTFont(BytesIO(data), lazy=True)["name"].getDebugName(1) or ""
+            if norm(got) != norm(fam) and not norm(got).startswith(norm(fam)): continue   # (not what was asked for)
+            style = style_name(w, it)
+            folder = FONT_DIRS[0]; os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, re.sub(r"[^A-Za-z0-9 ]", "", f"{fam} {style}") + ".ttf")
+            with open(path + ".part", "wb") as f: f.write(data)
+            os.replace(path + ".part", path)
+            return fam, style, standin
+    return None
+
+def reindex_fonts():
+    """Read the font folders again (in the background), after fonts were added."""
+    global _sys_fonts
+    with _index_lock: _sys_fonts = None
+    threading.Thread(target=font_index, daemon=True).start()
+
 def _file_version_of(data):
     m = re.search(rb'^APP_VERSION = "([0-9.]+)"', data[:4000], re.M)
     return m.group(1).decode() if m else None
@@ -6228,6 +6299,7 @@ class App(tk.Tk):
                                "Enter keeps what you typed.", cancel=None)
             self.update_idletasks()                        # (the window's and the bar's sizes as they are now)
             self.fitted, self.fit_size = bool(len(doc)), None; self.fit_again()   # the whole first page in view
+        self.fetch_fonts()
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
         self.dirty, self.new_size = self.is_new, None
         self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
@@ -6236,6 +6308,46 @@ class App(tk.Tk):
         self.reset(); self.cv.yview_moveto(0)
         if note: self.say(note)
         return True
+
+    def fetch_fonts(self):
+        """Fonts this PDF asks for, not in it nor on this PC: looked up on Google Fonts in the background (each
+        name once; one not found again after FONT_RETRY_DAYS). Silent; a small note when a font was added."""
+        import datetime, queue
+        today = datetime.date.today()
+        seen = load_settings().get("font_lookups", {})
+        def due(name):
+            when, found = seen.get(name, ("", False))
+            try: return found or (today - datetime.date.fromisoformat(when)).days >= FONT_RETRY_DAYS
+            except ValueError: return True
+        names = [n for n in missing_font_names(self.doc) if due(n)]
+        if not names: return
+        done = queue.Queue()
+        def job():                                         # (no Tk here: the answers go back through the queue)
+            out = []
+            for n in names:
+                if find_font(n)[0] or substitute_font(n)[0]: continue   # (on this PC, or its stand-in already fetched)
+                try: out.append((n, fetch_web_font(n)))
+                except Exception: break                    # (no internet: another time)
+            done.put(out)
+        def finished():
+            try: out = done.get_nowait()
+            except queue.Empty: return self.after(500, finished)
+            if not out: return
+            seen = load_settings().get("font_lookups", {})
+            for n, got in out: seen[n] = (today.isoformat(), bool(got))
+            save_setting("font_lookups", seen)
+            added = list(dict.fromkeys(f"{fam} {style}" + (f" (a free match for {re.split(r'[-,]', n)[0]})" if sub else "")
+                                       for n, got in out if got for fam, style, sub in [got]))
+            if added:
+                reindex_fonts()
+                self.toast("Font added: " + ", ".join(added) if len(added) < 3 else f"{len(added)} fonts added: " + ", ".join(added))
+        threading.Thread(target=job, daemon=True).start(); self.after(500, finished)
+
+    def toast(self, text, ms=5000):
+        """A small note at the bottom right of the window for a few seconds."""
+        t = tk.Label(self, text=text, bg=TEXT, fg="white", padx=14, pady=8, wraplength=self.ui_font.measure("0") * 60, justify="left")
+        t.place(relx=1, rely=1, x=-24, y=-24, anchor="se"); t.lift()
+        self.after(ms, t.destroy)
 
     def say(self, text):
         """Show a message in the status bar for at least 5 seconds (scrolling won't replace it)."""

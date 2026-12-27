@@ -169,6 +169,11 @@
   paper to the stroke's own middle; `_smooth_path`: smoothed, corners (`SMOOTH_CORNER`) kept, Douglas-Peucker, curves.
   Colours: coloured ink its own middle; grey ink its darker quarter averaged over the cells round it (4 mm); marks
   fainter than `SMOOTH_INK` against the typical paper stay in the paper. Pure Python + Pillow: about 5 s a 300 dpi page.
+- Fonts from the internet (`fetch_fonts` on opening, in the background; Google Fonts only, `FONT_WEB`: its CSS API gives
+  TrueType files to an unknown program): `missing_font_names` (not embedded, not the standard 14), `web_families` (the
+  name split as Google names it, then its stand-in from `SUBSTITUTES`: Arimo, Tinos, Carlito, Noto CJK...),
+  `fetch_web_font` (closest weight, checked to be that family) into `FONT_DIRS[0]`; "font_lookups" in Settings (a name
+  not found is tried again after `FONT_RETRY_DAYS`); `reindex_fonts`; `toast` shows what was added. Only the name is sent.
 - `drop_key` falls back to null where deleting doesn't hold (the trailer of a file with an XRef stream): Sanitize
   relies on it to remove the Info dictionary.
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink's `encode_image`): `g4_pack` (CCITT Group 4)

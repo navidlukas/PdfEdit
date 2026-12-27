@@ -178,6 +178,11 @@ USING IT
     shadows and smudges are soft). The grain of rough paper goes too, and on phone photos of
     pages the photo's noise and the soft shadow of a curled page. Black & White cleans the same way
     first, so these don't turn into black specks.
+  - Missing fonts: when a PDF uses a font that is neither stored in it nor on your PC, PdfEdit looks
+    for it on Google Fonts in the background and adds it to its fonts folder, so edits use it. A
+    commercial font that isn't free (Times New Roman, Calibri, PMingLiU...) gets its free match
+    (Tinos, Carlito, Noto Serif TC...). A small note says which font was added; otherwise nothing
+    is shown. Only the font's name is sent, nothing from the document.
   - Smooth Text: scans, stamps and signatures get clean, smooth edges at any zoom and in print.
     Each mark is traced into a smooth outline of its own shape (unlike Acrobat's ClearScan, no
     letter is read or replaced by a font, so a smudged 5 can never become an S). Each keeps its
