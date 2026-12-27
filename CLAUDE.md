@@ -110,8 +110,10 @@
   page while using a field), `fill_field` (an Entry / Text over the field, `self.filling` keeps it on a click or a
   redraw; tick boxes, radios with their group, lists as a menu), `lock_answers` (`doc.bake` widgets only); the
   fields' tint in `draw_marks`; the hint bar on opening (`show_hint(..., cancel=None)`: a cross that closes it).
-  Protect (`protect`, `PERMS`): AES-256 via `tobytes` and reopened with the owner password; restrictions without a
-  permissions password get a secret one; `remember_password`.
+  Protect (`protect`, `PERMS`): who can open it (anyone / a password) and what others may do; the unticked get a
+  password box named after them (empty: a secret one); a plain copy, the protection kept as `self.password` and
+  `self.limits` (owner password, permissions; `limits_of` on opening a restricted PDF) and written by `save_pdf`, so
+  Flatten / Shrink / Blend / Undo (fresh copies) keep it; each Undo copy carries its own; `remember_password`.
   Read Text (`read_text`, `ocr_pages`): `OCR_SCRIPT` (Windows.Media.Ocr through PowerShell, `run_ocr` / `run_powershell`,
   lines as they come), `ocr_languages` (asked once), `needs_text`, `add_text_layer` (invisible "china-s" text sized to
   each word, turned with the page). Windows only; tests replace `run_ocr`. `unturned(page)`: the page box pictures'

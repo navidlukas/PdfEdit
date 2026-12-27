@@ -1109,24 +1109,37 @@ def strip_writer_comment(path):
         if m:
             f.seek(m.start()); f.write(b"%" + b" " * (m.end() - m.start() - 1))
 
-def save_pdf(doc, path, password=None, compact=False):
+PERMS = (("Print", "print", pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_PRINT_HQ),    # (Protect's ticks: what others
+         ("Copy text", "copy text", pymupdf.PDF_PERM_COPY),                         #  may do, the words for its
+         ("Edit", "edit", pymupdf.PDF_PERM_MODIFY | pymupdf.PDF_PERM_ASSEMBLE),     #  password, the PDF's bits)
+         ("Fill in forms", "fill in", pymupdf.PDF_PERM_FORM | pymupdf.PDF_PERM_ANNOTATE))
+
+def limits_of(doc):
+    """What an opened protected PDF doesn't allow: (a new secret password for them, its permissions), or None. Kept so
+    Flatten, Shrink or Undo (fresh copies, without the PDF's own protection) don't drop them when saved."""
+    if not doc.metadata.get("encryption") or all(doc.permissions & bits == bits for _, _, bits in PERMS): return None
+    import secrets
+    return secrets.token_urlsafe(18), doc.permissions
+
+def save_pdf(doc, path, password=None, compact=False, limits=None):
     """Save, keeping password protection: the PDF's own protection (same passwords and permissions) if this
-    document still has it, otherwise (after Undo or Flatten, which make a fresh copy) the same open password
-    again, with 256-bit AES. Metadata and the file ID are written exactly as they are in the document
-    (unchanged from the original unless Sanitize was used), and PdfEdit leaves no trace of its own."""
+    document still has it, otherwise (after Protect, Undo or Flatten, which make a fresh copy) the open password and
+    limits (their password, permissions) again, with 256-bit AES. Metadata and the file ID are written exactly as
+    they are in the document (unchanged from the original unless Sanitize was used), and PdfEdit leaves no trace."""
     kw = dict(garbage=3, deflate=True, no_new_id=True)
     if compact: kw.update(garbage=4, use_objstms=1)        # shrunk / already compact files stay compact
+    owner, perms = limits or (password, -1)
     if doc.metadata.get("encryption"):
         kw["encryption"] = pymupdf.PDF_ENCRYPT_KEEP
-    elif password:
-        kw.update(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=password)
+    elif password or limits:
+        kw.update(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password or "", owner_pw=owner, permissions=perms)
     file_id = doc.xref_get_key(-1, "ID")                   # before saving: new encryption changes it in memory too
     doc.save(path, **kw)
     if kw.get("encryption") == pymupdf.PDF_ENCRYPT_AES_256 and file_id[0] == "array":
         # New encryption always gets a new file ID; put the document's own ID back (256-bit AES doesn't use it)
         tmp = path + ".id"
         with pymupdf.open(path) as out:
-            out.authenticate(password)
+            out.authenticate(owner)
             if out.xref_get_key(-1, "ID")[1] != file_id[1]:
                 out.xref_set_key(-1, "ID", file_id[1])
                 out.save(tmp, garbage=4 if compact else 3, deflate=True, no_new_id=True,
@@ -5344,7 +5357,7 @@ TOOL_ICONS = {
     "pick": "M15 4.5l4.5 4.5M17 6.5l-9 9-3.5 1 1-3.5 9-9M4 20l1.5-1.5",
     "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
     "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Protect": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4M12 15v2",
-    "Fill in": "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", "close": "M6 6l12 12M18 6L6 18", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
+    "Fill in": "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", "close": "M6 6l12 12M18 6L6 18", "eye": "M2 12A11.5 11.5 0 0 1 22 12A11.5 11.5 0 0 1 2 12ZM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
     "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
@@ -5651,7 +5664,7 @@ TIPS = {
     "Shrink": "Make the file as small as it can be while every page still looks the same. One click: each picture is checked.",
     "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
-    "Protect": "Protect the PDF with a password, and choose what others may do with it (print, copy, change, fill in).",
+    "Protect": "Choose who can open the PDF, and what others may do with it (print, copy text, edit, fill in forms).",
     "Unlock": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
     "Sanitize": "Remove all hidden document information: title, author, dates, program names, XMP data and the file ID. Takes effect when you save.",
     "\u2212": "Zoom out (Ctrl + mouse wheel down).",
@@ -5684,7 +5697,7 @@ class App(tk.Tk):
         self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
         self.infos = {}                                    # page: page_info (paper, size, dpi, a scan's pixels)
         self.fields = {}                                   # page: its form fields (page_fields)
-        self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
+        self.lefts, self.panning, self.password, self.limits = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
         self.fitted, self.fit_size = False, None           # (at Fit until zoomed: fit_again)
@@ -5868,7 +5881,8 @@ class App(tk.Tk):
         if not keep_zoom: self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
         self.end_edit()
         if self.doc: self.doc.close()
-        self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
+        self.doc, self.path, self.undo, self.redo, self.password = doc, path, [], [], pw
+        self.limits = limits_of(doc)
         if not keep_zoom:
             self.hide_hint()
             if doc.is_form_pdf:                            # (before Fit: the bar takes some of the window)
@@ -5890,7 +5904,7 @@ class App(tk.Tk):
 
     def protected(self):
         """Is the current document protected (open password, or restrictions such as no editing/printing)?"""
-        return bool(self.doc and (self.password or self.doc.metadata.get("encryption")))
+        return bool(self.doc and (self.password or self.limits or self.doc.metadata.get("encryption")))
 
     def set_title(self):
         """The window's title: PdfEdit, the file's name and its size on disk (as last saved), after Flatten or Shrink
@@ -6231,7 +6245,7 @@ class App(tk.Tk):
         pos = self.cv.yview()[0]
         self.checkpoint()
         plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)   # same content, no encryption
-        self.doc.close(); self.doc = pymupdf.open("pdf", plain); self.password = None
+        self.doc.close(); self.doc = pymupdf.open("pdf", plain); self.password = self.limits = None
         reset_cache(); self.reset(); self.cv.yview_moveto(pos); self.set_title()
         self.say("Unlocked: Save to write the PDF without password or restrictions   (Undo to revert)")
 
@@ -7463,75 +7477,70 @@ class App(tk.Tk):
         self.say("Answers locked: the form is now part of the pages   (Undo to revert)")
 
     # ---------- Protect ----------
-    PERMS = (("Print it", pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_PRINT_HQ),
-             ("Copy text and pictures", pymupdf.PDF_PERM_COPY),
-             ("Change it (edit, add or remove pages)", pymupdf.PDF_PERM_MODIFY | pymupdf.PDF_PERM_ASSEMBLE),
-             ("Fill in forms and sign", pymupdf.PDF_PERM_FORM | pymupdf.PDF_PERM_ANNOTATE))
-
     def protect(self):
-        """Protect (Security): a password to open (typed twice; empty: anyone may open it) and what others may do
-        (print, copy, change, fill in), with a password to change that (empty: a secret one). 256-bit AES, written
-        when the PDF is saved; Undo takes it back until then. The password can go into passwords.txt."""
+        """Protect (Security), two questions: who can open it (anyone, or only with a password) and what others may
+        do (print, copy text, edit, fill in forms); what is unticked needs a password, its box named after it (empty:
+        a secret one, which Unlock still lifts). 256-bit AES, written when the PDF is saved (Undo until then); the
+        passwords can go into passwords.txt."""
         if not self.tool_ready(): return
-        now = self.doc.metadata.get("encryption")
-        allowed = self.doc.permissions if now else -1
-        F = {}
+        F, allowed = {}, (self.limits[1] if self.limits else -1)
+        def field(body, pad, label=None):                  # a password box (its name above it), an eye to show it
+            row = tk.Frame(body); row.columnconfigure(0, weight=1)
+            if label: label.grid(in_=row, row=0, column=0, columnspan=2, sticky="w", pady=(6, 4)); label.lift(row)
+            v = tk.StringVar(body); e = tk.Entry(row, show="\u2022", textvariable=v); e.var = v
+            e.grid(row=1, column=0, sticky="ew", ipady=5)
+            eye = tk.Label(row, image=self.icon_image("eye", TEXT), cursor="hand2"); eye.grid(row=1, column=1, padx=(8, 0))
+            eye.bind("<Button-1>", lambda ev: e.config(show="" if e.cget("show") else "\u2022"))
+            v.trace_add("write", lambda *a: fit())
+            row.pad = pad
+            return row, e
+        def fit():                                         # what shows, and whether there is anything to protect
+            if not F.get("main"): return
+            off = [word for (_, word, _), v in zip(PERMS, F["perms"]) if not v.get()]
+            words = (["print", "copy", "edit", "fill in"] if len(off) == 4 else off)
+            for row, show, after in ((F["pw_row"], F["who"].get() == "pw", F["who_last"]), (F["lim_row"], bool(off), F["last_tick"])):
+                if show: row.pack(fill="x", padx=(52, 24), pady=row.pad, after=after)
+                else: row.pack_forget()
+            F["lim_label"].config(text="Password to " + (words[0] if len(words) == 1 else ", ".join(words[:-1]) + " or " + words[-1]) + ":" if off else "")
+            ready = off or (F["who"].get() == "pw" and F["pw"].get())
+            F["main"].config(state="normal" if ready else "disabled")
         def build(body, changed):
-            def box():
-                v = tk.StringVar(body); v.trace_add("write", lambda *a: check())
-                e = tk.Entry(body, show="\u2022", textvariable=v); e.var = v; e.pack(fill="x", padx=24, ipady=4); return e
-            self.section(body, "Password to open")
-            F["pw"], F["pw2"] = box(), None
-            tk.Frame(body, height=6).pack(); F["pw2"] = box()
-            row = tk.Frame(body); row.pack(fill="x", padx=24, pady=(6, 0))
-            F["show"] = tk.BooleanVar(body, False)
-            def show():
-                for e in (F["pw"], F["pw2"], F["owner"]): e.config(show="" if F["show"].get() else "\u2022")
-            tk.Checkbutton(row, text="Show", variable=F["show"], command=show).pack(side="left")
-            F["same"] = tk.Label(row, text="", fg=SUCCESS); F["same"].pack(side="right")
-            def check():
-                if not F.get("same"): return
-                a, b = F["pw"].get(), F["pw2"].get() if F["pw2"] else ""
-                F["same"].config(text="" if not (a or b) else "\u2713 Both the same" if a == b else "Not the same yet",
-                                 fg=SUCCESS if a == b else MUTED)
-            tk.Label(body, text="Leave empty if anyone may open it, with only the permissions below.", fg=MUTED,
-                     anchor="w", justify="left").pack(fill="x", padx=24, pady=(6, 0))
-            self.section(body, "Others may")
+            self.section(body, "Who can open it")
+            F["who"] = tk.StringVar(body, "pw" if self.password else "all")
+            for text, value in (("Anyone", "all"), ("Only with a password", "pw")):
+                F["who_last"] = tk.Radiobutton(body, text=text, variable=F["who"], value=value, anchor="w", command=fit)
+                F["who_last"].pack(fill="x", padx=24, pady=(0, 4))
+            F["pw_row"], F["pw"] = field(body, (2, 0))
+            self.section(body, "What others may do")
             F["perms"] = []
-            for text, bits in self.PERMS:
-                v = tk.BooleanVar(body, bool(allowed & bits)); F["perms"].append((v, bits))
-                tk.Checkbutton(body, text=text, variable=v, anchor="w").pack(fill="x", padx=24, pady=(0, 4))
-            self.section(body, "Password to change these permissions")
-            F["owner"] = box()
-            tk.Label(body, text="Only when something above is unticked. Empty: a secret one (in PdfEdit, Unlock still "
-                     "lifts them for you).",
-                     fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=24, pady=(6, 0))
+            for text, _, bits in PERMS:
+                v = tk.BooleanVar(body, allowed & bits == bits); F["perms"].append(v)
+                F["last_tick"] = tk.Checkbutton(body, text=text, variable=v, anchor="w", command=fit)
+                F["last_tick"].pack(fill="x", padx=24, pady=(0, 4))
+            F["lim_label"] = tk.Label(body, anchor="w")
+            F["lim_row"], F["owner"] = field(body, (0, 0), F["lim_label"])
+            tk.Frame(body, height=1, bg=LINE).pack(fill="x", padx=24, pady=(22, 14))
             F["keep"] = tk.BooleanVar(body, True)
-            tk.Checkbutton(body, text="Add the password to passwords.txt (PdfEdit opens this PDF without asking)",
-                           variable=F["keep"], anchor="w", justify="left").pack(fill="x", padx=24, pady=(14, 0))
-            tk.Label(body, text="256-bit AES, the strongest a PDF has. Saved with Save or Save As; Undo takes it back "
-                     "until then.", fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=24, pady=(10, 0))
+            tk.Checkbutton(body, text="Remember in passwords.txt", variable=F["keep"], anchor="w").pack(fill="x", padx=24)
             return F["pw"]
         def apply(pages):                                  # (the panel is closed by now: its values from their variables)
-            pw, pw2, owner = (F[k].var.get() for k in ("pw", "pw2", "owner"))
-            perms = sum(bits for v, bits in F["perms"] if v.get()) | pymupdf.PDF_PERM_ACCESSIBILITY
-            free = all(v.get() for v, _ in F["perms"])
-            if pw != pw2: self.protect(); return self.say("The two passwords are not the same: please type them again")
-            if not pw and free: self.protect(); return self.say("Nothing to protect: type a password or untick something")
-            random = not owner and not free                # (restrictions with no password of their own: a secret one,
-            owner = owner or (__import__("secrets").token_urlsafe(18) if random else pw)   # else the open one would lift them)
-            self.checkpoint()
-            data = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=pw, owner_pw=owner,
-                                    permissions=perms if not free else -1, garbage=1)
-            self.doc.close(); self.doc = pymupdf.open("pdf", data); self.doc.authenticate(owner)
-            self.password, self.file_locked = pw or None, True
+            pw = F["pw"].var.get() if F["who"].get() == "pw" else ""
+            perms = sum(bits for (_, _, bits), v in zip(PERMS, F["perms"]) if v.get()) | pymupdf.PDF_PERM_ACCESSIBILITY
+            limited = not all(v.get() for v in F["perms"])
+            secret = limited and not F["owner"].var.get()
+            owner = F["owner"].var.get() or __import__("secrets").token_urlsafe(18)
+            self.checkpoint()                              # (then a plain copy: Save writes the new protection)
+            plain = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE, no_new_id=True)
+            self.doc.close(); self.doc = pymupdf.open("pdf", plain)
+            self.password, self.limits, self.file_locked = pw or None, (owner, perms) if limited else None, True
             if F["keep"].get():
-                for p in {pw, owner} - {""} - ({owner} if random else set()): remember_password(p)
+                for p in [pw] + ([owner] if limited and not secret else []): remember_password(p)
             reset_cache(); self.reset_keep_view(); self.set_title(); self.show_lock()
-            self.say("Protected: Save to write it with " + ("the password" if pw else "these permissions")
-                     + ("" if free else " (what is unticked is not allowed without the permissions password)") + "   (Undo to revert)")
-        sub = "This PDF: " + ("protected with a password" if self.password else "restricted, no password" if now else "not protected")
+            self.say("Protected: Save to write it" + (" (only Unlock in PdfEdit lifts what is unticked)" if secret else "")
+                     + "   (Undo to revert)")
+        sub = "Protected with a password" if self.password else "Restricted" if self.protected() else "Not protected"
         self.edit_panel("Protect", sub, self.current(), build, None, apply, main="Protect")
+        F["main"] = self.edit.main; fit()
 
     # ---------- Find & Replace, in the panel ----------
     FIND_MARK, FIND_HERE = (255, 214, 0, 105), (255, 140, 0, 130)   # a match on the page / the one shown in the list
@@ -8384,7 +8393,7 @@ class App(tk.Tk):
         document's protection data, and the next Save would be broken."""
         self.dirty = True                                  # called before every change (and by Undo / Redo)
         self.new_size = None                               # (what the title shows would be out of date)
-        return self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True), self.password
+        return self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True), self.password, self.limits
 
     def do_undo(self): self.step(self.undo, self.redo, "Undo")
     def do_redo(self): self.step(self.redo, self.undo, "Redo")
@@ -8394,9 +8403,9 @@ class App(tk.Tk):
         if not src: return self.say(f"Nothing to {name.lower()}")
         self.end_edit()
         dst.append(self.snapshot()); del dst[:-HISTORY]
-        data, self.password = src.pop()                     # each copy remembers its own protection
+        data, self.password, self.limits = src.pop()        # each copy remembers its own protection
         self.doc = pymupdf.open("pdf", data)
-        if self.doc.needs_pass: self.doc.authenticate(self.open_pw or "")
+        if self.doc.needs_pass: self.doc.authenticate(self.password or "")
         self.reset_keep_view(); self.set_title()          # the view stays exactly where it was
         self.say(f"{name}   ({len(self.undo)} undo / {len(self.redo)} redo left)")
 
@@ -8406,7 +8415,7 @@ class App(tk.Tk):
         if not self.doc: return
         if self.is_new: return self.save_as()
         tmp = self.path + ".tmp"
-        save_pdf(self.doc, tmp, self.password, self.compact); self.doc.close()
+        save_pdf(self.doc, tmp, self.password, self.compact, self.limits); self.doc.close()
         os.replace(tmp, self.path); self.doc = pymupdf.open(self.path); reset_cache(); self.dirty = False
         if self.doc.needs_pass: self.doc.authenticate(self.password or "")
         self.file_locked = self.protected()
@@ -8422,7 +8431,7 @@ class App(tk.Tk):
         if not p: return False
         if os.path.abspath(p) == os.path.abspath(self.path) and not self.is_new:
             self.save(); return True
-        save_pdf(self.doc, p, self.password, self.compact); self.load(p, keep_zoom=True, password=self.password)
+        save_pdf(self.doc, p, self.password, self.compact, self.limits); self.load(p, keep_zoom=True, password=self.password)
         self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
         return True
 
@@ -9267,8 +9276,8 @@ class App(tk.Tk):
             for k, (p, pages) in enumerate(jobs, 1):
                 progress(f"file {k} of {len(jobs)}\u2026")
                 part = pymupdf.open("pdf", data)
-                if part.needs_pass: part.authenticate(self.open_pw or self.password or "")
-                part.select(pages); save_pdf(part, p, self.password, self.compact)
+                if part.needs_pass: part.authenticate(self.password or "")
+                part.select(pages); save_pdf(part, p, self.password, self.compact, self.limits)
         except Exception as ex:
             self.config(cursor=""); self.status.config(text="")
             return self.error("Export pages", f"Could not export the pages:\n{ex}")

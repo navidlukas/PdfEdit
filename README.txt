@@ -249,11 +249,12 @@ USING IT
     result to a file size in KB or MB. Black-and-white pages are packed as scanners and fax machines
     do (CCITT Group 4) when that is smaller. A PDF made from text usually gets bigger when
     flattened: each page becomes a picture.
-  - Protect (Security): a password to open the PDF (typed twice; leave it empty if anyone may open
-    it) and what others may do: print it, copy text and pictures, change it, fill in forms and sign.
-    What is unticked can only be changed with the permissions password (left empty: a secret one;
-    Unlock in PdfEdit still lifts it for you). 256-bit AES. Written when you save (Undo until then);
-    the password can go into passwords.txt, so PdfEdit opens the PDF without asking.
+  - Protect (Security): two questions. Who can open it: anyone, or only with a password (one box;
+    the eye shows what you typed). What others may do: print, copy text, edit, fill in forms. When
+    something is unticked a second box appears, named after it ("Password to print:"): the password
+    that allows it again (left empty: a secret one; Unlock in PdfEdit still lifts it for you).
+    256-bit AES. Written when you save (Undo until then); the passwords can go into passwords.txt,
+    so PdfEdit opens the PDF without asking. Flatten, Shrink, Blend and Undo keep the protection.
   - Unlock: removes the password and all restrictions when you save (no question: Undo until then).
   - Fill in forms: a PDF with form fields says so in a bar at the top (its cross closes it), and its
     fields are light blue. Click a text field to type in it (Tab: the next field, Shift+Tab back,
