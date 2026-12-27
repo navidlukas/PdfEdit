@@ -101,14 +101,16 @@
   their corners and shadow show the page: the bar (`layout_bar`, `size_bar`: measurements by `bar_px`), the page and
   zoom pills (`place_floats`, `draw_page_pill`, `draw_zoom`), the notes (`build_notes`, `place_notes`), the Tools grid
   (`open_grid`), the card (`place_card`), the page strip (`page_strip`) and the text bar. Buttons drawn on them are
-  `PillButton`s (icon and / or text, stacked, `set_on` = solid maroon); `icon_photo` keeps icons.
-  The top: the file's name (`name_lbl`; click: File menu with icons), under it `disk_lbl`, `size_lbl`, `dpi_lbl`;
+  `PillButton`s (icon and / or text, stacked, `set_on` = solid maroon); `icon_photo` keeps icons. Text on a pill is
+  centred by its capitals (`text_lift`: Tk centres the line from ascent to descent, which looks low with Segoe UI).
+  The top: the file's name block (`name_box`, `place_name`: top left, or at the top of the card while it shows, in
+  `card_head`; the name shortened in its middle by `fit_text`; click: File menu with icons), under it `disk_lbl`, `size_lbl`, `dpi_lbl`;
   the bar (Open Save Print | Undo Redo | Tools Text Image Erase | Find, `bar_btn` by tool; words drop when narrow);
   the protection (`lock`, `show_lock`) on the right.
 - Tools (`build_tools`, `TOOL_SECTIONS`): Tools in the bar opens the grid of every tool (`open_grid`, closed by a click
   outside, Esc, a tool); "Keep the tools on the left" / Ctrl+Shift+T (`toggle_pin`, `tools_pinned` in Settings) shows
-  them in the card instead (`self.side`, `place_card`; "Find a tool" `filter_tools`, `size_card`); Unpin or Tools
-  puts them back. `set_active` lights a tool in the card and the bar. Sections: Edit (Add Text, Add Image, Copy Area,
+  them in the card too (`self.side`, `place_card`; "Find a tool" `filter_tools`, `size_card`); Unpin puts it away; Tools
+  still opens the grid (lit only while the grid is open). `set_active` lights a tool in the card and the bar. Sections: Edit (Add Text, Add Image, Copy Area,
   Erase, Smart Erase, Remove Watermark, Blend), Whole document (Greyscale, Black & White, Clean Background, Read Text,
   Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)

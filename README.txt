@@ -31,7 +31,8 @@ RUN FROM SOURCE (optional)
 USING IT
   Top left: the file's name, with its size on disk, the page's paper size (A4, Letter landscape, or its size)
   and, for scans and other pictures, their dpi. Click the name for the File menu. Click a size to switch
-  between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels.
+  between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels. While the tools
+  are kept on the left (or a tool is open there), the name is at the top of their card instead.
   In the middle, a floating bar: Open, Save, Print | Undo, Redo | Tools, Text (Add Text), Image (Add Image),
   Erase | Find (the magnifier, Ctrl+F). A tool in use is shown in solid maroon. In a narrow window the bar
   shows its icons only. Top right: how the PDF is protected (click it for Document Properties).
@@ -43,8 +44,8 @@ USING IT
   bottom of the page says what to do, with Cancel (or Esc). Messages show there too, for a few seconds.
   Tools (in the bar) shows every tool in a grid, by section (Edit, Whole document, Page, Security); click
   one to start it. "Keep the tools on the left" (or Ctrl+Shift+T) keeps them in a card on the left instead,
-  with "Find a tool..." at the top (type part of a name; Enter starts the first one found); Unpin, or Tools
-  in the bar, puts them back in the grid. Remembered. With the card, the pages fit in the space beside it.
+  with "Find a tool..." at the top (type part of a name; Enter starts the first one found); Unpin (or "Hide the
+  tools on the left" in the grid) puts them away. Remembered. Tools in the bar opens the grid either way. With the card, the pages fit in the space beside it.
   Every page has 15 px of grey on each side (top, bottom, left, right) when zoomed in, and is centred when
   it is narrower than the window; with a small window the mouse wheel scrolls the card.
   All pages (from the page strip): every page at a glance. Click a page to choose it, Ctrl+click to choose

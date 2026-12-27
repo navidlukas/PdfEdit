@@ -5492,7 +5492,7 @@ TOOL_ICONS = {
     "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
     "open": "M3 7h6l2 2h10v10H3z", "save": "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
     "print": "M7 9V4h10v5M6 18H4v-8h16v8h-2M7 14h10v6H7z", "pages": "M5 3h10l4 4v14H5zM15 3v4h4",
-    "minus": "M5 12h14", "plus": "M12 5v14M5 12h14", "back": "M15 6l-6 6 6 6", "scan": "M4 15h16v5H4zM7 15l3-11h7",
+    "minus": "M5 12h14", "plus": "M12 5v14M5 12h14", "back": "M15 6l-6 6 6 6", "menu": "M6 9l6 6 6-6", "scan": "M4 15h16v5H4zM7 15l3-11h7",
     "info": "M12 11v6M12 7.5v.01M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "text_size": "M4 18L9 6l5 12M6 14h6M15 18l3-7 3 7",
     "copy": "M8 8h12v12H8zM4 16V4h12", "star": "M12 4l2.5 5.2 5.5.8-4 3.9 1 5.6-5-2.7-5 2.7 1-5.6-4-3.9 5.5-.8z",
 }
@@ -5601,9 +5601,9 @@ class PillButton(tk.Canvas):
     a text, side by side (stacked: the icon above, as in the Tools grid), centred or from the left (align "w")."""
     _shapes = {}
     @staticmethod
-    def shape(w, h, r, col):
-        key = (w, h, r, col)
-        if key not in PillButton._shapes: PillButton._shapes[key] = tk.PhotoImage(data=rounded_png(w, h, r, col))
+    def shape(w, h, r, col, top=0):
+        key = (w, h, r, col, top)
+        if key not in PillButton._shapes: PillButton._shapes[key] = tk.PhotoImage(data=rounded_png(w, h, r, col, top))
         return PillButton._shapes[key]
     def __init__(self, parent, command, text="", font=None, fg=TEXT, icon=None, icon_fg=None, bg=BAR_BG,
                  stacked=False, align="c", rest=None):
@@ -5637,7 +5637,7 @@ class PillButton(tk.Canvas):
             if t: self.create_text(w / 2, y + ip + (gap if ip else 0), anchor="n", text=t, font=f, tags="fg")
         else:
             if ip: self.create_image(x, (h - ip) // 2, anchor="nw", tags="ic")
-            if t: self.create_text(x + ip + (gap if ip else 0), h / 2, anchor="w", text=t, font=f, tags="fg")
+            if t: self.create_text(x + ip + (gap if ip else 0), h / 2 - text_lift(self, f), anchor="w", text=t, font=f, tags="fg")
         self.paint(self.state_)
     def set_on(self, on):
         self.on = on; self.paint(self.state_)
@@ -5792,9 +5792,25 @@ class Floating(tk.Canvas):
         if not self.find_withtag("back"): self.create_image(0, 0, anchor="nw", tags="back")
         self.itemconfigure("back", image=self.img); self.tag_lower("back")
 
-def rounded_png(w, h, r, fill):
-    """A rounded rectangle w x h (corner radius r) in fill colour, as PNG data."""
-    return drawn_png(w, h, lambda dr, k: dr.rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, fill=rgba(fill)))
+def rounded_png(w, h, r, fill, top=0):
+    """A rounded rectangle w x h (corner radius r) in fill colour, as PNG data; top: empty rows above it."""
+    return drawn_png(w, h + top, lambda dr, k: dr.rounded_rectangle((0, top * k, w * k - 1, (h + top) * k - 1), radius=r * k,
+                                                                    fill=rgba(fill)))
+
+def fit_text(text, font, width):
+    """text, or (when wider than width px) its start and end with an ellipsis between: "ENTA 1890...UAE.pdf"."""
+    if font.measure(text) <= width: return text
+    tail = text[-min(12, len(text) // 3):]
+    head = text[:-len(tail)]
+    while head and font.measure(head + "\u2026" + tail) > width: head = head[:-1]
+    return (head.rstrip() + "\u2026" + tail) if head else "\u2026" + tail
+
+def text_lift(widget, font):
+    """How far (px) text centred by Tk must go up to look centred: Tk centres the line from its ascent to its
+    descent, the eye the capital letters (about 0.7 of the font's size high)."""
+    size = font.actual()["size"]
+    px = -size if size < 0 else size * widget.winfo_fpixels("1p")
+    return max(0.0, (font.metrics("ascent") - font.metrics("descent")) / 2 - 0.35 * px)
 
 def mark_icon(kind, on, px, gap):
     """Tick box ('check') or round choice ('radio'), on or off, as PNG data: px high, gap pixels of space after it."""
@@ -5995,16 +6011,21 @@ class App(tk.Tk):
         self.side = tk.Frame(self, bg=BG)                  # (packed while the card shows: place_card)
         self.main = tk.Frame(self, bg=BG); self.main.pack(side="left", fill="both", expand=True)
         top = self.top = tk.Frame(self.main, bg=BG, height=72); top.pack(fill="x"); top.pack_propagate(False)
-        nb = self.name_box = tk.Frame(top, bg=BG, cursor="hand2")      # the file's name; a click opens the File menu
+        # the file's name, with its size, paper and dpi under it: top left, or at the top of the card while it shows
+        # (place_name); a click opens the File menu
+        nb = self.name_box = tk.Frame(self, bg=BG, cursor="hand2")
+        self.name_icon = tk.Label(nb, bg=BG, bd=0); self.name_icon.grid(row=0, column=0, rowspan=2, padx=(0, 8))
         self.name_lbl = tk.Label(nb, bg=BG, fg=TEXT, font=self.bar_bold, text="PdfEdit", anchor="w", bd=0, padx=0, pady=0)
-        self.name_lbl.pack(fill="x")
-        sub = tk.Frame(nb, bg=BG); sub.pack(fill="x")
+        self.name_lbl.grid(row=0, column=1, sticky="w"); self.full_name = "PdfEdit"
+        sub = self.name_sub = tk.Frame(nb, bg=BG); sub.grid(row=1, column=1, sticky="w")
+        self.name_arrow = tk.Label(nb, bg=BG, bd=0); self.name_arrow.grid(row=0, column=2, rowspan=2, padx=(8, 0))
+        nb.columnconfigure(1, weight=1)
         # "184 KB  \u00b7  A4  \u00b7  300 dpi": the size is clicked to switch units (mm, cm, in)
         sub_label = lambda **k: tk.Label(sub, fg="#9A948D", font=self.bar_small, bg=BG, pady=0, bd=0, padx=0, **k)
         self.disk_lbl, self.size_dot, self.size_lbl, self.dpi_lbl = sub_label(), sub_label(), sub_label(), sub_label()
         for w in (self.disk_lbl, self.size_dot, self.size_lbl, self.dpi_lbl): w.pack(side="left")
-        for w in (self.name_lbl, self.disk_lbl, nb):
-            w.bind("<Button-1>", lambda e: self.post_file_menu())
+        for w in (nb, self.name_icon, self.name_lbl, self.name_arrow, sub, self.disk_lbl, self.size_dot, self.dpi_lbl):
+            if w is not self.size_lbl: w.bind("<Button-1>", lambda e: self.post_file_menu())
             w.bind("<Enter>", lambda e: self.name_lbl.config(fg=DIALOG_COLOR), add="+")
             w.bind("<Leave>", lambda e: self.name_lbl.config(fg=TEXT), add="+")
         self.add_tip(self.name_lbl, TIPS.get("File", ""))
@@ -6185,8 +6206,7 @@ class App(tk.Tk):
         if self.new_size and self.dirty:
             size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size)} when saved"
         self.title("PdfEdit - " + os.path.basename(self.path) + size + ("   (not saved)" if self.is_new else "") + lock)
-        name = os.path.basename(self.path)                 # top left: the name (its middle left out when long), the size
-        self.name_lbl.config(text=name if len(name) <= 48 else name[:30] + "\u2026" + name[-16:])
+        self.full_name = os.path.basename(self.path)      # (shown by place_name: its middle left out when long)
         self.disk_lbl.config(text="Not saved yet" if self.is_new else size[5:].replace("  \u2192  ", " \u2192 "))
         self.show_lock()
 
@@ -6198,12 +6218,10 @@ class App(tk.Tk):
         if W <= 1: return
         P = self.bar_px; H, m = P(46), self.bar.m
         self.top.config(height=P(14) + H + m)
-        nh = self.name_lbl.winfo_reqheight() + self.disk_lbl.winfo_reqheight()
-        self.name_box.place(x=P(24), y=P(14) + (H - nh) // 2)
-        name_w = max(self.name_lbl.winfo_reqwidth(), sum(w.winfo_reqwidth() for w in (self.disk_lbl, self.size_dot, self.size_lbl, self.dpi_lbl)))
+        name_w = self.place_name()
         def width(words):
             return P(8) * 2 + sum(P(13) if b is None else b.widths[words] for b in self.bar_items) + P(2) * (len(self.bar_items) - 1)
-        left = P(24) + name_w + P(16)
+        left = P(24) + (name_w + P(16) if name_w else 0)
         full = getattr(self, "lock_text", "")              # (no room even for the icons: the padlock alone, its words
         lw = self.font_w(self.lock, full)                  #  in its tooltip's place: Document Properties shows them)
         short = W - P(24) - lw - P(16) - left < width(False)
@@ -6308,13 +6326,14 @@ class App(tk.Tk):
         main, off = getattr(b, "primary", False), b.off
         font = self.ui_bold if main else self.ui_font
         P = self.bar_px
+        lift = 0 if b.icon else round(text_lift(self, font))   # (the text looks centred: the pill that much lower)
         if b.icon: w = h = int(self.tk.call("image", "width", b.icon)) + 2 * P(7)
-        else: w, h = font.measure(b.cget("text")) + 2 * P(16), font.metrics("linespace") + 2 * P(7)
-        W, H = max(w, b.winfo_width()), max(h, b.winfo_height())
+        else: w, h = font.measure(b.cget("text")) + 2 * P(16), font.metrics("linespace") + 2 * P(7) + 2 * lift
+        W, H = max(w, b.winfo_width()), max(h, b.winfo_height()) - 2 * lift
         if main: fill, fg = ("#C4949A", "white") if off else (PRIMARY_HOVER if b.hover else DIALOG_COLOR, "white")
         else: fill, fg = (PILL_BG, "#B5AEAF") if off else (HOVER_BG, DIALOG_COLOR) if b.hover else (PILL_BG, "#383838")
         if off: b.hover = False
-        img = PillButton.shape(W, H, H // 2, fill)
+        img = PillButton.shape(W, H, H // 2, fill, 2 * lift)
         if b.icon:                                         # (the icon over the pill, kept for next time)
             key = (W, H, fill, b.icon)
             if key not in PillButton._shapes:
@@ -6491,6 +6510,28 @@ class App(tk.Tk):
         if hasattr(self, "notes"): self.style_notes()
         if hasattr(self, "find_box"): self.size_card()
         self.after_idle(self.layout_bar); self.after_idle(self.place_floats)
+
+    def place_name(self):
+        """The file's name block: at the top of the card while it shows (as wide as the card), else top left (at most
+        260 px). The name loses its middle when it doesn't fit. Returns the width it takes at the top (0: in the card)."""
+        P, nb = self.bar_px, self.name_box
+        in_card = self.panel_held() and hasattr(self, "card_head")
+        bg = PANEL_BG if in_card else BG
+        for w in (nb, self.name_icon, self.name_lbl, self.name_arrow, self.name_sub, *self.name_sub.winfo_children()): w.config(bg=bg)
+        self.name_icon.config(image=icon_photo("pages", P(16), DIALOG_COLOR, 1.8))
+        self.name_arrow.config(image=icon_photo("menu", P(12), "#9A948D", 1.8))
+        sub_w = sum(w.winfo_reqwidth() for w in self.name_sub.winfo_children())
+        side = P(16) + P(12) + 16                          # (the icon, the arrow and the gaps beside the text)
+        card_w = self.tools_w - 2 * P(6) - 2 * P(10)       # (the card's inside, 10 px in from its sides)
+        room = (card_w if in_card else P(260)) - side
+        self.name_lbl.config(text=fit_text(self.full_name, self.bar_bold, room))
+        w = min(room, max(self.name_lbl.winfo_reqwidth(), sub_w)) + side
+        h = self.name_lbl.winfo_reqheight() + self.disk_lbl.winfo_reqheight()
+        if in_card:
+            nb.place(in_=self.card_head, x=P(10), y=P(6), width=card_w); tk.Misc.tkraise(nb)
+            return 0
+        nb.place(in_=self.top, x=P(32), y=P(14) + (P(46) - h) // 2, width=w); tk.Misc.tkraise(nb)   # (where it is in the card)
+        return w + P(8)
 
     def font_w(self, label, text):
         """The width label would have with text (its picture and the gap included)."""
@@ -8123,7 +8164,7 @@ class App(tk.Tk):
         k = P(16)
         for x0, icon in ((xs[0], "minus"), (xs[2], "plus"), (xs[3], "Fit")):   # (whole pixels: sharp)
             cv.create_image(x0 + (bw - k) // 2, m + (h - k) // 2, anchor="nw", image=icon_photo(icon, k, "#555555", 1.8), tags="ic")
-        cv.create_text(xs[1] + mid / 2, m + h / 2, text=text, font=self.bar_font, fill="#333333", tags="pct")
+        cv.create_text(xs[1] + mid / 2, m + h / 2 - text_lift(self, self.bar_font), text=text, font=self.bar_font, fill="#333333", tags="pct")
         self.zoom_parts = tuple(x - g // 2 for x in xs[1:])
         self.place_floats()
 
@@ -8136,7 +8177,8 @@ class App(tk.Tk):
         w = P(16) * 2 + k + P(6) + self.bar_font.measure(text)
         cv.delete("ic", "pct"); cv.paint(w, h)
         cv.create_image(m + P(16), m + (h - k) // 2, anchor="nw", image=icon_photo("pages", k, "#555555", 1.8), tags="ic")
-        cv.create_text(m + P(16) + k + P(6), m + h / 2, anchor="w", text=text, font=self.bar_font, fill="#555555", tags="pct")
+        cv.create_text(m + P(16) + k + P(6), m + h / 2 - text_lift(self, self.bar_font), anchor="w", text=text, font=self.bar_font,
+                       fill="#555555", tags="pct")
         self.place_floats()
 
     def under(self, x, y, w, h):
@@ -8204,6 +8246,8 @@ class App(tk.Tk):
         """The notes' text widths and buttons at the Text Size."""
         wrap = self.bar_font.measure("0") * 64
         self.status.config(wraplength=wrap); self.hint_text.config(wraplength=wrap)
+        up = 2 * round(text_lift(self, self.bar_font))     # (one-line words centred by their capitals beside the icon)
+        for w in (self.hint_name, self.hint_text): w.pack_configure(pady=(0, up))
         if self.hint_on: self.show_hint(*self.hint_args)
 
     def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc", name=None, colour="#F2C9CF"):
@@ -8331,6 +8375,8 @@ class App(tk.Tk):
         # the card on the left: Tools, Unpin, Find a tool, then every tool by section
         self.card = Floating(self.side, r=18, blur=12, dy=4, alpha=0.07)
         self.side.bind("<Configure>", lambda e: self.panel_held() and self.place_card())
+        self.card_head = tk.Frame(self.card, bg=PANEL_BG)  # (the file's name, while the card shows: place_name)
+        self.card_line = tk.Frame(self.card, bg="#EEEBE7", height=1)
         self.tools = tk.Frame(self.card, bg=PANEL_BG)
         p = self.tools_inner = tk.Frame(self.tools, bg=PANEL_BG)          # (moves up and down with the wheel when
         p.place(x=0, y=0, relwidth=1); self.tools_scroll = 0              #  the window is too low for all tools)
@@ -8428,25 +8474,28 @@ class App(tk.Tk):
     def place_card(self):
         """The card on the left, 16 px from the window's edges (or none), sized to what it holds."""
         P, side = self.bar_px, self.side
-        self.bar_btn["Tools"].set_on(self.tools_pinned or bool(self.grid_pop))
+        self.bar_btn["Tools"].set_on(bool(self.grid_pop))
         self.bar_btn["Find"].set_on(bool(self.edit) and self.edit.title.startswith("Find"))
         if not self.panel_held():
             if side.winfo_ismapped(): side.pack_forget()
-            return
+            return self.layout_bar()                       # (the name back at the top)
         w = self.tools_w = self.tools_width()
         if not side.winfo_ismapped() or int(side.cget("width")) != w + 2 * P(16):
             side.config(width=w + 2 * P(16)); side.pack_propagate(False)
             side.pack(side="left", fill="y", before=self.main)
-        H = max(side.winfo_height() if side.winfo_ismapped() else self.main.winfo_height(), 4 * P(16) + 10)
+        H = max(side.winfo_height(), self.main.winfo_height(), 4 * P(16) + 10)   # (not mapped yet: it has its height)
         c, m = self.card, self.card.m
         c.paint(w, H - 2 * P(16)); c.place(x=P(16) - m, y=P(16) - c.mt)
-        self.tools.place(x=m + P(6), y=c.mt + P(8), width=w - 2 * P(6), height=H - 2 * P(16) - 2 * P(8))
+        head = self.name_lbl.winfo_reqheight() + self.disk_lbl.winfo_reqheight() + 2 * P(6)
+        self.card_head.place(x=m + P(6), y=c.mt + P(8), width=w - 2 * P(6), height=head)
+        self.card_line.place(x=m + P(12), y=c.mt + P(8) + head + P(6), width=w - 2 * P(12))
+        top = P(8) + head + P(13)
+        self.tools.place(x=m + P(6), y=c.mt + top, width=w - 2 * P(6), height=H - 2 * P(16) - top - P(8))
+        self.place_name()
 
     def tools_button(self):
-        """The bar's Tools: the grid of every tool, or (pinned) unpin the card."""
-        if self.tools_pinned: return self.toggle_pin()
+        """The bar's Tools: the grid of every tool (also while they are kept on the left); again: closed."""
         if self.grid_pop: return self.close_grid()
-        if self.edit: self.end_edit()
         self.open_grid()
 
     def open_grid(self):
@@ -8465,7 +8514,8 @@ class App(tk.Tk):
                 b.layout(P(10), size=tile, icon_px=P(22), gap=P(6)); b.grid(row=k // 4, column=k % 4, padx=P(2), pady=P(2))
                 self.add_tip(b, TIPS.get(t, ""))
         tk.Frame(f, bg="#EEEBE7", height=1).pack(fill="x", pady=(P(8), 0))
-        keep = PillButton(f, self.toggle_pin, text="Keep the tools on the left", font=self.bar_font, fg=DIALOG_COLOR,
+        keep = PillButton(f, self.toggle_pin, text="Hide the tools on the left" if self.tools_pinned else "Keep the tools on the left",
+                          font=self.bar_font, fg=DIALOG_COLOR,
                           icon="pin", icon_fg=DIALOG_COLOR, bg="#FFFFFF", align="w")
         keep.layout(P(10), pad=(P(6), P(8)), icon_px=P(16), gap=P(8)); keep.pack(fill="x", pady=(P(6), 0))
         tk.Label(f, text=keys("Ctrl+Shift+T"), bg="#FFFFFF", fg="#A09A93",
