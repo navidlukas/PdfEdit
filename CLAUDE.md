@@ -86,7 +86,7 @@
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend; then the whole-document
-  tools Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
+  tools Greyscale, Black & White, Clean Background, Smooth Text, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
   Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
@@ -156,6 +156,14 @@
   `_faint_ink`. Masks are widened with `_grow` (separable box blur, as MaxFilter but fast at any size). Photos in scans can still
   lose light areas (a light shirt): not handled yet. Black & White cleans a picture of ink and paper this way before
   its cut (`_bw_image`), so grain and specks don't turn black and light stamps stay whole.
+- Smooth Text (`smooth_text`, panel; tick `typed`: each page rendered at `SMOOTH_MAX_DPI` first): every picture of
+  ink on paper (`_ink_on_paper`, at least `SMOOTH_MIN_PX`) via `change_page_pictures` (`smooth_parts`, in `Workers`;
+  `_store_smooth`: the picture becomes a Form in its square: the paper (ink taken out, `_mean_of`, `MRC_BG_DPI`),
+  pieces kept as scanned (photos by `_photo_boxes`, tiny print: lines under `SMOOTH_TINY_MM`), then the ink as
+  outlines, one colour per layer). `_outlines`: marching squares (`_SQUARES`) on g - cut + 128, cut half way from the
+  paper to the stroke's own middle; `_smooth_path`: smoothed, corners (`SMOOTH_CORNER`) kept, Douglas-Peucker, curves.
+  Colours: coloured ink its own middle; grey ink its darker quarter averaged over the cells round it (4 mm); marks
+  fainter than `SMOOTH_INK` against the typical paper stay in the paper. Pure Python + Pillow: about 5 s a 300 dpi page.
 - `drop_key` falls back to null where deleting doesn't hold (the trailer of a file with an XRef stream): Sanitize
   relies on it to remove the Info dictionary.
 - Black-and-white pictures (Flatten's `flatten_page_jpeg`, Shrink's `encode_image`): `g4_pack` (CCITT Group 4)
