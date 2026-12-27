@@ -5627,7 +5627,7 @@ TOOL_SECTIONS = (                                          # the floating tool p
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
 TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
-EDIT_SHARE, EDIT_MAX = 0.35, 0.5   # a tool open in the panel: this share of the window (at the default text size; it
+EDIT_SHARE, EDIT_MAX = 0.30, 0.5   # a tool open in the panel: this share of the window (at the default text size; it
                                    # grows with File > Text Size), at most EDIT_MAX
 
 TIP_DELAY = 3000                                          # ms without moving the mouse
@@ -7608,7 +7608,9 @@ class App(tk.Tk):
             F["list"].delete(0, "end"); more()
         def more():                                        # a few pages at a time: the window stays free
             if self.edit is not e_ or F["job"]: return
-            q, n = st["q"].strip(), len(self.doc)
+            q, n, f = st["q"].strip(), len(self.doc), self.ui_font
+            col = f.measure("Page ") + len(str(n)) * max(f.measure(d) for d in "0123456789")
+            hair = max(1, f.measure("\u200a"))
             for i in range(F["page"], min(n, F["page"] + 6)):
                 if i not in F["index"]: F["index"][i] = find_index(self.doc[i])
                 if needs_text(self.doc[i]): F["unread"].append(i)
@@ -7617,8 +7619,9 @@ class App(tk.Tk):
                     kind = letters[a][2]
                     F["found"].append((i, a, b, kind))
                     tag = FIND_KINDS.get(kind, "")
-                    page = str(i + 1).rjust(len(str(n)), "\u2007")   # (figure spaces: the lines start together)
-                    F["list"].insert("end", f"Page {page}    {match_line(letters, a, b)}" + (f"    \u00b7 {tag}" if tag else ""))
+                    page = f"Page {i + 1}"                 # (hair spaces up to the widest page number: the lines start together)
+                    page += "\u200a" * max(0, round((col - f.measure(page)) / hair))
+                    F["list"].insert("end", f"{page}    {match_line(letters, a, b)}" + (f"    \u00b7 {tag}" if tag else ""))
                     if F["cur"] < 0 and (at is None or (i, a) >= at): show(len(F["found"]) - 1)
             F["page"] = min(n, F["page"] + 6)
             if F["page"] < n: F["count"].config(text=f"{len(F['found'])} so far, page {F['page']} / {n}\u2026"); F["more"] = self.after(1, more)
@@ -9143,7 +9146,7 @@ class App(tk.Tk):
             self.section(body, "Hue")
             turn = ctl["turn"] = self.edit_slider(body, 0, self.COLOUR_MARKS, changed, lo=-180, hi=180, origin=0, unit="\u00b0")
             if not grey:                                   # (black and white / grey: colouring is the only way)
-                tk.Checkbutton(body, text="Colorize: the whole picture in one colour (its lines red, blue, green\u2026)",
+                tk.Checkbutton(body, text="Colorize: the whole picture in one colour",
                                variable=tint, anchor="w", justify="left", command=changed).pack(fill="x", padx=24, pady=(10, 0))
             tk.Label(body, text="Black-and-white and grey pictures have no colours to turn: Colorize gives their lines a "
                      "colour, the paper stays white." if grey else "The colours turn round the colour wheel; the name is "
