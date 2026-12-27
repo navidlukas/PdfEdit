@@ -5168,12 +5168,10 @@ HOVER_BG = "#F2E3E5"                   # mouse over a button: soft maroon backgr
 PRESS_BG = "#E6CDD1"                   # while a button is pressed
 # the look of every window (top bar, tool panel, pop-ups): one set of colours
 TEXT = "#2A2627"                       # normal text
-TITLE = "#000000"                      # the tool panel's section titles: a little darker than the tools under them
 MUTED = "#6E6A6B"                      # notes, explanations
 BORDER = "#D9D3D4"                     # boxes and buttons: thin outline (maroon while typing in a box)
 SOFT_BG = "#FAF8F8"                    # button strip at the bottom of a window, grouped options
-BUTTON_BG = "#ECE7E8"                  # pop-up buttons other than the main one (Windows draws no outline round them)
-PRIMARY_HOVER, PRIMARY_PRESS = "#560D15", "#440A10"   # the main (maroon) button under the mouse / pressed
+PRIMARY_HOVER = "#560D15"   # the main (maroon) button under the mouse
 ERROR, SUCCESS, WARNING = "#B3261E", "#2E7D4F", "#A15C00"
 FRAME_BLUE = "#2a7de1"                 # the frame round a text or picture under the mouse
 GREYS = {"#333": "#3A3637", "#333333": "#3A3637", "#444": "#4A4546", "#444444": "#4A4546",
@@ -5749,13 +5747,12 @@ def icon_photo(name, px, rgb, stroke=1.7):
     if key not in _ICON_PHOTOS: _ICON_PHOTOS[key] = tk.PhotoImage(data=tool_icon(name, px, rgb, stroke))
     return _ICON_PHOTOS[key]
 
-def float_ppm(W, H, box, r, fill, under=(), blur=10, dy=2, alpha=0.08, ring=0.04, back=BG):
+def float_ppm(W, H, box, r, fill, back=None, blur=10, dy=2, alpha=0.08, ring=0.04):
     """PPM data of a floating shape as the design draws it: a rounded box (x0, y0, x1, y1; radius r) in fill, with a
-    soft shadow (blur px, dy px lower, alpha) and a faint 1 px ring, over what is under it: back, with the white
-    pages (under: boxes) where they are."""
+    soft shadow (blur px, dy px lower, alpha) and a faint 1 px ring, over what is under it: back (a picture W x H of
+    the pages there), else the grey."""
     from PIL import Image, ImageDraw, ImageFilter, ImageChops
-    im = Image.new("RGB", (W, H), back); d = ImageDraw.Draw(im)
-    for u in under: d.rectangle(u, fill="#FFFFFF")
+    im = back.copy() if back else Image.new("RGB", (W, H), BG)
     x0, y0, x1, y1 = box
     sh = Image.new("L", (W, H), 0)
     if alpha:
@@ -5781,16 +5778,17 @@ class Floating(tk.Canvas):
         self.mt = self.m if top is None else top           # (less above it: the shadow is cut there, not what is above)
     def up(self):                                          # (a canvas's lift() raises its items)
         tk.Misc.tkraise(self)
-    def paint(self, w, h, under=()):
-        """The shape w x h (the widget is m larger on each side and below, mt above); under: white boxes in the
-        widget's pixels."""
+    def paint(self, w, h, under=None):
+        """The shape w x h (the widget is m larger on each side and below, mt above); under: (what it is, a picture
+        of it) of the pages under the widget (App.under), or None: the grey."""
+        w, h = max(2, round(w)), max(2, round(h))           # (a window still opening can be very small)
         m, mt, W, H = self.m, self.mt, w + 2 * self.m, h + self.m + self.mt
-        key = (W, H, tuple(under))
+        key = (W, H, under and under[0])
         if key == self.key: return
         self.key = key; self.config(width=W, height=H)
         blur, dy, alpha, ring = self.look
         self.img = tk.PhotoImage(data=float_ppm(W, H, (m, mt, m + w, mt + h), min(self.r, h // 2, w // 2), self.fill,
-                                                under, blur, dy, alpha, ring))
+                                                under and under[1], blur, dy, alpha, ring))
         if not self.find_withtag("back"): self.create_image(0, 0, anchor="nw", tags="back")
         self.itemconfigure("back", image=self.img); self.tag_lower("back")
 
@@ -5912,6 +5910,9 @@ class App(tk.Tk):
         self.fitted, self.fit_size, self.fit_view, self.fit_at = False, None, None, 0   # (at Fit until zoomed: fit_again)
         self.mark_imgs = {}                                # (Find's see-through marks, by size and colour)
         self.filling = None                                # (the form field being typed in: its close(save))
+        self.texting = None                                # (text being written or edited on the page: write_in_place)
+        self.strip = self.pages_view = None                # (the page strip, the all-pages view)
+        self.thumbs = {}                                   # (page, width): its small picture (strip, all pages)
         if sys.platform == "win32":
             try:                                           # own taskbar button with the PdfEdit icon (not Python's)
                 import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PdfEdit.PdfEdit")
@@ -6014,7 +6015,7 @@ class App(tk.Tk):
         self.add_tip(self.size_lbl, self.size_tip)
         # the floating bar: Open Save Print | Undo Redo | Tools Text Image Erase | Find
         bar = self.bar = Floating(top, r=23)
-        self.bar_items, self.bar_tips = [], {}             # (None: a divider)
+        self.bar_items = []                                # (None: a divider)
         for item in (("open", "", self.open, "Open..."), ("save", "", self.save, "Save"),
                                   ("print", "", self.print_pdf, "Print..."), None,
                                   ("undo", "", self.do_undo, "Undo"), ("redo", "", self.do_redo, "Redo"), None,
@@ -6197,13 +6198,22 @@ class App(tk.Tk):
         if W <= 1: return
         P = self.bar_px; H, m = P(46), self.bar.m
         self.top.config(height=P(14) + H + m)
-        nb = self.name_box; nb.place(x=P(24), y=P(14) + (H - nb.winfo_reqheight()) // 2)
-        lw = self.lock.winfo_reqwidth(); self.lock.place(x=W - P(24) - lw, y=P(14) + (H - self.lock.winfo_reqheight()) // 2)
-        left, right = P(24) + nb.winfo_reqwidth() + P(16), W - P(24) - lw - P(16)
+        nh = self.name_lbl.winfo_reqheight() + self.disk_lbl.winfo_reqheight()
+        self.name_box.place(x=P(24), y=P(14) + (H - nh) // 2)
+        name_w = max(self.name_lbl.winfo_reqwidth(), sum(w.winfo_reqwidth() for w in (self.disk_lbl, self.size_dot, self.size_lbl, self.dpi_lbl)))
         def width(words):
             return P(8) * 2 + sum(P(13) if b is None else b.widths[words] for b in self.bar_items) + P(2) * (len(self.bar_items) - 1)
-        words = width(True) <= right - left or not width(False) <= right - left    # (too narrow even for icons: as wide)
-        bw = width(words) if words else width(False)
+        left = P(24) + name_w + P(16)
+        full = getattr(self, "lock_text", "")              # (no room even for the icons: the padlock alone, its words
+        lw = self.font_w(self.lock, full)                  #  in its tooltip's place: Document Properties shows them)
+        short = W - P(24) - lw - P(16) - left < width(False)
+        if self.lock.cget("text") != ("" if short else full): self.lock.config(text="" if short else full)
+        lw = self.lock.winfo_reqwidth(); self.lock.place(x=W - P(24) - lw, y=P(14) + (H - self.lock.winfo_reqheight()) // 2)
+        right = W - P(24) - lw - P(16)
+        words = width(True) <= right - left
+        bw = width(words)
+        if bw > right - left: self.lock.place_forget()     # (narrower still: the bar first; the protection is in
+                                                           #  File > Document Properties)
         x = min(max(left, (W - bw) // 2), max(left, right - bw))
         if words != getattr(self, "bar_words", None):
             self.bar_words = words
@@ -6269,20 +6279,33 @@ class App(tk.Tk):
         state (paler when it can't be used)."""
         b.surface = surface
         if not getattr(b, "themed", False):
-            b.themed, b.hover, b.plain_config = True, False, b.configure
+            b.themed, b.hover, b.plain_config, b.off = True, False, b.configure, str(b.cget("state")) == "disabled"
             b.icon = str(b.cget("image")) if not b.cget("text") else ""   # (an icon button: its icon on a round pill)
+            # Tk dims a disabled button's picture with a dot pattern: this one stays "normal" for Tk, ignores clicks
+            # while off, and shows itself paler; its state reads as set
+            plain_cget, b.command = b.cget, b.cget("command")
+            def run():
+                if b.off or not b.command: return
+                return b.command() if callable(b.command) else b.tk.call(b.command)
             def config(cnf=None, **kw):                    # (a new text or state: the pill again)
-                out = b.plain_config(cnf, **kw)
-                if (cnf is not None and not isinstance(cnf, str)) or kw: self.paint_button(b)
+                if isinstance(cnf, str): return b.plain_config(cnf)
+                kw = {**(cnf or {}), **kw}
+                if "state" in kw: b.off = str(kw.pop("state")) == "disabled"
+                if "command" in kw:
+                    b.plain_config(command=kw.pop("command")); b.command = plain_cget("command"); b.plain_config(command=run)
+                out = b.plain_config(**kw) if kw else None
+                self.paint_button(b)
                 return out
             b.configure = b.config = config
-            b.bind("<Enter>", lambda e: (setattr(b, "hover", True), self.paint_button(b)), add="+")
+            b.cget = lambda key: ("disabled" if b.off else "normal") if key == "state" else plain_cget(key)
+            b.plain_config(command=run, state="normal")
+            b.bind("<Enter>", lambda e: (setattr(b, "hover", not b.off), self.paint_button(b)), add="+")
             b.bind("<Leave>", lambda e: (setattr(b, "hover", False), self.paint_button(b)), add="+")
             b.bind("<Configure>", lambda e: self.paint_button(b), add="+")
         self.paint_button(b)
 
     def paint_button(self, b):
-        main, off = getattr(b, "primary", False), str(b.cget("state")) == "disabled"
+        main, off = getattr(b, "primary", False), b.off
         font = self.ui_bold if main else self.ui_font
         P = self.bar_px
         if b.icon: w = h = int(self.tk.call("image", "width", b.icon)) + 2 * P(7)
@@ -6290,6 +6313,7 @@ class App(tk.Tk):
         W, H = max(w, b.winfo_width()), max(h, b.winfo_height())
         if main: fill, fg = ("#C4949A", "white") if off else (PRIMARY_HOVER if b.hover else DIALOG_COLOR, "white")
         else: fill, fg = (PILL_BG, "#B5AEAF") if off else (HOVER_BG, DIALOG_COLOR) if b.hover else (PILL_BG, "#383838")
+        if off: b.hover = False
         img = PillButton.shape(W, H, H // 2, fill)
         if b.icon:                                         # (the icon over the pill, kept for next time)
             key = (W, H, fill, b.icon)
@@ -6300,7 +6324,7 @@ class App(tk.Tk):
             img = PillButton._shapes[key]
         b.plain_config(image=img, compound="center", width=w, height=h, font=font, fg=fg,
                        disabledforeground=fg, activeforeground=fg, bg=b.surface, activebackground=b.surface, relief="flat",
-                       bd=0, highlightthickness=0, padx=0, pady=0, cursor="hand2", overrelief="flat")
+                       bd=0, highlightthickness=0, padx=0, pady=0, cursor="" if off else "hand2", overrelief="flat")
 
     def section(self, d, text):
         """A small spaced-out section name in a pop-up (R E S O L U T I O N)."""
@@ -6468,6 +6492,11 @@ class App(tk.Tk):
         if hasattr(self, "find_box"): self.size_card()
         self.after_idle(self.layout_bar); self.after_idle(self.place_floats)
 
+    def font_w(self, label, text):
+        """The width label would have with text (its picture and the gap included)."""
+        img = str(label.cget("image"))
+        return self.bar_font.measure(text) + (int(self.tk.call("image", "width", img)) if img else 0)
+
     def post_file_menu(self):
         nb = self.name_box
         self.file_menu.tk_popup(nb.winfo_rootx() - self.bar_px(8), nb.winfo_rooty() + nb.winfo_height() + self.bar_px(10))
@@ -6539,6 +6568,7 @@ class App(tk.Tk):
             state, text = "open", "Not protected"
         img = self.lock_imgs.get("unlocked" if state == "open" else state)
         prefix = "" if img else ("\U0001F512 " if state == "locked" else "\U0001F513 ")
+        self.lock_text = prefix + text
         self.lock.config(image=img or "", text=prefix + text, font=self.bar_font,
                          fg=LOCKED_COLOR if state == "locked" else UNLOCKED_COLOR)
         self.layout_bar()
@@ -6615,7 +6645,9 @@ class App(tk.Tk):
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
         if self.locked: self.unlock()                      # (Undo or another document: the locked picture may be gone)
         self.imgs, self.spans, self.pics, self.tables, self.infos, self.fields = {}, {}, {}, {}, {}, {}
+        self.thumbs = {}
         self.cv.delete("img"); self.draw()
+        if self.pages_view: self.draw_pages()
 
     def draw(self, render=True):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
@@ -6679,6 +6711,7 @@ class App(tk.Tk):
             else:
                 self.cv.create_image(x, y, image=got[0], anchor="nw", tags=(f"img{i}", "img"))
         self.draw_shadows(a, b)
+        if self.texting: self.texting.place()
         if self.edit: self.edit_follow()
         self.draw_marks()
         i = self.current()
@@ -7223,6 +7256,7 @@ class App(tk.Tk):
         if getattr(self, "picking", None):                  # the eyedropper (first: a text window is waiting)
             return self.picking["click"](e) if 0 <= e.x < self.cv.winfo_width() and 0 <= e.y < self.cv.winfo_height() \
                 else self.picking["cancel"]()
+        if self.texting: return self.texting.done()       # (text being written or edited: a click elsewhere is Done)
         if getattr(self, "pasting", None): return self.paste_place(e)
         if self.edit and self.edit.click and self.edit.click(self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return
         if self.erasing: return self.erase_press(e)
@@ -8106,17 +8140,32 @@ class App(tk.Tk):
         self.place_floats()
 
     def under(self, x, y, w, h):
-        """The pages under a box of the page view (x, y: its top-left in the view's pixels), as white boxes in the
-        box's own pixels: what shows round a floating shape's corners and in its shadow."""
-        if not self.tops: return ()
-        vx, vy, out = self.cv.canvasx(0), self.cv.canvasy(0), []
+        """What is under a box of the page view (x, y: its top-left in the view's pixels): (a key that changes when
+        it does, a picture w x h of it: the grey and the pages as drawn), or None where there are no pages. What
+        shows round a floating shape's corners and in its shadow."""
+        if not self.tops or self.pages_view: return None   # (all pages: the grey of that view)
+        from PIL import Image
+        vx, vy, parts = self.cv.canvasx(0), self.cv.canvasy(0), []
         for i in range(max(0, self.page_at(vy + y) - 1), len(self.tops)):
-            px, py = self.lefts[i] - vx - x, self.tops[i] - vy - y
+            px, py = round(self.lefts[i] - vx - x), round(self.tops[i] - vy - y)
             if py > h: break
             pw, ph = math.ceil(self.doc[i].rect.width * self.zoom), math.ceil(self.doc[i].rect.height * self.zoom)
-            if px < w and py < h and px + pw > 0 and py + ph > 0:
-                out.append((max(0, round(px)), max(0, round(py)), min(w, round(px + pw)) - 1, min(h, round(py + ph)) - 1))
-        return out
+            if px < w and py < h and px + pw > 0 and py + ph > 0: parts.append((i, px, py, pw, ph))
+        if not parts: return None
+        got = {i: self.imgs.get(i) for i, *_ in parts}
+        key = tuple((i, px, py, id(got[i])) for i, px, py, *_ in parts)
+        im = Image.new("RGB", (w, h), BG)
+        for i, px, py, pw, ph in parts:
+            im.paste((255, 255, 255), (max(0, px), max(0, py), min(w, px + pw), min(h, py + ph)))
+            g = got[i]
+            if g and g[1] == self.zoom:                    # (the page as drawn there)
+                pix, (ox, oy) = g[2], g[3]
+                c = (max(0, -px - ox), max(0, -py - oy), min(pix.width, w - px - ox), min(pix.height, h - py - oy))
+                if c[2] > c[0] and c[3] > c[1]:
+                    buf = pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples
+                    src = Image.frombuffer("RGB", (pix.width, pix.height), buf, "raw", "RGB", pix.stride, 1)
+                    im.paste(src.crop(c), (px + ox + c[0], py + oy + c[1]))
+        return key, im
 
     def place_floats(self):
         """The pills in the page view's bottom corners (22 px from its sides, 18 px from its foot) and the notes
@@ -8125,7 +8174,7 @@ class App(tk.Tk):
         P, cw, ch = self.bar_px, self.cv.winfo_width(), self.cv.winfo_height()
         if cw <= 1: return
         for f, left in ((self.page_pill, True), (self.zoom_cv, False)):
-            if f is self.page_pill and not self.doc: f.place_forget(); continue
+            if not self.doc or self.pages_view: f.place_forget(); continue
             W, H = int(f.cget("width")), int(f.cget("height"))
             x = P(22) - f.m if left else cw - P(22) - W + f.m
             y = ch - P(18) - H + f.m
@@ -8154,23 +8203,27 @@ class App(tk.Tk):
     def style_notes(self):
         """The notes' text widths and buttons at the Text Size."""
         wrap = self.bar_font.measure("0") * 64
-        self.status.config(wraplength=wrap); self.hint_text.config(wraplength=wrap * 3 // 4)
+        self.status.config(wraplength=wrap); self.hint_text.config(wraplength=wrap)
         if self.hint_on: self.show_hint(*self.hint_args)
 
-    def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc"):
-        """The hint for a tool: its name, what to do, Cancel (with this text; None: a cross that closes the hint)
-        and, if given, a main button ok = (text, command) before it."""
+    def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc", name=None, colour="#F2C9CF"):
+        """The hint for a tool: its icon (in colour) and name (or this name), what to do, Cancel (with this text;
+        None: a cross that closes the hint; False: no button) and, if given, a main button ok = (text, command)
+        before it."""
         P = self.bar_px
-        self.hint_args = (tool, text, ok, cancel)
-        self.hint_icon.config(image=icon_photo(tool, P(16), "#F2C9CF", 1.8))
-        self.hint_name.config(text=tool); self.hint_text.config(text=text)
+        self.hint_args = (tool, text, ok, cancel, name, colour)
+        self.hint_icon.config(image=icon_photo(tool, P(16), colour, 1.8))
+        self.hint_name.config(text=tool if name is None else name); self.hint_text.config(text=text)
+        self.hint_text.pack_configure(padx=(P(10) if self.hint_name.cget("text") else 0, 0))
         c = self.hint_cancel
-        if cancel: c.command, c.icon, c.text = self.cancel_mode, None, cancel; c.layout(P(15), pad=(P(12), P(6)))
+        if cancel is False: c.pack_forget()
+        elif cancel: c.command, c.icon, c.text = self.cancel_mode, None, cancel; c.layout(P(15), pad=(P(12), P(6)))
         else: c.command, c.icon, c.text = self.hide_hint, "close", ""; c.layout(P(15), size=(P(30), P(30)), icon_px=P(14))
+        if cancel is not False: c.pack(side="left", padx=(8 if ok else 14, 0))
         if ok:
             o = self.hint_ok; o.command, o.text = ok[1], ok[0]; o.layout(P(15), pad=(P(14), P(6)))
-            o.pack(side="left", padx=(14, 0), before=c); c.pack_configure(padx=(8, 0))
-        else: self.hint_ok.pack_forget(); c.pack_configure(padx=(14, 0))
+            o.pack(side="left", padx=(14, 0), before=c)
+        else: self.hint_ok.pack_forget()
         self.hint_on = True; self.place_notes()
 
     def place_notes(self):
@@ -8187,6 +8240,7 @@ class App(tk.Tk):
             inner.place(x=m + P(16), y=m + (h - inner.winfo_reqheight()) // 2)
             note.place(in_=self.cv, x=x0, y=y0); note.up()
             y -= h + P(10)
+        if self.hint_on: self.hint.up()                    # (over the message's shadow)
 
     def hide_hint(self):
         if not self.hint_on: return
@@ -8196,11 +8250,13 @@ class App(tk.Tk):
         """The eyedropper of a text window d: the next click on the page picks its colour, done(rgb); preview(rgb)
         shows the colour under the mouse as it moves. The window waits meanwhile; Esc or a click off the page cancels."""
         if not self.doc: return
+        held = d.grab_status() is not None                 # (a window waits; text written on the page doesn't)
         d.grab_release(); self.cv.grab_set(); self.cv.focus_set(); self.cv.config(cursor="crosshair")
         self.cv.delete("hl"); self.hl_item = None
         def finish(c):
             self.picking = None; self.cv.grab_release(); self.cv.config(cursor=""); preview(None)
-            d.grab_set(); d.focus_force()
+            if held: d.grab_set()
+            d.focus_force()
             if c: done(c); self.custom_colours = [colorref(c)] + [k for k in self.custom_colours if k != colorref(c)][:15]
             self.say("Colour picked from the page (also in More\u2026's custom colours)" if c else "Colour pick cancelled")
             return True
@@ -8250,8 +8306,10 @@ class App(tk.Tk):
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
         if not self.doc: return
-        if self.edit: return self.end_edit()
         if getattr(self, "picking", None): return self.picking["cancel"]()
+        if self.texting: return self.texting.cancel()
+        if self.pages_view: return self.close_pages()
+        if self.edit: return self.end_edit()
         (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
             (self.erasing and self.erase_off(f"{self.erase_kind} cancelled")) or \
             (getattr(self, "moving", None) and self.move_cancel()) or \
@@ -8286,7 +8344,7 @@ class App(tk.Tk):
         self.tool_find = tk.StringVar(p)
         en = self.find_entry = tk.Entry(sb, textvariable=self.tool_find, bd=0, highlightthickness=0, bg=PILL_BG, fg=TEXT,
                                         font=self.bar_font, insertbackground=TEXT, relief="flat")
-        hint = self.find_hint = tk.Label(sb, text="Find a tool\u2026", bg=PILL_BG, fg="#9A948D", font=self.bar_font, bd=0,
+        hint = tk.Label(sb, text="Find a tool\u2026", bg=PILL_BG, fg="#9A948D", font=self.bar_font, bd=0,
                                          padx=0, pady=0)
         hint.bind("<Button-1>", lambda e: en.focus_set())
         def placeholder(*a):
@@ -8379,7 +8437,7 @@ class App(tk.Tk):
         if not side.winfo_ismapped() or int(side.cget("width")) != w + 2 * P(16):
             side.config(width=w + 2 * P(16)); side.pack_propagate(False)
             side.pack(side="left", fill="y", before=self.main)
-        H = max(side.winfo_height(), 50) if side.winfo_ismapped() else self.main.winfo_height()
+        H = max(side.winfo_height() if side.winfo_ismapped() else self.main.winfo_height(), 4 * P(16) + 10)
         c, m = self.card, self.card.m
         c.paint(w, H - 2 * P(16)); c.place(x=P(16) - m, y=P(16) - c.mt)
         self.tools.place(x=m + P(6), y=c.mt + P(8), width=w - 2 * P(6), height=H - 2 * P(16) - 2 * P(8))
@@ -8416,7 +8474,7 @@ class App(tk.Tk):
         w, h = f.winfo_reqwidth() + 2 * P(16), f.winfo_reqheight() + 2 * P(16)
         bx = self.bar.winfo_x() + self.bar.winfo_width() // 2 - self.cv.winfo_rootx() + self.top.winfo_rootx()
         x0, y0 = bx - w // 2 - g.m, self.bar.winfo_y() + self.bar.mt + P(46) + P(10) - g.mt - self.top.winfo_height()
-        g.paint(w, h, self.under(x0, y0 + 0, w + 2 * g.m, h + g.m + g.mt)); f.place(x=g.m + P(16), y=g.mt + P(16))
+        g.paint(w, h, self.under(x0, y0, w + 2 * g.m, h + g.m + g.mt)); f.place(x=g.m + P(16), y=g.mt + P(16))
         g.place(in_=self.cv, x=x0, y=y0); g.up()
         self.place_card()
         def outside(e):                                    # a click outside the grid closes it
@@ -8588,11 +8646,10 @@ class App(tk.Tk):
         self.say("Edited using " + note)
 
     def ask_text(self, s, i):
-        """The edit window for a text run: the text (words can be made bold, italic or underlined one by one),
-        size and colour, set to how the text is now. Shows, live while typing, which font the edit will use.
-        Returns None (cancelled) or dict(text, lines, size, rgb, restyled): restyled = anything other than
-        the words themselves changed."""
-        d = Dialog(self); d.title("Edit text"); d.transient(self); d.resizable(False, False)
+        """Edit a text run where it is (write_in_place): the text (words can be made bold, italic or underlined one
+        by one), font, size and colour, set to how the text is now. The note says, live while typing, which font the
+        edit will use. Returns None (cancelled) or dict(text, lines, size, rgb, restyled): restyled = anything
+        other than the words themselves changed."""
         page = self.doc[i]
         orig, onote, oL, oinfo = pick_font(self.doc, page, s, s["text"])   # the font as it is now
         size0, _, _, rgb0 = text_style(s, orig) if hasattr(orig, "text_length") else (s["size"], 1, 0, (0, 0, 0))
@@ -8603,19 +8660,14 @@ class App(tk.Tk):
         for c, u in zip(s["chars"], ul):
             if start_runs and start_runs[-1][3] == u: start_runs[-1] = (start_runs[-1][0] + c["c"], ob, oi, u, rgb0)
             else: start_runs.append((c["c"], ob, oi, u, rgb0))
-        self.text_window_top(d, "Edit the text")
-        box = self.rich_box(d, start_runs or [(s["text"], ob, oi, False, rgb0)], height=4, width=max(46, len(s["text"]) + 5),
-                            colour=rgb0)
-        box.frame.pack(fill="x", padx=20)
         found = find_font(s["font"], s.get("flags", 0))[1]
         cur_name = (found.get("listname") if found else None) or re.sub(r"^[A-Z]{6}\+", "", s["font"]).split("-")[0].split(",")[0]
         current = f"{cur_name}  (current)"                 # the font the text has now: chosen at first
         top = [f for f, _ in self.document_fonts() if f != cur_name]   # then the fonts this document uses most
         families = [current] + top + [None] + [f for f in (font_families() or []) if f != cur_name and f not in top]
-        fam, size, style_widgets, _ = self.text_controls(d, box, families, current, f"{size0:g}", {current: cur_name})
-        info = tk.Label(d, anchor="w", justify="left", font=self.ui_bold); info.pack(fill="x", padx=20, pady=(12, 0))
-        detail = tk.Label(d, anchor="w", justify="left", font=self.ui_font, wraplength=self.ui_font.measure("0") * 70)
-        detail.pack(fill="x", padx=20, pady=(2, 0))
+        ed = self.write_in_place(i, pymupdf.Rect(s["bbox"]), start_runs or [(s["text"], ob, oi, False, rgb0)], rgb0,
+                                 families, current, f"{size0:g}", {current: cur_name})
+        box, fam, size = ed.box, ed.fam, ed.size
         exact_std = onote.startswith("standard") and norm(onote[18:]) in (norm(s["font"]), "times" if norm(s["font"]) == "timesroman" else "")
         def restyled():
             lines = box.lines()
@@ -8627,25 +8679,25 @@ class App(tk.Tk):
             return (len(lines) > 1 or styles - {(ob, oi)} or now != ul or abs(n - size0) > 0.05 or recoloured
                     or fam.get() != current)
         def check(*_):
+            if self.texting is not ed: return
             t = box.tb.get("1.0", "end-1c") or " "
             if fam.get() != current:
-                head, more, col = (f"\u270e  New font: the text is written again in {fam.get()}", "Bold / italic parts "
-                                   "use that font's bold / italic from your computer.", DIALOG_COLOR)
+                head, good = f"New font: the text is written again in {fam.get()} (bold / italic parts: its bold / italic from your computer)", False
             elif restyled():
-                head, more, col = ("\u270e  New style: the text is written again in this style", "Plain parts keep the "
-                                   "original font where it has the letters; bold / italic parts use that font's bold / "
-                                   "italic from your computer.", DIALOG_COLOR)
+                head, good = ("New style: the text is written again in this style (plain parts keep the original font where it "
+                              "has the letters)"), False
             else:
                 _, note, _, fi = pick_font(self.doc, page, s, t)
                 if note.startswith("standard") and exact_std:  # a standard PDF font: the built-in copy IS the original
-                    head, more, col = "\u2714  Original font found (standard PDF font " + note[18:] + ")", "", SUCCESS
+                    head, good = "Original font found (standard PDF font " + note[18:] + ")", True
                 else:
                     head, more, col = describe(s, t, fi, orig, oinfo, oL)
-            info.config(text=head, fg=col); detail.config(text=more, fg="#333")
-        box.tb.bind("<KeyRelease>", lambda e: d.after_idle(check), add="+")
-        box.tb.bind("<ButtonRelease-1>", lambda e: d.after(50, check), add="+")
-        for w in style_widgets:                                # (re-check after a click on a style)
-            w.bind("<ButtonRelease-1>", lambda e: d.after(80, check), add="+")
+                    head, good = head + ("\n" + more if more else ""), col == SUCCESS
+            ed.note(head, good)
+        box.tb.bind("<KeyRelease>", lambda e: self.after_idle(check), add="+")
+        box.tb.bind("<ButtonRelease-1>", lambda e: self.after(50, check), add="+")
+        for w in ed.widgets:                               # (re-check after a click on a style)
+            w.bind("<ButtonRelease-1>", lambda e: self.after(80, check), add="+")
         size.trace_add("write", lambda *a: check()); fam.trace_add("write", lambda *a: check()); box.on_colour = check
         res = [None]
         def ok(e=None):
@@ -8654,14 +8706,14 @@ class App(tk.Tk):
             try: n = float(size.get().replace(",", "."))
             except ValueError: n = 0
             if not 4 <= n <= 200:
-                info.config(text="Size: a number from 4 to 200.", fg=ERROR); return "break"
+                ed.note("Size: a number from 4 to 200."); return "break"
             res[0] = dict(text=text, lines=lines, size=n, rgb=rgb0, restyled=bool(restyled()),
                           family=None if fam.get() == current else fam.get())
-            d.destroy(); return "break"
-        self.text_window_buttons(d, ok, "OK")
+            ed.close(); return "break"
+        ed.done = ok
         box.tb.bind("<Return>", ok)
-        check(); center_on_screen(d, self)
-        box.tb.focus_set(); box.tb.tag_add("sel", "1.0", "end-1c"); box.refresh(); d.grab_set(); self.wait_window(d)
+        check()
+        box.tb.tag_add("sel", "1.0", "end-1c"); box.refresh(); self.wait_window(box.frame)
         return res[0]
 
     def flatten(self):
@@ -8769,6 +8821,7 @@ class App(tk.Tk):
     def tool_ready(self):
         """A tool starts: it needs an open PDF, and Erase mode and Transform / Crop end first."""
         if not self.doc: return False
+        self.close_strip(); self.close_pages()             # (the pages at a glance: the tool works on the page view)
         self.end_edit()                                    # (another tool: the one open in the panel is cancelled)
         if self.erasing: self.erase_off()
         if self.locked: self.unlock()
@@ -9318,7 +9371,9 @@ class App(tk.Tk):
         s.pack(anchor="w", padx=24); return s
 
     def end_edit(self):
-        """Close the tool open in the panel (nothing changes): the tool list again, the page as it is."""
+        """Close the tool open in the panel (nothing changes): the tool list again, the page as it is. (Text being
+        written or edited on the page is cancelled too.)"""
+        if getattr(self, "texting", None): self.texting.cancel()
         e = getattr(self, "edit", None)
         if not e: return
         self.edit = None
@@ -9618,7 +9673,7 @@ class App(tk.Tk):
         """Export: pages to new PDF files (this one stays as it is; unsaved changes included): all in one PDF, one PDF
         for each range typed, or one PDF for each page; protection and metadata as this PDF has them."""
         if not self.tool_ready(): return
-        n, base = len(self.doc), os.path.splitext(os.path.basename(self.path))[0]
+        n = len(self.doc)
         d = Dialog(self); d.title("Export pages"); d.transient(self)
         tk.Label(d, text="Export pages to new PDF files", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="This PDF stays as it is. Unsaved changes are included.", fg="#555", anchor="w").pack(fill="x", padx=24)
@@ -9628,7 +9683,7 @@ class App(tk.Tk):
         for value, text in (("one", "One PDF"), ("range", "One PDF per range"), ("page", "One PDF per page")):
             tk.Radiobutton(d, text=text, variable=how, value=value, anchor="w", command=lambda: show()).pack(fill="x", padx=24)
             notes[value] = tk.Label(d, text="", fg="#777", anchor="w"); notes[value].pack(fill="x", padx=(52, 24), pady=(0, 8))
-        name = lambda pages: f"{base} p{page_runs([p + 1 for p in pages], '-')}.pdf"
+        name, base = self.export_name, os.path.splitext(os.path.basename(self.path))[0]
         def files():                                       # [(file name, pages)] for the choice, or what is wrong
             got = chosen.ranges()
             if isinstance(got, str): return got
@@ -9657,17 +9712,24 @@ class App(tk.Tk):
         tk.Button(ft, text="Cancel", width=10, command=d.destroy).pack(side="right")
         count = tk.Label(ft, text="", fg="#777", bg=SOFT_BG); count.pack(side="left")
         show(); d.bind("<Return>", ok); d.show(b)
-        if not res[0]: return
+        if res[0]: self.export_files(res[0])
+
+    def export_name(self, pages):
+        """The suggested name of a PDF of these pages (0-based): "Report p3-5.pdf"."""
+        return f"{os.path.splitext(os.path.basename(self.path))[0]} p{page_runs([p + 1 for p in pages], '-')}.pdf"
+
+    def export_files(self, files):
+        """Save new PDFs [(suggested name, pages)]: one file where the user chooses, several in a folder."""
         folder = os.path.dirname(os.path.abspath(self.path))
-        if len(res[0]) == 1:                               # one file: its name (Windows asks before replacing one)
+        if len(files) == 1:                                # one file: its name (Windows asks before replacing one)
             p = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
-                                             initialdir=folder, initialfile=res[0][0][0], title="Export pages")
+                                             initialdir=folder, initialfile=files[0][0], title="Export pages")
             if not p: return
-            jobs = [(p, res[0][0][1])]
+            jobs = [(p, files[0][1])]
         else:                                              # several: a folder
             folder = filedialog.askdirectory(parent=self, initialdir=folder, title="Export pages: choose a folder")
             if not folder: return
-            jobs = [(os.path.join(folder, f), g) for f, g in res[0]]
+            jobs = [(os.path.join(folder, f), g) for f, g in files]
             there = [os.path.basename(p) for p, _ in jobs if os.path.exists(p)]
             if there and not self.ask_yes_no("Export pages", f"{len(there)} of these files {'is' if len(there) == 1 else 'are'} already in this folder "
                                              f"({there[0]}{', \u2026' if len(there) > 1 else ''}).\n\nReplace them?"):
@@ -9686,6 +9748,208 @@ class App(tk.Tk):
         self.config(cursor="")
         self.say(f"Exported {describe_pages(sorted({q + 1 for _, g in jobs for q in g}))} to " +
                  (os.path.basename(jobs[0][0]) if len(jobs) == 1 else f"{len(jobs)} files in {os.path.basename(folder) or folder}"))
+
+    def thumb(self, k, w):
+        """Page k as a small picture w px wide (kept until the document changes)."""
+        if (k, w) not in self.thumbs:
+            page = self.doc[k]; z = w / page.rect.width
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False)
+            self.thumbs[(k, w)] = tk.PhotoImage(data=pix.tobytes("ppm"))
+        return self.thumbs[(k, w)]
+
+    def page_strip(self, first=None):
+        """The page pill clicked: a strip of the pages at the bottom of the view (the one shown marked; a click
+        goes to a page, the wheel moves along), and All pages."""
+        if self.strip and first is None: return self.close_strip()
+        self.close_strip()
+        P, n, cur = self.bar_px, len(self.doc), self.current()
+        st = self.strip = Floating(self, r=18, blur=28, dy=10, alpha=0.12, top=P(10))
+        inner = tk.Frame(st, bg="#FFFFFF")
+        room = max(1, (self.cv.winfo_width() - P(300)) // P(70))
+        first = min(max(0, cur - room // 2 if first is None else first), max(0, n - room))
+        tw = P(58)
+        for k in range(first, min(n, first + room)):
+            th = min(P(110), round(tw * self.doc[k].rect.height / self.doc[k].rect.width))
+            cell = tk.Frame(inner, bg="#FFFFFF", cursor="hand2"); cell.pack(side="left", padx=P(6), anchor="s")
+            c = tk.Canvas(cell, width=tw + 4, height=th + 4, bg="#FFFFFF", highlightthickness=0); c.pack()
+            c.create_image(2, 2, anchor="nw", image=self.thumb(k, tw))
+            c.create_rectangle(1, 1, tw + 3, th + 3, outline=DIALOG_COLOR if k == cur else "#E3E0DC", width=2 if k == cur else 1)
+            tk.Label(cell, text=str(k + 1), bg="#FFFFFF", fg=DIALOG_COLOR if k == cur else "#8B857E", font=self.bar_small).pack()
+            for w in (cell, c, *cell.winfo_children()):
+                w.bind("<ButtonRelease-1>", lambda e, k=k: (self.close_strip(), self.goto(k)))
+        tk.Frame(inner, bg="#E6E3DF", width=1, height=P(60)).pack(side="left", padx=P(8), anchor="s", pady=(0, P(4)))
+        b = PillButton(inner, self.all_pages, text="All pages", font=self.bar_small, fg=DIALOG_COLOR, icon="pages",
+                       icon_fg=DIALOG_COLOR, bg="#FFFFFF", stacked=True)
+        b.layout(P(10), pad=(P(8), P(6)), icon_px=P(22), gap=P(4)); b.pack(side="left", anchor="s")
+        inner.update_idletasks()
+        w, h = inner.winfo_reqwidth() + 2 * P(14), inner.winfo_reqheight() + 2 * P(10)
+        x0, y0 = (self.cv.winfo_width() - w) // 2 - st.m, self.cv.winfo_height() - P(16) - h - st.mt
+        st.paint(w, h, self.under(x0, y0, w + 2 * st.m, h + st.m + st.mt)); inner.place(x=st.m + P(14), y=st.mt + P(10))
+        st.place(in_=self.cv, x=x0, y=y0); st.up()
+        def outside(e):                                    # a click outside the strip closes it
+            if e.widget is st and not (0 <= e.x < st.winfo_width() and 0 <= e.y < st.winfo_height()): self.close_strip()
+        def wheel(step):
+            if n > room and 0 <= first + step <= n - room: self.page_strip(first + step)
+        st.bind("<ButtonPress>", outside, add="+"); st.bind("<Escape>", lambda e: self.close_strip())
+        st.bind("<MouseWheel>", lambda e: wheel(-1 if e.delta > 0 else 1))
+        st.bind("<Button-4>", lambda e: wheel(-1)); st.bind("<Button-5>", lambda e: wheel(1))
+        st.focus_set(); st.grab_set()
+
+    def close_strip(self):
+        if not self.strip: return
+        st, self.strip = self.strip, None
+        try: st.grab_release()
+        except tk.TclError: pass
+        st.destroy()
+
+    def all_pages(self):
+        """Every page at a glance, over the page view: a click chooses a page (Ctrl+click several), a double-click
+        opens it, dragging moves the chosen pages; right-click: Rotate, Export, Delete."""
+        self.close_strip()
+        if not self.tool_ready(): return
+        v = self.pages_view = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=1)
+        v.place(in_=self.cv, x=0, y=0, relwidth=1, relheight=1); tk.Misc.tkraise(v)
+        v.chosen, v.press, v.slots = {self.current()}, None, []
+        v.bind("<Configure>", lambda e: self.draw_pages())
+        v.bind("<ButtonPress-1>", self.pages_press); v.bind("<B1-Motion>", self.pages_drag)
+        v.bind("<ButtonRelease-1>", self.pages_release); v.bind("<Double-Button-1>", self.pages_open)
+        for b in ("<Button-2>", "<Control-Button-1>") if MAC else ("<Button-3>",): v.bind(b, self.pages_menu)
+        v.bind("<MouseWheel>", lambda e: v.yview_scroll(-e.delta * WHEEL // 120 * SCROLL_STEP, "units"))
+        v.bind("<Button-4>", lambda e: v.yview_scroll(-3 * SCROLL_STEP, "units"))
+        v.bind("<Button-5>", lambda e: v.yview_scroll(3 * SCROLL_STEP, "units"))
+        self.place_floats()
+        self.show_hint("pages", keys("Drag a page to move it  \u00b7  Ctrl+click to choose several  \u00b7  Double-click to open it"),
+                       cancel="Close \u00b7 Esc", name="")
+        v.focus_set(); self.draw_pages()
+
+    def close_pages(self):
+        if not self.pages_view: return
+        self.pages_view.destroy(); self.pages_view = None
+        self.hide_hint(); self.place_floats()
+
+    def draw_pages(self):
+        """Lay out the all-pages view: pages 190 px wide, 34 px apart, centred, each with its number under it."""
+        v, P = self.pages_view, self.bar_px
+        W = v.winfo_width()
+        if W <= 1: return
+        tw, gap, n = P(190), P(34), len(self.doc)
+        cols = min(n, max(1, (W - 2 * P(40) + gap) // (tw + gap)))
+        x0, y, v.slots = (W - cols * tw - (cols - 1) * gap) // 2, P(30), []
+        v.delete("all")
+        for r in range(0, n, cols):
+            row = range(r, min(n, r + cols))
+            hs = {k: round(tw * self.doc[k].rect.height / self.doc[k].rect.width) for k in row}
+            for c, k in enumerate(row):
+                x = x0 + c * (tw + gap); v.slots.append((k, x, y, tw, hs[k]))
+                v.create_rectangle(x - 1, y - 1, x + tw, y + hs[k], outline="#E3E0DC", fill="#FFFFFF", tags=f"p{k}")
+                v.create_text(x + tw / 2, y + max(hs.values()) + P(16), text=f"Page {k + 1}", font=self.bar_font, fill="#555555")
+            y += max(hs.values()) + P(34) + gap
+        v.config(scrollregion=(0, 0, W, max(y, v.winfo_height())))
+        self.mark_pages()
+        def render(left):                                  # (the pictures one by one, so the view opens at once)
+            if self.pages_view is not v or not left: return
+            k, x, y, tw_, h = left[0]
+            v.create_image(x, y, anchor="nw", image=self.thumb(k, tw_), tags="thumb"); v.tag_raise("chosen")
+            self.after(1, lambda: render(left[1:]))
+        render(list(v.slots))
+
+    def mark_pages(self):
+        v = self.pages_view; v.delete("chosen")
+        for k, x, y, tw, h in v.slots:
+            if k in v.chosen: v.create_rectangle(x - 2, y - 2, x + tw + 1, y + h + 1, outline=DIALOG_COLOR, width=3, tags="chosen")
+
+    def page_in_view(self, e):
+        """The page under the mouse in the all-pages view (its number), or None."""
+        v = self.pages_view; x, y = v.canvasx(e.x), v.canvasy(e.y)
+        return next((k for k, sx, sy, tw, h in v.slots if sx <= x <= sx + tw and sy <= y <= sy + h), None)
+
+    def pages_press(self, e):
+        v, k = self.pages_view, self.page_in_view(e)
+        many = e.state & (8 if MAC else 4)                 # (Ctrl, on a Mac \u2318)
+        if k is None:
+            if not many: v.chosen = set()
+        elif many: v.chosen ^= {k}
+        elif k not in v.chosen: v.chosen = {k}
+        v.press = (e.x, e.y, k, bool(many), False); self.mark_pages()
+
+    def pages_drag(self, e):
+        v = self.pages_view
+        if not v.press or v.press[2] is None or not v.chosen: return
+        x0, y0, k, many, moving = v.press
+        if not moving and abs(e.x - x0) + abs(e.y - y0) < self.bar_px(6): return
+        v.press = (x0, y0, k, many, True); v.delete("drop")
+        at = self.drop_slot(e)
+        if at is not None:
+            sk, sx, sy, tw, h = v.slots[at] if at < len(v.slots) else v.slots[-1]
+            x = sx - self.bar_px(17) if at < len(v.slots) else sx + tw + self.bar_px(17)
+            v.create_line(x, sy - 4, x, sy + h + 4, fill=DIALOG_COLOR, width=3, tags="drop")
+
+    def drop_slot(self, e):
+        """Where dragged pages would go: before page slot k (len(slots): after the last)."""
+        v = self.pages_view; x, y = v.canvasx(e.x), v.canvasy(e.y)
+        best = None
+        for idx, (k, sx, sy, tw, h) in enumerate(v.slots):
+            if sy - self.bar_px(20) <= y <= sy + h + self.bar_px(40):
+                if x < sx + tw / 2: return idx
+                best = idx + 1
+        return best
+
+    def pages_release(self, e):
+        v = self.pages_view
+        if not v or not v.press: return
+        x0, y0, k, many, moving = v.press; v.press = None; v.delete("drop")
+        if moving:
+            at = self.drop_slot(e)
+            if at is None: return
+            n, moved = len(self.doc), sorted(v.chosen)
+            rest = [p for p in range(n) if p not in v.chosen]
+            j = sum(1 for p in rest if p < at)
+            order = rest[:j] + moved + rest[j:]
+            if order == list(range(n)): return
+            self.checkpoint(); self.doc.select(order)
+            v.chosen = set(range(j, j + len(moved)))
+            reset_cache(); self.reset()
+            self.say(f"Moved {describe_pages([p + 1 for p in moved])} to {'the start' if j == 0 else f'after page {j}'}."
+                     "   (Undo to move back)")
+        elif not many and k is not None: v.chosen = {k}; self.mark_pages()
+
+    def pages_open(self, e):
+        k = self.page_in_view(e)
+        if k is None: return
+        self.close_pages(); self.goto(k)
+
+    def pages_menu(self, e):
+        """Right-click in the all-pages view: Rotate Right / Left, Export, Delete, for the chosen pages."""
+        v, k = self.pages_view, self.page_in_view(e)
+        if k is None: return
+        if k not in v.chosen: v.chosen = {k}; self.mark_pages()
+        pages = sorted(v.chosen); one = len(pages) == 1
+        what = "page" if one else f"{len(pages)} pages"
+        m = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
+                    activeforeground=DIALOG_COLOR, bd=1, relief="flat", activeborderwidth=0)
+        P = self.bar_px
+        for label, icon, cmd in (("Rotate Right", "Rotate Right", lambda: self.turn_pages(pages, 90)),
+                                 ("Rotate Left", "Rotate Left", lambda: self.turn_pages(pages, -90)),
+                                 (f"Export {what}", "Export", lambda: self.export_files([(self.export_name(pages), pages)]))):
+            m.add_command(label=label, image=icon_photo(icon, P(16), "#77706A", 1.8), compound="left", command=cmd)
+        m.add_separator()
+        m.add_command(label=f"Delete {what}", image=icon_photo("Delete", P(16), ERROR, 1.8), compound="left",
+                      foreground=ERROR, activeforeground=ERROR, command=lambda: self.drop_pages(pages))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def turn_pages(self, pages, angle):
+        self.checkpoint()
+        for p in pages: self.doc[p].set_rotation((self.doc[p].rotation + angle) % 360)
+        reset_cache(); self.reset()
+        self.say(f"{describe_pages([p + 1 for p in pages]).capitalize()} turned {'left' if angle < 0 else 'right'}.   (Undo to turn back)")
+
+    def drop_pages(self, pages):
+        if len(pages) >= len(self.doc):
+            return self.info("Delete pages", "A PDF needs at least one page: these are all its pages.")
+        self.checkpoint(); self.doc.delete_pages(pages)
+        self.pages_view.chosen = {min(pages[0], len(self.doc) - 1)}
+        reset_cache(); self.reset()
+        self.say(f"Deleted {describe_pages([p + 1 for p in pages])}. {len(self.doc)} pages left.   (Undo to bring them back)")
 
     def delete_pages(self):
         """Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
@@ -9826,7 +10090,7 @@ class App(tk.Tk):
         self.draw_guides(i, gx, gy, cross=(x, y))
         at = ((x - self.lefts[i]) / self.zoom, (y - self.tops[i]) / self.zoom)   # (where the letters will sit)
         self.cv.create_line(x, y - 14 * self.zoom, x, y, fill=FRAME_BLUE, width=2, tags="addmark")
-        choice = self.ask_add_text()
+        choice = self.ask_add_text(i, at)
         self.cv.delete("addmark"); self.cv.delete("guide"); self.add_text_off()
         if not choice: return self.say("Add Text cancelled")
         lines, family, size, rgb = choice
@@ -9899,10 +10163,8 @@ class App(tk.Tk):
                 if "u" in tags:                            # underlined in the letters' own colour
                     hx = hexof(colour_at(idx)); tb.tag_config("show_u" + hx, underline=True, underlinefg=hx); tb.tag_add("show_u" + hx, idx)
                 idx = tb.index(f"{idx}+1c")
-            for k, w in btns.items():                      # a button looks pressed while its style is on
-                on = all(k in tb.tag_names(i) for i in sel_chars()) if tb.tag_ranges("sel") else typing[k]
-                w.config(bg=HOVER_BG if on else "white", fg=DIALOG_COLOR if on else TEXT,
-                         highlightbackground=DIALOG_COLOR if on else BORDER)
+            for k, w in btns.items():                      # a button is solid maroon while its style is on
+                w.set_on(all(k in tb.tag_names(i) for i in sel_chars()) if tb.tag_ranges("sel") else typing[k])
             for p_ in paints: p_(current_colour())
         def toggle(k):
             if tb.tag_ranges("sel"):
@@ -9944,42 +10206,42 @@ class App(tk.Tk):
         for k in "biu":
             tb.bind(f"<{MOD}-{k}>", lambda e, k=k: toggle(k)); tb.bind(f"<{MOD}-{k.upper()}>", lambda e, k=k: toggle(k))
         def buttons(parent):
+            P = app.bar_px
             for k, label, fnt, tip in (("b", "B", f_b, keys("Bold (Ctrl+B)")), ("i", "I", f_i, keys("Italic (Ctrl+I)")),
                                        ("u", "U", f_u, keys("Underline (Ctrl+U)"))):
-                w = tk.Button(parent, text=label, font=fnt, width=2, relief="flat", bd=0, overrelief="flat", bg="white",
-                              fg=TEXT, highlightthickness=1, highlightbackground=BORDER, highlightcolor=DIALOG_COLOR,
-                              activebackground=PRESS_BG, activeforeground=DIALOG_COLOR, cursor="hand2", pady=2,
-                              command=lambda k=k: toggle(k))
-                w.no_style = True; w.normal = "white"; w.pack(side="left", padx=(0, 4)); btns[k] = w
+                w = PillButton(parent, lambda k=k: toggle(k), text=label, font=fnt, fg="#383838", rest=PILL_BG)
+                w.layout(P(14), size=(P(32), P(28))); w.pack(side="left", padx=(0, P(4))); btns[k] = w
                 app.add_tip(w, tip + ": the selected words, or what you type next")
             refresh()
         def colours(parent):
-            """Colour: five swatches, the selected words' own colour (when it isn't one of them) and More..."""
-            crow = tk.Frame(parent)
-            tk.Label(crow, text="Colour:", font=app.ui_font).pack(side="left", padx=(0, 6))
+            """Five round colour swatches, the selected words' own colour (when it isn't one of them), More... and the
+            eyedropper."""
+            P = app.bar_px; crow = tk.Frame(parent, bg=parent.cget("bg")); n = P(26)
+            def swatch(c, tip, pick):
+                sw = tk.Canvas(crow, width=n, height=n, bg=crow.cget("bg"), highlightthickness=0, cursor="hand2")
+                sw.bind("<Button-1>", lambda e: pick()); app.add_tip(sw, tip); sw.colour = c; return sw
+            def show(sw, c, on):                           # (chosen: a white then a maroon ring round it)
+                sw.delete("all"); sw.colour = c
+                rings = ((n, DIALOG_COLOR), (n - P(4), "#FFFFFF"), (n - P(8), hexof(c))) if on else ((n - P(4), hexof(c)),)
+                for d_, col in rings:
+                    sw.create_image(n // 2, n // 2, image=PillButton.shape(d_, d_, d_ // 2, col))
             swatches = []
             def paint(cur):
                 custom = cur is not None and not any(same(c, cur) for _, c in app.ADD_COLOURS)
-                if custom:
-                    extra.config(bg=hexof(cur)); extra.pack(side="left", padx=3, before=more); extra.colour = cur
-                for sw, c in swatches:
-                    on = cur is not None and same(c, cur)
-                    sw.config(highlightbackground=DIALOG_COLOR if on else BORDER, highlightthickness=2 if on else 1)
-                extra.config(highlightbackground=DIALOG_COLOR if custom else BORDER, highlightthickness=2 if custom else 1)
+                if custom: extra.pack(side="left", padx=P(1), before=more); show(extra, cur, True)
+                for sw, c in swatches: show(sw, c, cur is not None and same(c, cur))
             for name, c in app.ADD_COLOURS:
-                sw = tk.Frame(crow, width=22, height=22, bg=hexof(c), cursor="hand2"); sw.pack(side="left", padx=3)
-                sw.bind("<Button-1>", lambda e, c=c: set_colour(c)); swatches.append((sw, c))
-                app.add_tip(sw, name + ": the selected words, or what you type next")
-            extra = tk.Frame(crow, width=22, height=22, cursor="hand2"); extra.colour = None
-            extra.bind("<Button-1>", lambda e: extra.colour and set_colour(extra.colour)); app.add_tip(extra, "This colour")
+                sw = swatch(c, name + ": the selected words, or what you type next", lambda c=c: set_colour(c))
+                sw.pack(side="left", padx=P(1)); swatches.append((sw, c))
+            extra = swatch(None, "This colour", lambda: extra.colour and set_colour(extra.colour))
             def other():
                 got = app.ask_colour(d, current_colour() or typing["colour"])
                 if got: set_colour(got)
-            more = tk.Button(crow, text="More\u2026", font=app.ui_font, relief="groove", command=other); more.pack(side="left", padx=8)
-            px = round(app.ui_font.metrics("linespace") * 0.95)          # the eyedropper: a colour from the page
-            drop = tk.Button(crow, command=lambda: app.pick_colour(d, set_colour, lambda c: drop.config(bg=hexof(c) if c else BUTTON_BG)))
-            drop.icon = tk.PhotoImage(data=tool_icon("pick", px, TEXT)); drop.pack(side="left")
-            drop.config(image=drop.icon, width=px + 20, height=app.ui_font.metrics("linespace") + 10)   # (as tall as More)
+            more = PillButton(crow, other, text="More\u2026", font=app.bar_small, fg="#383838", rest=PILL_BG)
+            more.layout(P(14), pad=(P(9), P(6))); more.pack(side="left", padx=(P(6), P(4)))
+            drop = PillButton(crow, lambda: app.pick_colour(d, set_colour, lambda c: None), icon="pick", fg="#383838",
+                              rest=PILL_BG)                # (the eyedropper: a colour from the page)
+            drop.layout(P(14), size=(P(30), P(28)), icon_px=P(16)); drop.pack(side="left")
             app.add_tip(drop, "Pick a colour from the page: click here, then click the colour in the PDF")
             paints.append(paint); paint(current_colour())
             return crow
@@ -10007,26 +10269,81 @@ class App(tk.Tk):
         return box
 
     def text_controls(self, d, box, families, family, size_value, first=None):
-        """The part both text windows share, under the text box: Font, Size, B / I / U, then the colour row.
-        Returns (font variable, size variable, the widgets whose clicks change the style)."""
-        row = tk.Frame(d); row.pack(fill="x", padx=20, pady=(12, 0))
-        tk.Label(row, text="Font:", font=self.ui_font).pack(side="left")
+        """The small bar over text being written or edited: font, size, B / I / U, a divider, the colours.
+        Returns (font variable, size variable, the widgets whose clicks change the style, the font list)."""
+        P = self.bar_px
+        row = tk.Frame(d, bg="#FFFFFF"); row.pack(side="left")
         fam = tk.StringVar(d, value=family)
-        cb = FontPicker(row, fam, families, self.ui_font, first or {}, width=min(32, max(22, len(family) + 1)))
-        cb.pack(side="left", padx=(6, 14))
+        cb = FontPicker(row, fam, families, self.ui_font, first or {}, width=min(24, max(12, len(family) + 1)))
+        cb.pack(side="left", padx=(0, P(6)))
         show = lambda *a: box.set_look(family=cb.tk_family(fam.get()))   # the text box shows the chosen font
         fam.trace_add("write", show); show()
-        tk.Label(row, text="Size:", font=self.ui_font).pack(side="left")
         size = tk.StringVar(d, value=size_value)
         def show_size(*_):                                 # ... and its size, as on the page at this zoom
             try: n = float(size.get().replace(",", "."))
             except ValueError: return
             if 4 <= n <= 200: box.set_look(pt=n)
         size.trace_add("write", show_size); show_size()
-        tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=6, font=self.ui_font).pack(side="left", padx=(6, 14))
-        sty = tk.Frame(row); sty.pack(side="left"); box.buttons(sty)
-        crow = box.colours(d); crow.pack(fill="x", padx=20, pady=(12, 0))
-        return fam, size, list(row.winfo_children()) + list(sty.winfo_children()) + list(crow.winfo_children()), cb
+        tk.Spinbox(row, from_=4, to=200, increment=0.5, textvariable=size, width=5, font=self.ui_font).pack(side="left", padx=(0, P(10)))
+        sty = tk.Frame(row, bg="#FFFFFF"); sty.pack(side="left"); box.buttons(sty)
+        tk.Frame(row, bg="#E6E3DF", width=1, height=P(20)).pack(side="left", padx=P(8))
+        crow = box.colours(row); crow.pack(side="left")
+        return fam, size, [cb] + list(sty.winfo_children()) + list(crow.winfo_children()), cb
+
+    def write_in_place(self, i, rect, runs, colour, families, family, size_value, first=None, done_text="Done"):
+        """Text written or edited where it is: a box over rect (page units) of page i, showing the text as it will be
+        on the page, the small floating bar above it (font, size, B / I / U, colours, Done) and a note at the bottom.
+        Esc cancels; Done, or a click on the page, calls .done (the caller's). Returns that object: .box, .fam, .size,
+        .widgets (their clicks change the style), .note(text, good), .close(); wait with wait_window(.box.frame)."""
+        P = self.bar_px
+        box = self.rich_box(self, runs, height=1, width=8, colour=colour)
+        tb = box.tb
+        tb.config(relief="flat", bd=0, highlightthickness=P(2), highlightbackground=DIALOG_COLOR, highlightcolor=DIALOG_COLOR,
+                  bg="#FFFFFF", padx=P(2), pady=0, wrap="none", insertbackground=DIALOG_COLOR, insertwidth=2,
+                  selectbackground=PRESS_BG, selectforeground=TEXT)
+        bar = Floating(self, r=16, blur=20, dy=6, alpha=0.16, top=P(8))
+        inner = tk.Frame(bar, bg="#FFFFFF")
+        fam, size, widgets, cb = self.text_controls(inner, box, families, family, size_value, first)
+        tk.Frame(inner, bg="#E6E3DF", width=1, height=P(20)).pack(side="left", padx=P(8))
+        ed = types.SimpleNamespace(box=box, fam=fam, size=size, widgets=widgets, done=lambda: None)
+        ok = PillButton(inner, lambda: ed.done(), text=done_text, font=self.bar_bold, bg="#FFFFFF"); ok.on = True
+        ok.layout(P(14), pad=(P(14), P(6))); ok.pack(side="left")
+        self._theme(inner, "#FFFFFF")
+        def place(*_):                                     # (again as the text grows, and as the view moves or zooms)
+            if self.texting is not ed: return
+            z, r = self.zoom, (rect * self.doc[i].rotation_matrix).normalize()
+            vx, vy, cw = self.cv.canvasx(0), self.cv.canvasy(0), self.cv.winfo_width()
+            try: box.set_look(pt=float(size.get().replace(",", ".")))
+            except ValueError: pass
+            font = tkfont.nametofont(str(tb.cget("font"))); line = font.metrics("linespace")
+            texts = tb.get("1.0", "end-1c").split("\n")
+            edge = P(2) * 2
+            w = max(r.width * z, max(font.measure(t) for t in texts) * 1.1 + line) + 2 * edge
+            h = max(r.height * z, len(texts) * line) + 2 * edge
+            x0, y0 = self.lefts[i] + r.x0 * z - vx - edge, self.tops[i] + (r.y0 + r.y1) / 2 * z - vy - h / 2
+            box.frame.config(width=round(w), height=round(h)); box.frame.place(in_=self.cv, x=round(x0), y=round(y0))
+            inner.update_idletasks()
+            bw, bh = inner.winfo_reqwidth() + 2 * P(10), inner.winfo_reqheight() + 2 * P(10)
+            bx = min(max(P(8), x0), cw - bw - P(8))
+            by = y0 - bh - P(10) if y0 - bh - P(10) > P(8) else y0 + h + P(10)   # (above the text, else below it)
+            X, Y = round(bx) - bar.m, round(by) - bar.mt
+            bar.paint(bw, bh, self.under(X, Y, bw + 2 * bar.m, bh + bar.m + bar.mt))
+            inner.place(x=bar.m + P(10), y=bar.mt + P(10)); bar.place(in_=self.cv, x=X, y=Y); bar.up()
+            tk.Misc.tkraise(box.frame)                     # (over the bar's shadow)
+        def close():
+            if self.texting is ed: self.texting = None; self.hide_hint()
+            for w in (bar, box.frame):
+                try: w.destroy()
+                except tk.TclError: pass
+        def note(text, good=False):                        # (what font the text gets, or what is wrong)
+            self.show_hint("Sanitize" if good else "Add Text", re.sub(r"^\W+", "", text) + "  \u00b7  Esc to cancel",
+                           cancel=False, name="", colour="#9FE0B4" if good else "#F2C9CF")
+        ed.place, ed.close, ed.cancel, ed.note = place, close, close, note
+        self.texting = ed
+        tb.bind("<Escape>", lambda e: (close(), "break")[1])
+        tb.bind("<KeyRelease>", place, add="+")
+        place(); tb.focus_set()
+        return ed
 
     def document_fonts(self):
         """The 3 fonts this document uses most (worked out once per version of the document)."""
@@ -10037,46 +10354,35 @@ class App(tk.Tk):
             self._doc_fonts = (key, got)
         return self._doc_fonts[1]
 
-    def text_window_top(self, d, title):
-        tk.Label(d, text=title, font=self.ui_title, anchor="w").pack(fill="x", padx=20, pady=(20, 2))
-        tk.Label(d, text="To style some words: select them, then click B, I, U or a colour.",
-                 font=self.ui_font, fg="#777", anchor="w").pack(fill="x", padx=20, pady=(0, 6))
-
-    def text_window_buttons(self, d, ok, label):
-        bf = self.footer(d, gap=14)
-        tk.Button(bf, text="Cancel", width=10, font=self.ui_font, command=d.destroy).pack(side="right", padx=(8, 0))
-        b = tk.Button(bf, text=label, width=10, font=self.ui_bold, command=ok); b.primary = True; b.pack(side="right")
-
-    def ask_add_text(self):
-        """The Add Text window: the text (words can be made bold, italic or underlined one by one), font,
-        size and colour. Remembers the last font, size and colour. Returns (lines, family, size, rgb) or None."""
+    def ask_add_text(self, i, at):
+        """Add Text where it was clicked (at: where the letters sit on page i), written in place: the text (words can
+        be made bold, italic or underlined one by one), font, size and colour. Remembers the last font, size and
+        colour. Returns (lines, family, size, rgb) or None."""
         prev = getattr(self, "add_prefs", None) or {}
-        d = Dialog(self); d.title("Add Text"); d.transient(self); d.resizable(False, False)
-        self.text_window_top(d, "What should the text say?")
-        box = self.rich_box(d, colour=prev.get("rgb", (0, 0, 0))); box.frame.pack(fill="x", padx=20)
         everything = font_families() or ["Helvetica", "Times", "Courier"]
         top = [f for f, _ in self.document_fonts()]           # the fonts this document uses most, then a line
         families = top + [None] + [f for f in everything if f not in top] if top else everything
         default = next((f for f in (prev.get("family"), "Arial", "Calibri", "Times New Roman", "Liberation Sans", "DejaVu Sans")
                         if f and f in families), everything[0])   # (never the separator: None)
-        fam, size, _, _ = self.text_controls(d, box, families, default, str(prev.get("size", 12)))
-        err = tk.Label(d, text="Afterwards, click the text to edit it, or drag its frame border to move it.",
-                       font=self.ui_font, fg="#555", anchor="w")              # (a mistake is explained here, in red)
-        err.pack(fill="x", padx=20, pady=(12, 0))
+        n0 = prev.get("size", 12)
+        ed = self.write_in_place(i, pymupdf.Rect(at[0], at[1] - n0 * 0.9, at[0] + n0, at[1] + n0 * 0.25), None,
+                                 prev.get("rgb", (0, 0, 0)), families, default, str(n0), done_text="Add")
+        box, fam, size = ed.box, ed.fam, ed.size
+        ed.note(keys("Type the text, then Add (or Ctrl+Enter). Afterwards: click it to edit it, drag its frame border to move it"))
         res = [None]
         def ok(e=None):
             lines = box.lines()
             if not any(t.strip() for line in lines for t, *_ in line):
-                err.config(text="Type the text to add first.", fg=ERROR); return "break"
+                ed.note("Type the text to add first"); return "break"
             try: n = float(size.get().replace(",", "."))
             except ValueError: n = 0
-            if not 4 <= n <= 200: err.config(text="Size: a number from 4 to 200.", fg=ERROR); return "break"
+            if not 4 <= n <= 200: ed.note("Size: a number from 4 to 200"); return "break"
             res[0] = (lines, fam.get(), n, box.typing_colour())
             self.add_prefs = dict(family=fam.get(), size=n if n != int(n) else int(n), rgb=box.typing_colour())
-            d.destroy(); return "break"
-        self.text_window_buttons(d, ok, "Add text")
+            ed.close(); return "break"
+        ed.done = ok
         box.tb.bind(f"<{MOD}-Return>", ok)
-        d.show(box.tb)
+        self.wait_window(box.frame)
         return res[0]
 
     def rotate(self, angle):

@@ -29,17 +29,27 @@ RUN FROM SOURCE (optional)
   3. python pdfedit.py  [file.pdf]
 
 USING IT
-  Top line: File, Open, Save, Print, Undo, Redo, Find (the magnifier, Ctrl+F). On the right: the page number with the page's paper size
-  (A4, Letter landscape, or its size) and, for scans and other pictures, their dpi. Click a size to switch
-  between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels. Then the zoom (- 100% + Fit; click the percentage for actual size, Ctrl+0; Fit shows the whole page, Ctrl+9. A PDF opens at Fit and stays fitted when you resize the window, until you zoom. A page larger than any paper, such as a scan saved at 72 dpi that is 1.9 m tall, or a scan larger than any scanner takes (a phone photo of a page kept at the photo's size, 38 x 51 cm), shows as the paper it is, e.g. "A4, enlarged 9.2 x", with its real dpi; it zooms quickly, as only the part in view is drawn, and Shrink and the picture tools treat it as that paper) and the lock (how the PDF is protected; click it for Document Properties).
-  While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a maroon bar over the top of
-  the page says what to do, with Cancel (or Esc).
-  The tools are in a panel that floats over the left side of the page: move the mouse to the thin
-  maroon strip on the left edge and it slides in; move away and it slides back. The page never moves.
-  Pin (at the top of the panel) keeps it open; the pages then fit in the space beside it. Every page
-  has 15 px of grey on each side (top, bottom, left, right) when zoomed in, and is centred when it is
-  narrower than the window. Its sections (Edit, Page, Security) can be
-  folded by clicking their names; with a small window the mouse wheel scrolls the panel.
+  Top left: the file's name, with its size on disk, the page's paper size (A4, Letter landscape, or its size)
+  and, for scans and other pictures, their dpi. Click the name for the File menu. Click a size to switch
+  between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels.
+  In the middle, a floating bar: Open, Save, Print | Undo, Redo | Tools, Text (Add Text), Image (Add Image),
+  Erase | Find (the magnifier, Ctrl+F). A tool in use is shown in solid maroon. In a narrow window the bar
+  shows its icons only. Top right: how the PDF is protected (click it for Document Properties).
+  Bottom left: the page number; click it for a strip of the pages (click one to go there, the wheel moves
+  along) and All pages. Bottom right: the zoom (- 100% + Fit; click the percentage for actual size, Ctrl+0;
+  Fit shows the whole page, Ctrl+9. A PDF opens at Fit and stays fitted when you resize the window, until you
+  zoom. A page larger than any paper, such as a scan saved at 72 dpi that is 1.9 m tall, or a scan larger than any scanner takes (a phone photo of a page kept at the photo's size, 38 x 51 cm), shows as the paper it is, e.g. "A4, enlarged 9.2 x", with its real dpi; it zooms quickly, as only the part in view is drawn, and Shrink and the picture tools treat it as that paper).
+  While a tool waits for the mouse (Add Text, Add Image, Erase, Smart Erase, Copy Area), a dark note at the
+  bottom of the page says what to do, with Cancel (or Esc). Messages show there too, for a few seconds.
+  Tools (in the bar) shows every tool in a grid, by section (Edit, Whole document, Page, Security); click
+  one to start it. "Keep the tools on the left" (or Ctrl+Shift+T) keeps them in a card on the left instead,
+  with "Find a tool..." at the top (type part of a name; Enter starts the first one found); Unpin, or Tools
+  in the bar, puts them back in the grid. Remembered. With the card, the pages fit in the space beside it.
+  Every page has 15 px of grey on each side (top, bottom, left, right) when zoomed in, and is centred when
+  it is narrower than the window; with a small window the mouse wheel scrolls the card.
+  All pages (from the page strip): every page at a glance. Click a page to choose it, Ctrl+click to choose
+  several, double-click to open it; drag the chosen pages to move them (a maroon line shows where they go).
+  Right-click: Rotate Right, Rotate Left, Export, Delete. Undo takes each change back. Esc or Close goes back.
 
   - Move text or pictures: point at the border of the blue box around a text or picture (the
     pointer becomes a four-way arrow), press and drag it to the new place, let go. Pink lines show
@@ -66,8 +76,8 @@ USING IT
     photo): Transform and Crop (above), and
     Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
     and Hue, for just this picture. A tool with nothing to set (Greyscale, Black & White, Auto
-    Enhance) is done at once: Undo if you don't like it. The others open in the tool panel (see
-    "Tools in the panel" under WHOLE DOCUMENT AND PICTURE TOOLS), where the picture gets a dashed
+    Enhance) is done at once: Undo if you don't like it. The others open in the tool card (see
+    "Tools in the card" under WHOLE DOCUMENT AND PICTURE TOOLS), where the picture gets a dashed
     frame and the page shows the change before you apply it. Right-click a scan in a longer PDF and
     they work on the scans of this page, all pages or the pages you type, and Clean Background is
     there too. These tools are only in the right-click menu, so they are clearly for pictures.
@@ -96,20 +106,24 @@ USING IT
     another PdfEdit window (another PDF, at the same size) or in other programs.
   - Ctrl+V with a picture copied in another program (a browser, the Snipping Tool, a picture file
     copied in Explorer) adds that picture, like Add Image. Otherwise it puts PdfEdit's last copy again.
-  - Edit text: click any text on the page to change it: the words, font, size, colour and bold /
-    italic / underline (for the whole text or selected words, as in Add Text). PdfEdit keeps the
+  - Edit text: click any text on the page to change it where it is: a maroon box over the words, and a
+    small bar above it with the font, size, B / I / U, colours and Done (Enter, or a click elsewhere on
+    the page, is Done too; Esc cancels). The note at the bottom says which font the edit uses. The words,
+    font, size, colour and bold / italic / underline can be changed (for the whole text or selected words,
+    as in Add Text). PdfEdit keeps the
     original font; if the font inside the PDF is missing letters you typed, it uses the same font
     from the fonts folder or Windows, or a similar free one (see fonts\README.txt).
   - Drag on an empty part of the page to move the view.
 
   EDIT
   - Add Text: click the button, click on the page where the text should sit (the lines snap to
-    nearby text), type it and choose font, size and colour. The fonts the document uses most are
+    nearby text), type it there and choose font, size and colour in the small bar above it; Add (or
+    Ctrl+Enter) adds it, Esc cancels. The fonts the document uses most are
     at the top of the font list. Weights other than Regular and Bold have their own entry, as in
     Word (Suisse Int'l Medium, Inter Light); B gives that family's Bold. To make single words bold, italic, underlined or coloured, select
     them and click B, I, U or a colour. Afterwards it can be edited, moved and deleted like any text.
     The eyedropper next to More... takes a colour from the PDF: click it, then click the colour on the
-    page (the button shows the colour under the mouse; Esc cancels). Picked colours are also kept in
+    page (Esc cancels). Picked colours are also kept in
     More...'s custom colours (empty for each PDF you open) so they are easy to use again.
     The text box shows the text in the chosen font and at the size it will have on the page at the
     current zoom. The up and down arrow keys change the font one by one and the text shows each one at
@@ -117,7 +131,7 @@ USING IT
     the open list, where pointing at a font with the mouse also shows it (a click or Enter keeps
     it; Esc or a click outside the list goes back to the font from before).
   - Add Image: choose a picture (PNG, JPG, GIF, BMP, TIFF, WebP): it follows the mouse at its real
-    size; scroll to make it bigger or smaller, click where it should go. The hint bar shows the
+    size; scroll to make it bigger or smaller, click where it should go. The note shows the
     size of its ink in mm (its white margin not counted) on the page's real paper: a page of A4's
     shape but another size (a phone scan) counts as A4, so a stamp looks as big next to the text
     as on paper. The size comes from the scanner's dpi in the file (scan stamps at 600 dpi, crop
@@ -183,8 +197,8 @@ USING IT
     commercial font that isn't free (Times New Roman, Calibri, PMingLiU...) gets its free match
     (Tinos, Carlito, Noto Serif TC...). A small note says which font was added; otherwise nothing
     is shown. Only the font's name is sent, nothing from the document.
-  - Find & Replace (Ctrl+F, the magnifier in the top line, or right-click a word: Find "word"): opens in
-    the panel. Every match on every page is found as you type, marked on the pages (the one chosen in
+  - Find & Replace (Ctrl+F, the magnifier in the bar, or right-click a word: Find "word"): opens in
+    the card on the left. Every match on every page is found as you type, marked on the pages (the one chosen in
     orange) and listed with its page and line; Enter or the arrows go to the next one, Shift+Enter back,
     a line of the list jumps to it. Capitals don't count (unless Match case), Whole words skips "Ltda"
     when you look for "Ltd". Numbers and codes are found however they are written: 2450 finds 2,450.00,
@@ -200,22 +214,23 @@ USING IT
     Matches on scans and hidden text are left by Replace. Erase All removes every match for good (from
     the text, and from the picture on scans, as Smart Erase); it asks first. Undo takes any of these
     back in one step.
-  - Read Text (Edit, the Find panel, or Scan's "Read the text"): makes scanned pages searchable. Windows'
+  - Read Text (Whole document, the Find card, or Scan's "Read the text"): makes scanned pages searchable. Windows'
     own text reader (Windows 10 and 11, on this PC: nothing is sent anywhere) reads each word, and it
     becomes invisible text exactly over it: the page looks the same, and its text can be found, selected
     and copied, here and in other programs. Only scanned pages without text are read. Windows reads the
     languages installed in Settings > Time & language > Language & region: for Chinese documents add
     Chinese (Simplified) there once (with it, mixed Chinese and English pages are read). Printed text is
     read well; handwriting and stamps hardly or not at all. Not on a Mac yet.
-  - Tools in the panel: a tool opens in the panel only when there is something to set or choose
+  - Tools in the card: a tool opens in the card on the left only when there is something to set or choose
     (Contrast, Brightness, Hue, Remove Background, Blend, or which pages: Greyscale, Black & White
     and Clean Background in a PDF of several pages); otherwise it is done at once and Undo takes it
-    back. The panel widens to about a third of the window (more with a larger File > Text
+    back. The card is about a third of the window wide (more with a larger File > Text
     Size). The page in the middle of the view shows the change as you set it; zoom and scroll as
     usual (a picture changed from its right-click menu has a dashed frame). Hold "Hold to compare
     with the original" to see it as it was. Pages (whole pages, or a scan right-clicked): this
     page, all pages, or the pages you type.
-    Apply (or Enter) makes the change; Cancel, Esc or "< Tools" closes it with nothing changed.
+    Apply (or Enter) makes the change; Cancel, Esc or the cross closes it with nothing changed ("< Tools":
+    back to the tool list, or the Tools grid).
   - Auto Enhance (right-click): photos and pictures made to look better (uneven light evened out on
     photographed pages, colour cast taken out, then the best contrast and brightness).
   - Contrast (right-click): more or less contrast in scans and pictures (faded text darker, colours stronger):
@@ -280,7 +295,7 @@ USING IT
 
 FILE MENU
   - Open / Save / Save As
-  - Print (Ctrl+P, or Print in the top bar): pick the printer, the pages, copies (collated or not), the size
+  - Print (Ctrl+P, or Print in the bar): pick the printer, the pages, copies (collated or not), the size
     (fit the paper, actual size, or shrink only pages too large), the orientation (Auto
     turns each page to fit), colour, greyscale or black & white (as the Black & White
     tool makes it), and one or both sides. The right side shows each page as it will
