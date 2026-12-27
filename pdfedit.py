@@ -6160,14 +6160,14 @@ class App(tk.Tk):
         return bool(self.doc and (self.password or self.limits or self.doc.metadata.get("encryption")))
 
     def set_title(self):
-        """The window's title: PdfEdit, the file's name and its size on disk (as last saved), after Flatten or Shrink
-        the size it will have once saved, and its protection."""
-        lock = "   (password protected)" if self.password else "   (restricted)" if self.protected() else ""
+        """The window's title: PdfEdit and the file's name only (the owner's choice: the rest is in the top bar). The
+        top bar: the name, its size on disk (as last saved) and, after Flatten or Shrink, the size it will have once
+        saved; the protection."""
         size = "" if self.is_new or not os.path.exists(self.path) else "  \u00b7  " + nice_size(os.path.getsize(self.path))
         if self.new_size and self.dirty:
             size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size)} when saved"
-        self.title("PdfEdit - " + os.path.basename(self.path) + size + ("   (not saved)" if self.is_new else "") + lock)
         self.full_name = os.path.basename(self.path)      # (in the top bar: layout_bar fits it to the room there)
+        self.title("PdfEdit - " + self.full_name)
         self.disk_lbl.config(text="  \u00b7 " + ("not saved yet" if self.is_new else size[5:].replace("  \u2192  ", " \u2192 ")))
         self.show_lock()
 
