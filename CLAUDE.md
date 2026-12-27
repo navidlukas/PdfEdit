@@ -58,14 +58,8 @@
   from a narrow band round the hole; then a smooth colour correction. Tested against pages without the text: text on
   patterns, bars, bands, tabs, gradients, stripes, shading, paper, a photo, and a word between words (PNG and JPEG).
   The owner keeps Smart Erase tests out of the project: nothing about them, or from the documents he shares, goes to GitHub. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
-  handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel, name, colour)`: the dark hint note
-  (cancel None: a cross; False: no button); `say(text, ms)`: the message note above it (`self.status`, `_note_until` keeps it).
-  Pages: the page pill opens `page_strip` (thumbnails `thumb(k, w)`, kept in `self.thumbs`); All pages (`all_pages`,
-  `draw_pages`: choose, Ctrl+click, drag to move with `doc.select`, double-click opens; right-click `pages_menu`:
-  `turn_pages`, `export_files`, `drop_pages`); Esc / `close_pages`. Editing text is in place (`write_in_place`, used by
-  `ask_text` and `ask_add_text`: the box over the words, `text_controls` in the small bar above, the note says the
-  font; `self.texting` while open: a click on the page is Done, Esc / `cancel_mode` / another tool cancels).
-  Tools in the card: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the card (30% wide,
+  handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar; `say(text, ms)`: the status bar (`self.status`, "Ready" when empty).
+  Tools in the panel: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the panel (30% wide,
   `EDIT_SHARE`, grows with Text Size; Cancel then Apply at the bottom); the page shows the change via `preview_copy`
   (a one-page copy, pictures at screen size) and `page_shown(i)`; `end_edit()` closes it (also any `checkpoint`,
   another tool, Undo, a new document; `e.click` gets clicks on the page, `e.on_pages` hears the Pages choice, `e.main` is
@@ -82,40 +76,33 @@
   `RENDER_MAX` pixels at the zoom is drawn only round the view (`self.imgs[i][3]`: the drawn part's offset, used by
   `draw`, `show`, the smooth zoom and the moved copy). A page over `PAPER_MAX` (larger than A0), or a scan over `SCAN_PAPER_MAX` (larger than A3: a phone photo kept
   at its own size), stands for the office paper within 2 % of its shape, else A4 (`real_paper`, `paper_scale`): pictures' dpi in `picture_plan`, `image_items`, Shrink's scans and page
-  check, and the dpi under the file's name are on that paper.
+  check, and the top bar's dpi are on that paper.
   Page layout: `_layout` (used by `draw` and the smooth zoom): `PAGE_MARGIN` (15 px) of grey on every side of a page
-  where it reaches the edge of the page view (`self.cv`, right of the card when it shows); centred when narrower.
-  The scroll area is at least the window (a short page stays put). `relayout()` when that space changes (pin, Text Size);
-  scrollbars float over the view's edges only while there is more to see (`scrolled`). `draw_shadows`: the pages' soft shadow.
+  where it reaches the edge of the page view (`self.cv`, right of the tool panel); centred when narrower.
+  The scroll area is at least the window (a short page stays put); while the hint bar shows, the pages start below it. `relayout()` when that space changes (a tool opened in the panel, Text Size);
+  scrollbars float over the view's edges only while there is more to see (`scrolled`); `draw_shadows`: the pages' soft shadow.
   `view_to(x, y)` scrolls to a point; `reset_keep_view()` redraws (also Undo / Redo) with the view kept to the pixel.
   `pdf_size(doc, password)` measures on a copy: never save the open document with garbage collection to
   measure it (that renumbers its objects, and found pictures keep the old numbers).
 - Every pop-up uses the `Dialog` class (maroon frame, centred, follows File > Text Size).
   Its look comes from `theme_window` as it opens (white body, warm greys, thin-outlined boxes, maroon ticks):
   put buttons in `self.footer(d)` (right-aligned, main button first) and mark the main one `b.primary = True`;
-  `style_button` / `paint_button` make each Tk button a rounded pill (its image follows its size and state; an icon
-  button gets its icon on a round pill). Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`,
-  `DIALOG_COLOR`, `HOVER_BG`, `BG`, `PILL_BG`, `NOTE_BG`).
-- The look (approved mock-ups "mix + both"): light grey `BG` round the pages; floating shapes are `Floating` canvases
-  (rounded shape + soft shadow, `float_ppm`), given what is under them by `under(x, y, w, h)` (the pages as drawn), so
-  their corners and shadow show the page: the bar (`layout_bar`, `size_bar`: measurements by `bar_px`), the page and
-  zoom pills (`place_floats`, `draw_page_pill`, `draw_zoom`), the notes (`build_notes`, `place_notes`), the Tools grid
-  (`open_grid`), the card (`place_card`), the page strip (`page_strip`) and the text bar. Buttons drawn on them are
-  `PillButton`s (icon and / or text, stacked, `set_on` = solid maroon); `icon_photo` keeps icons. Text on a pill is
-  centred by its capitals (`text_lift`: Tk centres the line from ascent to descent, which looks low with Segoe UI).
-  The top: the file's name block (`name_box`, `place_name`: top left, or at the top of the card while it shows, in
-  `card_head`; the name shortened in its middle by `fit_text`; click: File menu with icons), under it `disk_lbl`, `size_lbl`, `dpi_lbl`;
-  the bar (Open Save Print | Undo Redo | Tools Text Image Erase | Find, `bar_btn` by tool; words drop when narrow);
-  the protection (`lock`, `show_lock`) on the right.
-- Tools (`build_tools`, `TOOL_SECTIONS`): Tools in the bar opens the grid of every tool (`open_grid`, closed by a click
-  outside, Esc, a tool); "Keep the tools on the left" / Ctrl+Shift+T (`toggle_pin`, `tools_pinned` in Settings) shows
-  them in the card too (`self.side`, `place_card`; "Find a tool" `filter_tools`, `size_card`); Unpin puts it away; Tools
-  still opens the grid (lit only while the grid is open). `set_active` lights a tool in the card and the bar. Sections: Edit (Add Text, Add Image, Copy Area,
-  Erase, Smart Erase, Remove Watermark, Blend), Whole document (Greyscale, Black & White, Clean Background, Read Text,
-  Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
+  the others are filled `BUTTON_BG` (Windows draws no outline round a Tk button).
+  Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`, `BG`, `PILL_BG`).
+- The look is the owner's design "A" (quiet, light): a white top bar (`layout_bar`, `size_bar`, measurements by
+  `bar_px`, so everything follows File > Text Size): the PDF mark `brand` (File menu with icons), Open / Save / Print
+  (words drop when narrow), Undo / Redo, the file's name `doc_lbl` (`fit_text`) and `disk_lbl`; on the right `page_lbl`,
+  `size_lbl`, `dpi_lbl`, the zoom pill (`draw_zoom`), Find, the protection (`lock`, `show_lock`). The status bar
+  (`sbar`: `status`, `saved_lbl` by `show_saved`). Buttons there and in the panel are `PillButton`s (rounded, icon and /
+  or words centred by their capitals with `text_lift`; `set_on` marks a tool in use, soft maroon in the panel);
+  `icon_photo` keeps icons. The owner found the floating design (bars and cards over the page) clunky: don't bring it back.
+- Tools: the panel on the left, always there (`build_tools`, `size_tools`, `TOOL_SECTIONS`; no search box: the
+  owner removed it). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
+  document (Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate,
+  Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
-- A tool opens the card (or asks) only when there is something to set or choose; otherwise it is done at once and
+- A tool opens the panel (or asks) only when there is something to set or choose; otherwise it is done at once and
   Undo takes it back (Greyscale / Black & White / Auto Enhance on a picture, page tools on a one-page PDF, Unlock, Sanitize).
 - The owner often asks for a mock-up first: show it before changing the app.
 - Print (File > Print, `print_pdf`): settings on the left, the page on its paper on the right (`print_place` places a page
@@ -124,7 +111,7 @@
   `print_pages` draws each page to the printer DC in bands (`PRINT_DPI`, `PRINT_BAND`), copies sent by PdfEdit;
   Mac / Linux: a PDF of the pages to `lp`. `pages_choice` is the Pages section of the panel, Print and Export (`chosen.ranges()`: each part typed).
   Export (`export_pages`): one PDF / one per range / one per page, named with `page_runs`, saved with `save_pdf`.
-  Find & Replace (`find`, panel via `edit_panel` with run None and cancel "Close"; Ctrl+F / Ctrl+H, the bar's magnifier,
+  Find & Replace (`find`, panel via `edit_panel` with run None and cancel "Close"; Ctrl+F / Ctrl+H, top-bar magnifier,
   right-click `word_at`): `find_index(page)` (letters with boxes and kinds: text / hidden / scan / field / comment;
   hidden: invisible, white on white, under `FIND_TINY`, or under a later opaque shape by `seqno`), `find_in` (in `reading_order`: top to bottom, left to right as shown; folded by
   `_folded`; with a digit, `FIND_SEPARATORS` ignored; hyphenated words joined), `match_boxes`, `match_line`,
@@ -134,7 +121,7 @@
   Fill in forms: `page_fields(i)` (cached in `self.fields`, fillable kinds), `field_at`, `widget(page, xref)` (keep the
   page while using a field), `fill_field` (an Entry / Text over the field, `self.filling` keeps it on a click or a
   redraw; tick boxes, radios with their group, lists as a menu), `lock_answers` (`doc.bake` widgets only); the
-  fields' tint in `draw_marks`; the hint note on opening (`show_hint(..., cancel=None)`: a cross that closes it).
+  fields' tint in `draw_marks`; the hint bar on opening (`show_hint(..., cancel=None)`: a cross that closes it).
   Protect (`protect`, `PERMS`): who can open it (anyone / a password) and what others may do; the unticked get a
   password box named after them (empty: a secret one); a plain copy, the protection kept as `self.password` and
   `self.limits` (owner password, permissions; `limits_of` on opening a restricted PDF) and written by `save_pdf`, so
@@ -151,7 +138,7 @@
   Scanning and making the pages run in the background (`in_background` in `scan`: progress in the window, closing waits;
   the job never touches Tk).
   The scanner itself can't be tested here: tests replace `run_scan` with invented pictures.
-  Under the file's name: `size_lbl`, `dpi_lbl` from `page_info` (paper
+  The top bar's `page_lbl`, `size_lbl`, `dpi_lbl` come from `page_info` (paper
   name, size, dpi, a scan's pixels) via `show_page_info`: a size without a paper name shows in `size_unit` (`SIZE_UNITS`,
   `page_size`; a click goes mm, cm, in, saved as "size_unit"; `size_tip` lists all three), kept per page in `self.infos` (cleared with the other per-page finds). `add_tip` also takes a function. `set_title`: name and size on disk (`nice_size(n)`: KB up to 1 MB, as every size in the app);
   after Flatten / Shrink `size_when_saved(size)` adds the size once saved (`new_size`, cleared by `snapshot`).
