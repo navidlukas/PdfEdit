@@ -5748,7 +5748,10 @@ class App(tk.Tk):
         if not MAC:                                        # (Windows' default app and Explorer menu)
             menu.add_command(label="Set As Default", command=self.set_default)
             self.ctx_var = tk.BooleanVar(value=context_menu_on())
-            menu.add_checkbutton(label="Right-click Menu (Convert / Combine)", variable=self.ctx_var, command=self.toggle_context_menu)
+            menu.add_command(label="Right-click Menu (Convert / Combine)",   # (its tick on the right, with the keys:
+                             command=lambda: (self.ctx_var.set(not self.ctx_var.get()), self.toggle_context_menu()))
+            tick = lambda *a: menu.entryconfig("Right-click*", accelerator="\u2714" if self.ctx_var.get() else "")
+            self.ctx_var.trace_add("write", tick); tick()  #  Windows' own tick overlaps a larger font's first letter)
         menu.add_command(label="Text Size...", command=self.ask_text_size)
         self.file_menu, self.file_btn = menu, fm; self.bar_items.append(fm)
         def menu_tip(e=None):
