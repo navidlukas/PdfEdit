@@ -6395,9 +6395,10 @@ class App(tk.Tk):
 
     def fit_again(self):
         """A document opens at Fit, and stays fitted as the window gets its size (or is resized) until it is zoomed
-        (only the window's size: a bar or panel showing in it doesn't change the zoom)."""
-        size = self.winfo_width(), self.winfo_height()
-        if self.doc and self.fitted and size != self.fit_size: self.zoom, self.fit_size = self.fit_zoom(0), size
+        (only the page view's size: a bar or panel showing over it doesn't change the zoom)."""
+        size = self.cv.winfo_width(), self.cv.winfo_height()   # (the page view's: right only once it is on screen)
+        if self.doc and self.fitted and size != self.fit_size and min(size) > 50:
+            self.zoom, self.fit_size = self.fit_zoom(0), size
 
     def fit_zoom(self, i):
         """The zoom at which the whole of page i fits in the window."""
