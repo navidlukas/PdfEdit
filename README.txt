@@ -170,7 +170,7 @@ USING IT
 
   WHOLE DOCUMENT AND PICTURE TOOLS
   The Edit section ends with tools for whole pages or the whole document: Greyscale, Black &
-  White, Clean Background, Smooth Text, Read Text and Shrink. Auto Enhance, Contrast, Brightness and Hue are in the
+  White, Clean Background, Read Text and Shrink. Auto Enhance, Contrast, Brightness and Hue are in the
   right-click menu of a picture or scan.
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
     specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
@@ -183,13 +183,6 @@ USING IT
     commercial font that isn't free (Times New Roman, Calibri, PMingLiU...) gets its free match
     (Tinos, Carlito, Noto Serif TC...). A small note says which font was added; otherwise nothing
     is shown. Only the font's name is sent, nothing from the document.
-  - Smooth Text: scans, stamps and signatures get clean, smooth edges at any zoom and in print.
-    Each mark is traced into a smooth outline of its own shape (unlike Acrobat's ClearScan, no
-    letter is read or replaced by a font, so a smudged 5 can never become an S). Each keeps its
-    colour; the paper behind stays as it was. Print too small to smooth safely (capitals under
-    1.6 mm) and photos stay as they were scanned. Typed text is already smooth and is left as it
-    is, unless you tick "Also smooth typed text and drawings": each page is then flattened first,
-    so its text can no longer be selected (Read Text makes it searchable again).
   - Find & Replace (Ctrl+F, the magnifier in the top line, or right-click a word: Find "word"): opens in
     the panel. Every match on every page is found as you type, marked on the pages (the one chosen in
     orange) and listed with its page and line; Enter or the arrows go to the next one, Shift+Enter back,

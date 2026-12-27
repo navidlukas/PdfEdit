@@ -4607,277 +4607,6 @@ def compact_scans(doc, pages, progress=lambda text: None):
     left = set(change_page_pictures(doc, pages, SCAN_COVER, mrc_parts, None, progress, store=_store_mrc))
     return [i for i in pages if i not in left]
 
-# ---------- Smooth Text: a scan's ink traced into smooth outlines (nothing is read or retyped) ----------
-# (as Acrobat's ClearScan looks, but each mark keeps its own shape, so a smudged 5 can never become an S)
-SMOOTH_MAX_DPI = 300    # traced at this at most (a sharper scan is reduced to it first)
-SMOOTH_MIN_PX = 80      # smaller pictures are left alone
-SMOOTH_INK = 40         # ink stands out from the paper round it by at least this much
-SMOOTH_TINY_MM = 1.6    # a line of print whose capitals are lower than this stays as scanned: smoothing its blur
-                        # could make one letter look like another
-SMOOTH_SPECK = 3        # px (at 300 dpi) of area: smaller marks are dust, left in the paper
-SMOOTH_CORNER = 0.55    # a turn sharper than this (cosine) is a corner, kept sharp
-SMOOTH_BG_Q, SMOOTH_PIECE_Q = 60, 85   # JPEG quality of the paper behind the ink, and of what stays as scanned
-
-def _square_cases():
-    """Marching squares: for each case (inside corners: top left 8, top right 4, bottom right 2, bottom left 1)
-    and saddle (False: its two inside corners apart, True: joined through the middle), the segments (from edge,
-    to edge), edges 0 top, 1 right, 2 bottom, 3 left, turned so the inside is on the right of each."""
-    corner = ((0, 0), (1, 0), (1, 1), (0, 1)); mid = ((0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5))
-    ends = {0: (0, 1), 1: (1, 2), 2: (3, 2), 3: (0, 3)}               # each edge's two corners
-    pairs = {1: [(3, 2)], 2: [(2, 1)], 3: [(3, 1)], 4: [(0, 1)], 6: [(0, 2)], 7: [(0, 3)], 8: [(0, 3)], 9: [(0, 2)],
-             11: [(0, 1)], 12: [(3, 1)], 13: [(2, 1)], 14: [(3, 2)]}
-    out = {}
-    for case in range(16):
-        inside = [bool(case & bit) for bit in (8, 4, 2, 1)]
-        for joined in (False, True):
-            segs = pairs.get(case, [])
-            if case == 5: segs = [(3, 0), (2, 1)] if joined else [(0, 1), (3, 2)]
-            if case == 10: segs = [(0, 1), (3, 2)] if joined else [(0, 3), (2, 1)]
-            turned = []
-            for a, b in segs:
-                shared = set(ends[a]) & set(ends[b])
-                test = shared.pop() if shared else ends[a][0]          # a corner on one side of the segment
-                side = corner[test] if inside[test] else corner[(test + 2) % 4]   # (else the one across: inside)
-                (px, py), (qx, qy) = mid[a], mid[b]
-                right = (qx - px) * (side[1] - py) - (qy - py) * (side[0] - px) > 0
-                turned.append((a, b) if right else (b, a))
-            out[case, joined] = turned
-    return out
-
-def _outlines(f, w, h):
-    """The closed outlines where f (bytes of a w x h grey picture, its border paper) crosses 128, to sub-pixel
-    precision: [[(x, y), ...]], ink (under 128) on the right of each; outer outlines and holes turn opposite ways."""
-    import re
-    from PIL import Image, ImageChops
-    im = Image.frombytes("L", (w, h), f)
-    q = [im.crop((dx, dy, w - 1 + dx, h - 1 + dy)) for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1))]
-    lo = ImageChops.darker(ImageChops.darker(q[0], q[1]), ImageChops.darker(q[2], q[3]))
-    hi = ImageChops.lighter(ImageChops.lighter(q[0], q[1]), ImageChops.lighter(q[2], q[3]))
-    cells = ImageChops.multiply(lo.point(lambda v: 255 if v < 128 else 0), hi.point(lambda v: 255 if v >= 128 else 0))
-    cases, cw, nxt = _SQUARES, w - 1, {}
-    for run in re.finditer(rb"[^\x00]+", cells.tobytes()):
-        for k in range(run.start(), run.end()):
-            y, x = divmod(k, cw); o = y * w + x
-            a, b, c, d = f[o], f[o + 1], f[o + w + 1], f[o + w]
-            case = (a < 128) << 3 | (b < 128) << 2 | (c < 128) << 1 | (d < 128)
-            edge = (2 * o, 2 * (o + 1) + 1, 2 * (o + w), 2 * o + 1)    # top, right, bottom, left (H even, V odd)
-            for s, e in cases[case, a + b + c + d < 512]: nxt[edge[s]] = edge[e]
-    def point(e):
-        o, vertical = divmod(e, 2); y, x = divmod(o, w)
-        v0, v1 = f[o], f[o + w] if vertical else f[o + 1]
-        t = (128 - v0) / (v1 - v0) if v1 != v0 else 0.5
-        return (x, y + t) if vertical else (x + t, y)
-    loops = []
-    while nxt:
-        start, e = nxt.popitem(); pts = [point(start)]
-        while e != start and e in nxt:
-            pts.append(point(e)); e = nxt.pop(e)
-        if len(pts) > 2: loops.append(pts)
-    return loops
-
-def _area(pts):
-    """An outline's area, signed by which way it turns (outer outlines and holes opposite)."""
-    return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1])) / 2
-
-def _smooth_path(pts, scale):
-    """One outline as PDF path operators (str): smoothed, corners kept sharp, few points, curves between them."""
-    n = len(pts)
-    def cos_turn(i, k=3):
-        (ax, ay), (bx, by), (cx, cy) = pts[i - k], pts[i], pts[(i + k) % n]
-        ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
-        d = ((ux * ux + uy * uy) * (vx * vx + vy * vy)) ** 0.5
-        return (ux * vx + uy * vy) / d if d else 1
-    turns = [cos_turn(i) for i in range(n)] if n > 8 else [1] * n
-    corner = [t < SMOOTH_CORNER and t <= min(turns[i - 1], turns[(i + 1) % n]) for i, t in enumerate(turns)]
-    for _ in range(2):                                     # (the scan's grain out of the edge; corners stay)
-        pts = [p if corner[i] else ((pts[i - 1][0] + 2 * p[0] + pts[(i + 1) % n][0]) / 4,
-                                     (pts[i - 1][1] + 2 * p[1] + pts[(i + 1) % n][1]) / 4) for i, p in enumerate(pts)]
-    keep = [i for i in range(n) if corner[i]] or [0, n // 2]
-    if len(keep) == 1: keep.append((keep[0] + n // 2) % n)
-    chosen = set(keep)
-    def simplify(i, j):                                    # (Douglas-Peucker between two kept points, round the loop)
-        (ax, ay), (bx, by) = pts[i % n], pts[j % n]
-        dx, dy = bx - ax, by - ay; ln = (dx * dx + dy * dy) ** 0.5 or 1
-        far, at = 0, None
-        for k in range(i + 1, j):
-            px, py = pts[k % n]
-            dist = abs((px - ax) * dy - (py - ay) * dx) / ln
-            if dist > far: far, at = dist, k
-        if at is not None and far > 0.35:
-            chosen.add(at % n); simplify(i, at); simplify(at, j)
-    for a, b in zip(keep, keep[1:] + [keep[0] + n]):
-        simplify(a, b if b > a else b + n)
-    order = sorted(chosen); m = len(order)
-    p = [pts[i] for i in order]; sharp = [corner[i] for i in order]
-    f = lambda v: f"{v * scale:.1f}".rstrip("0").rstrip(".")
-    out = [f"{f(p[0][0])} {f(p[0][1])} m"]
-    for k in range(m):
-        p0, p1, p2, p3 = p[k - 1], p[k], p[(k + 1) % m], p[(k + 2) % m]
-        c1 = (p1[0] + (p2[0] - p1[0]) / 3, p1[1] + (p2[1] - p1[1]) / 3) if sharp[k] else \
-             (p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6)
-        c2 = (p2[0] - (p2[0] - p1[0]) / 3, p2[1] - (p2[1] - p1[1]) / 3) if sharp[(k + 1) % m] else \
-             (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6)
-        out.append(f"{f(c1[0])} {f(c1[1])} {f(c2[0])} {f(c2[1])} {f(p2[0])} {f(p2[1])} c")
-    return " ".join(out) + " h"
-
-_SQUARES = _square_cases()
-
-def smooth_parts(pic, dpi):
-    """For change_page_pictures: a picture of ink on paper (a scan, a stamp, a signature) as its smoothed drawing:
-    (paper behind the ink (JPEG, w, h), what stays as scanned [(left, top, JPEG, w, h)] (photos, tiny print),
-    [((r, g, b), path operators)] in the picture's pixels (w x h), w, h, grey), or None for a picture that is not
-    ink on paper or too small."""
-    from PIL import Image, ImageChops, ImageFilter
-    if min(pic.size) < SMOOTH_MIN_PX or not _ink_on_paper(pic): return None
-    if dpi > SMOOTH_MAX_DPI * 1.05:
-        f = SMOOTH_MAX_DPI / dpi; dpi = SMOOTH_MAX_DPI
-        pic = pic.resize((max(1, round(pic.width * f)), max(1, round(pic.height * f))), Image.LANCZOS)
-    rgb = pic.convert("RGB"); g = pic.convert("L"); w, h = g.size; src = g if pic.mode == "L" else rgb
-    s = max(1, round(dpi / 37)); ss = (max(1, w // s), max(1, h // s)); small = g.resize(ss, Image.BOX)
-    round_of = lambda f: small.filter(f(5)).filter(ImageFilter.MedianFilter(5)).resize((w, h), Image.BILINEAR)
-    paper, dark = round_of(ImageFilter.MaxFilter), round_of(ImageFilter.MinFilter)
-    own = ImageChops.lighter(g.filter(ImageFilter.MinFilter(3)), dark)   # (the stroke's own middle, not a darker one near)
-    cut = ImageChops.add(paper, own, 2)                  # half way between the paper and the ink: the stroke's true edge
-    cut = ImageChops.darker(cut, ImageChops.subtract(paper, Image.new("L", (w, h), SMOOTH_INK // 2)))   # (paper's grain: paper)
-    near = ImageChops.subtract(paper, dark).point(lambda v: 255 if v >= SMOOTH_INK else 0)
-    darker = ImageChops.subtract(paper, g)
-    photos = _photo_boxes(darker, dpi)
-    for box in photos: near.paste(0, box)
-    field = Image.composite(ImageChops.subtract(g, cut, 1, 128), Image.new("L", (w, h), 255), near.filter(ImageFilter.MaxFilter(3)))
-    pad = Image.new("L", (w + 2, h + 2), 255); pad.paste(field, (1, 1))
-    loops = [[(x - 0.5, y - 0.5) for x, y in l] for l in _outlines(pad.tobytes(), w + 2, h + 2)]
-    speck = SMOOTH_SPECK * (dpi / 300) ** 2
-    shapes = [(l, _area(l)) for l in loops]
-    outer = [(l, a, _box(l)) for l, a in shapes if a > speck]
-    holes = [(l, _box(l)) for l, a in shapes if a < -speck]
-    # tiny print: lines of letters (marks side by side, frames and rules left out) whose capitals are lower than
-    # SMOOTH_TINY_MM (the line, descenders included, under 1.4 times that) stay as scanned
-    tiny, mm = SMOOTH_TINY_MM / 25.4 * dpi, dpi / 25.4; kept = []
-    letters = sorted((o for o in outer if o[2][3] - o[2][1] < 6 * mm and o[2][2] - o[2][0] < 12 * mm), key=lambda o: o[2][1])
-    lines = []
-    for o in letters:                                     # (a line: marks overlapping its height)
-        if lines and o[2][1] < lines[-1][0] - 0.3 * (o[2][3] - o[2][1]):   # (overlapping by a third: not the next line)
-            lines[-1][0] = max(lines[-1][0], o[2][3]); lines[-1][1].append(o)
-        else: lines.append([o[2][3], [o]])
-    for _, line in lines:
-        line.sort(key=lambda o: o[2][0]); run = [line[0]]
-        for o in line[1:] + [None]:                       # (split where a gap is wider than the letters are high)
-            if o is not None and o[2][0] - max(r[2][2] for r in run) < 3 * max(r[2][3] - r[2][1] for r in run):
-                run.append(o); continue
-            if len(run) > 2 and max(r[2][3] for r in run) - min(r[2][1] for r in run) < tiny * 1.4:   # (a dot alone: traced)
-                kept.append([min(r[2][k] for r in run) if k < 2 else max(r[2][k] for r in run) for k in range(4)])
-            run = [o]
-    within = lambda b, k: b[0] >= k[0] - 2 and b[1] >= k[1] - 2 and b[2] <= k[2] + 2 and b[3] <= k[3] + 2
-    traced = [o for o in outer if not any(within(o[2], k) for k in kept)]
-    # each shape's colour, from the darker quarter of its strokes (their middle is blurred towards the paper):
-    # coloured ink its own; black and grey ink the average of the grey ink round it (about 1 cm), so one word
-    # doesn't come out in patches of different greys
-    typical = small.filter(ImageFilter.MedianFilter(5)).resize((w, h), Image.BILINEAR)
-    deep = _above(ImageChops.add(cut, own, 2), g)
-    cell, cols, faint, sums = max(4, round(4 * mm)), {}, set(), {}
-    for l, a, b in traced:
-        bb = tuple(int(v) for v in (b[0], b[1], b[2] + 1.5, b[3] + 1.5)); c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
-        lum, m = g.crop(bb), deep.crop(bb)
-        if not m.getbbox(): m = None
-        hist, acc = lum.histogram(m), 0
-        q = next((v for v in range(256) if (acc := acc + hist[v]) >= sum(hist) / 4), 255)
-        if typical.getpixel((min(w - 1, int(c[0])), min(h - 1, int(c[1])))) - q < SMOOTH_INK:
-            faint.add(id(l)); continue                     # (paper grain or a faint smudge: left in the paper)
-        m = ImageChops.multiply(m, lum.point(lambda v, q=q: 255 if v <= q else 0)) if m else None
-        col = _median_colour(rgb.crop(bb).histogram(m))
-        mid = _median_colour(rgb.crop(bb).histogram(deep.crop(bb) if m else None))
-        if max(mid) - min(mid) >= 45: cols[id(l)] = mid; continue      # (coloured ink: its middle; its darkest is dull)
-        k = (int(c[0] // cell), int(c[1] // cell)); s_ = sums.setdefault(k, [0, 0, 0, 0])
-        for j in range(3): s_[j] += col[j] * a
-        s_[3] += a; cols[id(l)] = (k, col)
-    groups, key_of = {}, {}                             # (colour: its shapes)
-    for l, a, b in traced:
-        if id(l) in faint: continue
-        col = cols[id(l)]
-        if len(col) == 2:                                 # (grey ink: the cells round it; a much lighter mark its own)
-            (x, y), own_col = col
-            around = [sums[k] for k in ((x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)) if k in sums]
-            wt = sum(n[3] for n in around); col = tuple(round(sum(n[j] for n in around) / wt) for j in range(3))
-            if sum(own_col) - sum(col) > 3 * 40: col = own_col
-        key = tuple(min(255, v // 12 * 12 + 6) for v in col)   # (shapes of one colour in one layer)
-        groups.setdefault(key, []).append(l); key_of[id(l)] = key
-    traced = [o for o in traced if id(o[0]) not in faint]
-    for hl, hb in holes:                                   # each hole with the smallest shape round it
-        best = min((o for o in traced if within(hb, o[2]) and _in_outline(hl[0], o[0])), key=lambda o: o[1], default=None)
-        if best is not None: groups[key_of[id(best[0])]].append(hl)
-    layers = []
-    for col, ls in groups.items():
-        layers.append((tuple(round(v / 255, 3) for v in col), " ".join(_smooth_path(l, 1) for l in ls)))
-    # the paper behind: the picture without the traced ink (filled from round it), smaller
-    from PIL import ImageDraw
-    ink = Image.new("L", (w, h)); dr = ImageDraw.Draw(ink)
-    for l, a, b in traced: dr.polygon(l, fill=255)
-    keep = ink.filter(ImageFilter.MaxFilter(5)).point(lambda v: 0 if v else 255)
-    bg = Image.composite(src, _mean_of(src, keep, s), keep)
-    if dpi > MRC_BG_DPI * 1.05:
-        bg = bg.resize((max(1, round(w * MRC_BG_DPI / dpi)), max(1, round(h * MRC_BG_DPI / dpi))), Image.LANCZOS)
-    pieces = []
-    for k in [tuple(int(v) for v in box) for box in photos] + [(int(k[0]) - 2, int(k[1]) - 2, int(k[2]) + 3, int(k[3]) + 3) for k in kept]:
-        k = (max(0, k[0]), max(0, k[1]), min(w, k[2]), min(h, k[3]))
-        if k[2] > k[0] and k[3] > k[1]:
-            pieces.append((k[0], k[1], jpeg_bytes(src.crop(k), SMOOTH_PIECE_Q), k[2] - k[0], k[3] - k[1]))
-    if not layers: return None
-    return (jpeg_bytes(bg, SMOOTH_BG_Q), bg.width, bg.height), pieces, layers, w, h, pic.mode == "L"
-
-def _box(pts):
-    """An outline's bounding box (left, top, right, bottom)."""
-    xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
-
-def _in_outline(pt, poly):
-    """True if point pt is inside the closed outline poly."""
-    x, y = pt; c = False
-    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
-        if (y0 > y) != (y1 > y) and x < (x1 - x0) * (y - y0) / (y1 - y0) + x0: c = not c
-    return c
-
-def _median_colour(hist):
-    """The median of each channel of an RGB histogram (768 counts): (r, g, b)."""
-    out = []
-    for part in (hist[:256], hist[256:512], hist[512:]):
-        total, acc = sum(part), 0
-        out.append(next((v for v, c in enumerate(part) if (acc := acc + c) * 2 >= total), 0))
-    return tuple(out)
-
-def _store_smooth(doc, xref, got):
-    """Put the smoothed drawing in place of picture xref, which becomes a drawing in its square (so the page draws
-    it exactly where, and in the order, it drew the picture). False for a picture with its own see-through parts."""
-    parts = got[0]
-    if not parts or doc.xref_get_key(xref, "SMask")[0] != "null" or doc.xref_get_key(xref, "Mask")[0] != "null":
-        return False
-    (bg, bw, bh), pieces, layers, w, h, grey = parts
-    cs = "/ColorSpace/DeviceGray" if grey else "/ColorSpace/DeviceRGB"
-    names = {"B": image_object(doc, bw, bh, 8, cs, "/DCTDecode", bg)}
-    ops = ["q /B Do Q", f"q {1 / w:.8f} 0 0 {-1 / h:.8f} 0 1 cm"]
-    for k, (x, y, data, pw, ph) in enumerate(pieces):
-        names[f"P{k}"] = image_object(doc, pw, ph, 8, cs, "/DCTDecode", data)
-        ops.append(f"q {pw} 0 0 {-ph} {x} {y + ph} cm /P{k} Do Q")
-    for (r, g, b), path in layers:
-        ops.append(f"{r:g} {g:g} {b:g} rg {path} f*")
-    ops.append("Q")
-    res = "".join(f"/{n} {x} 0 R" for n, x in names.items())
-    doc.update_object(xref, f"<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<<{res}>>>>>>")
-    doc.update_stream(xref, " ".join(ops).encode())
-    return True
-
-def smooth_text(doc, pages, progress=lambda text: None, typed=False, dpi=SMOOTH_MAX_DPI):
-    """Smooth Text: on these pages (0-based), every picture of ink on paper (scans, stamps, signatures) becomes its
-    ink traced into smooth outlines over its paper; tiny print and photos stay as scanned, typed text as it is.
-    typed: each page made one picture first (as Flatten, at dpi on its paper; less to show it quickly), so its
-    typed text and drawings are smoothed too. Returns the pages with nothing to smooth."""
-    for i in pages if typed else []:
-        page = doc[i]; r = page.rect
-        pix = page.get_pixmap(dpi=round(dpi / paper_scale(page)), annots=True, alpha=False, colorspace=pymupdf.csRGB)
-        tmp = pymupdf.open(); tmp.new_page(width=r.width, height=r.height).insert_image(pymupdf.Rect(0, 0, r.width, r.height),
-                                                                                       stream=pix.tobytes("png"))
-        doc.insert_pdf(tmp, start_at=i); doc.delete_page(i + 1)
-    return change_page_pictures(doc, pages, 0, smooth_parts, None, progress, store=_store_smooth)
-
 def encode_image(img, src_dpi, dpi, quality, colour):
     """(stream bytes, width, height, colour space, bits, filter, DecodeParms or None) for one picture at one level."""
     import zlib
@@ -5749,7 +5478,6 @@ TOOL_ICONS = {
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     "Export": "M14 3h-8v18h12V7zM14 3v4h4M12 10v7M9 14l3 3 3-3",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
-    "Smooth Text": "M17 6.5C16 4.8 14.3 4 12 4C9.2 4 7 5.6 7 8C7 13 17 11 17 16C17 18.4 14.8 20 12 20C9.7 20 8 19.2 7 17.5",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     "Add Image": "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9v.1",
@@ -6023,7 +5751,7 @@ def badge_icon(kind, px):
 
 TOOL_SECTIONS = (                                          # the floating tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend",
-              "Greyscale", "Black & White", "Clean Background", "Smooth Text", "Read Text", "Shrink")),
+              "Greyscale", "Black & White", "Clean Background", "Read Text", "Shrink")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
     ("Security", ("Flatten", "Protect", "Unlock", "Sanitize")),
 )
@@ -6057,8 +5785,6 @@ TIPS = {
     "Find": "Find text in the document; replace it or erase it (Ctrl+F).",
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
-    "Smooth Text": "Scans, stamps and signatures: clean, smooth edges at any zoom. Each mark keeps its own shape: "
-                   "nothing is read or retyped.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
     "Export": "Save pages as new PDF files: in one PDF, one PDF for each range typed, or one PDF for each page. This PDF stays as it is.",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
@@ -6104,7 +5830,7 @@ class App(tk.Tk):
         self.lefts, self.panning, self.password, self.limits = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
-        self.fitted, self.fit_size = False, None           # (at Fit until zoomed: fit_again)
+        self.fitted, self.fit_size, self.fit_view, self.fit_at = False, None, None, 0   # (at Fit until zoomed: fit_again)
         self.mark_imgs = {}                                # (Find's see-through marks, by size and colour)
         self.filling = None                                # (the form field being typed in: its close(save))
         if sys.platform == "win32":
@@ -6843,10 +6569,12 @@ class App(tk.Tk):
 
     def fit_again(self):
         """A document opens at Fit, and stays fitted as the window gets its size (or is resized) until it is zoomed
-        (only the page view's size: a bar or panel showing over it doesn't change the zoom)."""
-        size = self.cv.winfo_width(), self.cv.winfo_height()   # (the page view's: right only once it is on screen)
-        if self.doc and self.fitted and size != self.fit_size and min(size) > 50:
-            self.zoom, self.fit_size = self.fit_zoom(0), size
+        (only the window's size: a bar or panel showing in it doesn't change the zoom; none before the page view is
+        on screen, when it has no size yet)."""
+        size, view = (self.winfo_width(), self.winfo_height()), (self.cv.winfo_width(), self.cv.winfo_height())
+        settling = size == self.fit_size and view != self.fit_view and time.time() - self.fit_at < 1   # (its layout
+        if self.doc and self.fitted and (size != self.fit_size or settling) and min(view) > 50:      #  still moving)
+            self.zoom, self.fit_size, self.fit_view, self.fit_at = self.fit_zoom(0), size, view, time.time()
 
     def fit_zoom(self, i):
         """The zoom at which the whole of page i fits in the window."""
@@ -8340,7 +8068,6 @@ class App(tk.Tk):
                 "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
                 "Clean Background": self.clean_background, "Blend": self.blend, "Read Text": self.read_text,
-                "Smooth Text": self.smooth_text,
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
                 "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize,
                 "Protect": self.protect}
@@ -9773,36 +9500,6 @@ class App(tk.Tk):
         if len(self.doc) == 1: return apply([i])              # (no pages to choose: done at once, Undo)
         self.edit_panel("Clean Background", f"Page {i + 1}", i, build,
                         lambda d, k, x: clean_background(d, [k], lambda text: None), apply, pages=True, main="Clean")
-
-    def smooth_text(self):
-        """Smooth Text, in the panel: scans and pictures of text traced smooth (the page shows it first); a tick to
-        flatten each page first, for its typed text too; this page, all pages or those typed."""
-        if not self.tool_ready(): return
-        st = {"typed": tk.BooleanVar(self, False)}
-        def build(body, changed):
-            tk.Label(body, text="Scans and pictures of text get clean, smooth edges. Each letter, stamp and signature "
-                     "keeps its own shape: nothing is read or retyped.", anchor="w", justify="left").pack(fill="x", padx=24, pady=(16, 0))
-            tk.Label(body, text="Print too small to smooth safely stays as it was scanned.", fg=MUTED, anchor="w",
-                     justify="left").pack(fill="x", padx=24, pady=(8, 0))
-            self.section(body, "Typed text")
-            typed = st["typed"]
-            warn = tk.Label(body, text="Typed text becomes a drawing: it can no longer be selected or edited. Read Text "
-                            "makes it searchable again.", fg=MUTED, anchor="w", justify="left")
-            def tick():
-                if typed.get(): warn.pack(fill="x", padx=24, pady=(6, 0), after=box)
-                else: warn.pack_forget()
-                changed()
-            box = tk.Checkbutton(body, text="Also smooth typed text and drawings (flattens the page first)", variable=typed,
-                                 anchor="w", command=tick)
-            box.pack(fill="x", padx=24)
-            return box
-        def apply(pages):
-            typed = st["typed"].get()
-            self.run_on_pages("Smooth Text", "Could not smooth the text", lambda d, p, progress: smooth_text(d, p, progress, typed),
-                              pages, "no scans or pictures of text: its typed text is already smooth.", "smoothed")
-        i = self.current()
-        self.edit_panel("Smooth Text", f"Page {i + 1}", i, build, lambda d, k, x: smooth_text(d, [k], typed=st["typed"].get(), dpi=min(SMOOTH_MAX_DPI, 72 * self.zoom * 1.5)),
-                        apply, pages=True, main="Smooth")
 
     BLEND_NOTES = {"High": "Each page becomes one picture as sharp as its stamps and signatures, barely softened, "
                            "so they look part of the page. Text can no longer be selected (as Flatten).",

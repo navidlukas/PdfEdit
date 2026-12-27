@@ -72,7 +72,7 @@
   Windows: `Slider` (marked slider, any range; `.on = False` greys it out; `text=` shows words in place of the number), `self.chip` / `self.paint_chip` (choice buttons), `self.section(d, name)`,
   `self.change_one_picture` (apply + Undo).
   Zoom: `set_zoom(f)` (a factor, None 1:1, "fit": `fit_zoom(i)` in `view_space()`; limits 0.3-5 widened to Fit); a document opens at Fit and `fit_again`
-  keeps it fitted when the app window's size changes (`fitted`, `fit_size`) until `set_zoom`; a page over
+  keeps it fitted when the app window's size changes (`fitted`, `fit_size`; also as the page view settles just after, `fit_view`, `fit_at`; not before it is on screen) until `set_zoom`; a page over
   `RENDER_MAX` pixels at the zoom is drawn only round the view (`self.imgs[i][3]`: the drawn part's offset, used by
   `draw`, `show`, the smooth zoom and the moved copy). A page over `PAPER_MAX` (larger than A0), or a scan over `SCAN_PAPER_MAX` (larger than A3: a phone photo kept
   at its own size), stands for the office paper within 2 % of its shape, else A4 (`real_paper`, `paper_scale`): pictures' dpi in `picture_plan`, `image_items`, Shrink's scans and page
@@ -91,7 +91,7 @@
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend; then the whole-document
-  tools Greyscale, Black & White, Clean Background, Smooth Text, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
+  tools Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
   Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
@@ -161,14 +161,6 @@
   `_faint_ink`. Masks are widened with `_grow` (separable box blur, as MaxFilter but fast at any size). Photos in scans can still
   lose light areas (a light shirt): not handled yet. Black & White cleans a picture of ink and paper this way before
   its cut (`_bw_image`), so grain and specks don't turn black and light stamps stay whole.
-- Smooth Text (`smooth_text`, panel; tick `typed`: each page rendered at `SMOOTH_MAX_DPI` first): every picture of
-  ink on paper (`_ink_on_paper`, at least `SMOOTH_MIN_PX`) via `change_page_pictures` (`smooth_parts`, in `Workers`;
-  `_store_smooth`: the picture becomes a Form in its square: the paper (ink taken out, `_mean_of`, `MRC_BG_DPI`),
-  pieces kept as scanned (photos by `_photo_boxes`, tiny print: lines under `SMOOTH_TINY_MM`), then the ink as
-  outlines, one colour per layer). `_outlines`: marching squares (`_SQUARES`) on g - cut + 128, cut half way from the
-  paper to the stroke's own middle; `_smooth_path`: smoothed, corners (`SMOOTH_CORNER`) kept, Douglas-Peucker, curves.
-  Colours: coloured ink its own middle; grey ink its darker quarter averaged over the cells round it (4 mm); marks
-  fainter than `SMOOTH_INK` against the typical paper stay in the paper. Pure Python + Pillow: about 5 s a 300 dpi page.
 - Fonts from the internet (`fetch_fonts` on opening, in the background; Google Fonts only, `FONT_WEB`: its CSS API gives
   TrueType files to an unknown program): `missing_font_names` (not embedded, not the standard 14), `web_families` (the
   name split as Google names it, then its stand-in from `SUBSTITUTES`: Arimo, Tinos, Carlito, Noto CJK...),
