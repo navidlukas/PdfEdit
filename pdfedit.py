@@ -5859,7 +5859,9 @@ class App(tk.Tk):
                      f"<{MOD}-v>": self.paste_key, f"<{MOD}-V>": self.paste_key,
                      "<Prior>": lambda: self.goto(self.current() - 1), "<Next>": lambda: self.goto(self.current() + 1),
                      "<Home>": lambda: self.goto(0), "<End>": lambda: self.goto(len(self.doc) - 1)}.items():
-            self.bind(k, lambda e, f=f: self.doc and f())
+            typing = k[-3:] in ("-v>", "-V>", "-z>", "-Z>", "-y>", "-h>") or k in ("<Return>", "<Home>", "<End>", "<Prior>", "<Next>")
+            self.bind(k, lambda e, f=f, typing=typing: self.doc and not (typing and isinstance(e.widget, (tk.Entry, tk.Text)))
+                      and f())                             # (in a box being typed in, these keys are the box's own)
 
     def load(self, path, keep_zoom=False, password=None, data=None):
         """Open a PDF. If it needs a password: try the given one, then passwords.txt, then ask.
@@ -5888,6 +5890,7 @@ class App(tk.Tk):
             if doc.is_form_pdf:                            # (before Fit: the bar takes some of the window)
                 self.show_hint("Fill in", "This PDF has a form: click a field to fill it in. Tab goes to the next field, "
                                "Enter keeps what you typed.", cancel=None)
+            self.update_idletasks()                        # (the window's and the bar's sizes as they are now)
             self.fitted, self.fit_size = bool(len(doc)), None; self.fit_again()   # the whole first page in view
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
         self.dirty, self.new_size = self.is_new, None
