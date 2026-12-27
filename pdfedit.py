@@ -5343,7 +5343,8 @@ TOOL_ICONS = {
     "Crop": "M6 2v16h16M2 6h16v16",
     "pick": "M15 4.5l4.5 4.5M17 6.5l-9 9-3.5 1 1-3.5 9-9M4 20l1.5-1.5",
     "original": "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 7h4M12 10.5h5.5M12 14h5M12 17.5h3", "Flatten": "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
-    "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
+    "Unlock": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "Protect": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4M12 15v2",
+    "Fill in": "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", "close": "M6 6l12 12M18 6L6 18", "Sanitize": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
     "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
@@ -5609,7 +5610,7 @@ TOOL_SECTIONS = (                                          # the floating tool p
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend",
               "Greyscale", "Black & White", "Clean Background", "Read Text", "Shrink")),
     ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
-    ("Security", ("Flatten", "Unlock", "Sanitize")),
+    ("Security", ("Flatten", "Protect", "Unlock", "Sanitize")),
 )
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge; the mouse on it opens the tool panel
 TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
@@ -5630,7 +5631,7 @@ TIPS = {
     "Remove Watermark": "Remove watermarks that PDF programs add over or under the page (DRAFT, CONFIDENTIAL, logos, see-through text or pictures): one page, a range or all pages.",
     "Greyscale": "Turn text, drawings and pictures into shades of grey. With several pages: see it on the page first, then this page or all pages.",
     "Black & White": "Make text and lines pure black on white and pictures black and white, like a photocopy. With several pages: see it on the page first, then this page or all pages.",
-    "section Security": "Protection and privacy before sharing: Flatten, Unlock and Sanitize.",
+    "section Security": "Protection and privacy before sharing: Flatten, Protect, Unlock and Sanitize.",
     "section Page": "Change the pages themselves: Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete and Export.",
     "Rotate Left": "Turn this page a quarter turn to the left (anticlockwise).",
     "Rotate Right": "Turn this page a quarter turn to the right (clockwise).",
@@ -5650,6 +5651,7 @@ TIPS = {
     "Shrink": "Make the file as small as it can be while every page still looks the same. One click: each picture is checked.",
     "Add Image": "Put a picture on the page: a file (PNG, JPG, …) or, with Ctrl+V, a picture copied in another program. Scroll to size it, click to place it.",
     "Flatten": "Turn every page into a picture, so nothing can be selected, copied or edited any more. Optionally up to a file size.",
+    "Protect": "Protect the PDF with a password, and choose what others may do with it (print, copy, change, fill in).",
     "Unlock": "Remove the password and all restrictions (printing, copying, editing). Takes effect when you save.",
     "Sanitize": "Remove all hidden document information: title, author, dates, program names, XMP data and the file ID. Takes effect when you save.",
     "\u2212": "Zoom out (Ctrl + mouse wheel down).",
@@ -5681,11 +5683,13 @@ class App(tk.Tk):
             except tk.TclError: pass
         self.doc, self.path, self.undo, self.redo, self.tops, self.imgs, self.spans = None, None, [], [], [], {}, {}
         self.infos = {}                                    # page: page_info (paper, size, dpi, a scan's pixels)
+        self.fields = {}                                   # page: its form fields (page_fields)
         self.lefts, self.panning, self.password, self.open_pw = [], False, None, None
         self._note_until = 0
         self.zoom = self.actual = self.winfo_fpixels("1i") / 72   # 1:1 = real size on screen
         self.fitted, self.fit_size = False, None           # (at Fit until zoomed: fit_again)
         self.mark_imgs = {}                                # (Find's see-through marks, by size and colour)
+        self.filling = None                                # (the form field being typed in: its close(save))
         if sys.platform == "win32":
             try:                                           # own taskbar button with the PdfEdit icon (not Python's)
                 import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PdfEdit.PdfEdit")
@@ -5865,7 +5869,12 @@ class App(tk.Tk):
         self.end_edit()
         if self.doc: self.doc.close()
         self.doc, self.path, self.undo, self.redo, self.password, self.open_pw = doc, path, [], [], pw, pw
-        if not keep_zoom: self.fitted, self.fit_size = bool(len(doc)), None; self.fit_again()   # the whole first page in view
+        if not keep_zoom:
+            self.hide_hint()
+            if doc.is_form_pdf:                            # (before Fit: the bar takes some of the window)
+                self.show_hint("Fill in", "This PDF has a form: click a field to fill it in. Tab goes to the next field, "
+                               "Enter keeps what you typed.", cancel=None)
+            self.fitted, self.fit_size = bool(len(doc)), None; self.fit_again()   # the whole first page in view
         self.is_new = data is not None                     # only in PdfEdit so far: Save asks where to put it
         self.dirty, self.new_size = self.is_new, None
         self.file_locked = bool(pw or doc.metadata.get("encryption"))     # protection of the file on disk
@@ -6285,12 +6294,14 @@ class App(tk.Tk):
             if self._anim_job: self.after_cancel(self._anim_job)
             self._anim, self._anim_job = None, None; self.cv.delete("zoomprev")
         if self.locked: self.unlock()                      # (Undo or another document: the locked picture may be gone)
-        self.imgs, self.spans, self.pics, self.tables, self.infos = {}, {}, {}, {}, {}; self.cv.delete("img"); self.draw()
+        self.imgs, self.spans, self.pics, self.tables, self.infos, self.fields = {}, {}, {}, {}, {}, {}
+        self.cv.delete("img"); self.draw()
 
     def draw(self, render=True):
         """Lay out the pages. Already rendered pages are kept and moved (at their old size until the
         new rendering replaces them), so there is no blank flash while zooming."""
         if not self.doc: return
+        if self.filling: self.filling(True)                # (a form field being typed in: kept before it moves)
         self.tops, self.lefts, sizes, w, h = self._layout(self.zoom, self.cv.winfo_width(),
                                                                 self.cv.winfo_height())
         self.cv.delete("page"); self.cv.delete("hl")
@@ -6513,7 +6524,8 @@ class App(tk.Tk):
     def page_changed(self, i):
         """Page i was edited: forget what was found on it and draw it again."""
         reset_cache()
-        for found in (self.imgs, self.spans, getattr(self, "pics", {}), getattr(self, "tables", {}), self.infos): found.pop(i, None)
+        for found in (self.imgs, self.spans, getattr(self, "pics", {}), getattr(self, "tables", {}), self.infos, self.fields):
+            found.pop(i, None)
         self.cv.delete(f"img{i}"); self.show()
 
     def mouse_page(self, e):
@@ -6677,6 +6689,10 @@ class App(tk.Tk):
             i, s, r = self.hl_item
             self.cv.delete("trash"); self.draw_trash(self.trash_box(i, s), hot=True)
             return self.cv.config(cursor="hand2")
+        fi, f = self.field_at(e) if self.doc else (None, None)
+        if f:                                              # a form field: typed in, or ticked / chosen
+            self.cv.delete("hl"); self.hl_item = None
+            return self.cv.config(cursor="xterm" if f[2] == pymupdf.PDF_WIDGET_TYPE_TEXT else "hand2")
         bi, bs = self.border_at(e)
         i, s = (bi, bs) if bs else self.span_at(e)
         if not s:                                          # on a table, but not on one of its texts: the table
@@ -6867,6 +6883,7 @@ class App(tk.Tk):
     def press(self, e):
         """Mouse down: on a text box's or picture's frame, start moving it; on text, edit it; a picture being
         transformed or cropped: its handles; anywhere else, start moving the view (drag to pan)."""
+        if self.filling: self.filling(True)                # (a form field being typed in: kept first)
         if getattr(self, "picking", None):                  # the eyedropper (first: a text window is waiting)
             return self.picking["click"](e) if 0 <= e.x < self.cv.winfo_width() and 0 <= e.y < self.cv.winfo_height() \
                 else self.picking["cancel"]()
@@ -6876,6 +6893,7 @@ class App(tk.Tk):
         if self.adding: return self.add_text_at(e)
         if self.locked: return self.locked_press(e)
         if self.doc and self.on_trash(e): return self.delete_item(*self.hl_item[:2])
+        if self.doc and (f := self.field_at(e))[1]: return self.fill_field(*f)
         if self.doc:
             bi, bs = self.border_at(e)
             if bs: return self.move_start(bi, bs, e)
@@ -7287,6 +7305,8 @@ class App(tk.Tk):
         if not s: i, s = self.picture_at(e, scans=True)    # a scan or full-page picture: its picture tools too
         menu = tk.Menu(self, tearoff=0, font=self.ui_font, activebackground=HOVER_BG, activeforeground=DIALOG_COLOR,
                        bg="white", relief="solid", bd=1)
+        if self.field_at(e)[1]:
+            menu.add_command(label="Lock answers (make the form part of the page)", command=self.lock_answers)
         if s:
             kind = "table" if "table" in s else "picture" if "xref" in s else "text"
             menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
@@ -7347,6 +7367,171 @@ class App(tk.Tk):
         if note: self.say(note)
 
     # --- the floating tool panel: hidden at the left edge, slides over the page (the page never moves) ---
+
+    # ---------- Fill in forms ----------
+    FIELD_TINT = (70, 130, 230, 45)                       # the light blue over a form's fields
+
+    def page_fields(self, i):
+        """Page i's form fields that can be filled in (not buttons or signatures): [(box on the page as displayed,
+        xref, kind)], found once."""
+        if i not in self.fields:
+            page, keep = self.doc[i], (pymupdf.PDF_WIDGET_TYPE_TEXT, pymupdf.PDF_WIDGET_TYPE_CHECKBOX,
+                                       pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON, pymupdf.PDF_WIDGET_TYPE_COMBOBOX,
+                                       pymupdf.PDF_WIDGET_TYPE_LISTBOX)
+            self.fields[i] = [(w.rect * page.rotation_matrix, w.xref, w.field_type)
+                              for w in page.widgets() or [] if w.field_type in keep]
+        return self.fields[i]
+
+    def field_at(self, e):
+        """The form field under the mouse: (page, (box, xref, kind)) or (page, None)."""
+        if not self.tops or not self.doc.is_form_pdf: return None, None
+        cx, cy, i = self.mouse_page(e)
+        x, y = (cx - self.lefts[i]) / self.zoom, (cy - self.tops[i]) / self.zoom
+        return i, next((f for f in self.page_fields(i) if f[0].contains(pymupdf.Point(x, y))), None)
+
+    @staticmethod
+    def widget(page, xref):
+        """Form field xref of page (keep page while using it: a field needs its page)."""
+        return next(w for w in page.widgets() if w.xref == xref)
+
+    def fill_field(self, i, f):
+        """A click on a form field: a text field gets a box to type in (its own font size; Tab: on to the next field,
+        Enter keeps it, Esc cancels); a tick box or round choice is ticked or unticked; a list shows its choices.
+        Each answer is one Undo step."""
+        box, xref, kind = f
+        page = self.doc[i]; w = self.widget(page, xref)
+        if w.field_flags & 1: return self.say("This field is read-only")
+        def keep(value):                                   # the answer, stored in the form (Undo takes it back)
+            self.checkpoint(); page = self.doc[i]; w = self.widget(page, xref)
+            if kind == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:     # (the others of its group off)
+                for o in page.widgets():
+                    if o.field_name == w.field_name and o.xref != xref: o.field_value = "Off"; o.update()
+                w = self.widget(page, xref)
+            w.field_value = value; w.update(); self.page_changed(i)
+        if kind in (pymupdf.PDF_WIDGET_TYPE_CHECKBOX, pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON):
+            on = w.field_value not in ("Off", "", False, None)
+            if kind == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON and on: return
+            return keep("Off" if on else w.on_state())
+        x, y = self.lefts[i] + box.x0 * self.zoom, self.tops[i] + box.y0 * self.zoom
+        if kind in (pymupdf.PDF_WIDGET_TYPE_COMBOBOX, pymupdf.PDF_WIDGET_TYPE_LISTBOX):
+            menu = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
+                           activeforeground=DIALOG_COLOR, relief="solid", bd=1)
+            for c in w.choice_values or []:
+                value, shown = (c[0], c[1]) if isinstance(c, (list, tuple)) else (c, c)
+                menu.add_command(label=("\u2713  " if value == w.field_value else "     ") + str(shown),
+                                 command=lambda v=value: keep(v))
+            return menu.tk_popup(self.cv.winfo_rootx() + int(x - self.cv.canvasx(0)),
+                                 self.cv.winfo_rooty() + int(y + box.height * self.zoom - self.cv.canvasy(0)) + 2)
+        size = (w.text_fontsize or min(12, box.height * 0.7)) * self.zoom
+        many = bool(w.field_flags & pymupdf.PDF_TX_FIELD_IS_MULTILINE)
+        look = dict(relief="flat", bd=0, highlightthickness=2, highlightbackground=DIALOG_COLOR, highlightcolor=DIALOG_COLOR,
+                    font=(self.ui_font.actual("family"), -max(8, round(size))), bg="white", fg=TEXT)
+        ed = tk.Text(self.cv, wrap="word", padx=3, pady=1, **look) if many else tk.Entry(self.cv, **look)
+        old = w.field_value or ""
+        ed.insert("1.0" if many else 0, old)
+        self.cv.create_window(x, y, anchor="nw", window=ed, width=max(20, round(box.width * self.zoom)),
+                              height=max(14, round(box.height * self.zoom)), tags="filling")
+        done = [False]
+        def close(save, then=None):
+            if done[0]: return
+            done[0] = True; self.filling = None
+            text = ed.get("1.0", "end-1c") if many else ed.get()
+            self.cv.delete("filling"); ed.destroy(); self.cv.focus_set()
+            if save and text != old: keep(text)
+            if then: then()
+            return "break"
+        def next_field(step):                              # Tab / Shift+Tab: the next field (pages in order)
+            here = [(p, k) for p in range(len(self.doc)) for k in range(len(self.page_fields(p)))]
+            k = here.index((i, [f[1] for f in self.page_fields(i)].index(xref)))
+            p, n = here[(k + step) % len(here)]
+            self.fill_field(p, self.page_fields(p)[n])
+        ed.bind("<Escape>", lambda ev: close(False)); ed.bind("<FocusOut>", lambda ev: close(True))
+        ed.bind("<Tab>", lambda ev: close(True, lambda: next_field(1)))
+        ed.bind("<Shift-Tab>", lambda ev: close(True, lambda: next_field(-1)))
+        if not many: ed.bind("<Return>", lambda ev: close(True))
+        self.filling = close                               # (a click elsewhere, a zoom: kept first)
+        ed.focus_set()
+        if many: ed.mark_set("insert", "end")
+        else: ed.icursor("end")
+
+    def lock_answers(self):
+        """Right-click on a field: the form's answers become part of the pages (they can't be changed any more,
+        and look the same everywhere). Undo takes it back."""
+        self.checkpoint()
+        self.doc.bake(annots=False, widgets=True)
+        self.reset_keep_view(); self.hide_hint()
+        self.say("Answers locked: the form is now part of the pages   (Undo to revert)")
+
+    # ---------- Protect ----------
+    PERMS = (("Print it", pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_PRINT_HQ),
+             ("Copy text and pictures", pymupdf.PDF_PERM_COPY),
+             ("Change it (edit, add or remove pages)", pymupdf.PDF_PERM_MODIFY | pymupdf.PDF_PERM_ASSEMBLE),
+             ("Fill in forms and sign", pymupdf.PDF_PERM_FORM | pymupdf.PDF_PERM_ANNOTATE))
+
+    def protect(self):
+        """Protect (Security): a password to open (typed twice; empty: anyone may open it) and what others may do
+        (print, copy, change, fill in), with a password to change that (empty: a secret one). 256-bit AES, written
+        when the PDF is saved; Undo takes it back until then. The password can go into passwords.txt."""
+        if not self.tool_ready(): return
+        now = self.doc.metadata.get("encryption")
+        allowed = self.doc.permissions if now else -1
+        F = {}
+        def build(body, changed):
+            def box():
+                v = tk.StringVar(body); v.trace_add("write", lambda *a: check())
+                e = tk.Entry(body, show="\u2022", textvariable=v); e.var = v; e.pack(fill="x", padx=24, ipady=4); return e
+            self.section(body, "Password to open")
+            F["pw"], F["pw2"] = box(), None
+            tk.Frame(body, height=6).pack(); F["pw2"] = box()
+            row = tk.Frame(body); row.pack(fill="x", padx=24, pady=(6, 0))
+            F["show"] = tk.BooleanVar(body, False)
+            def show():
+                for e in (F["pw"], F["pw2"], F["owner"]): e.config(show="" if F["show"].get() else "\u2022")
+            tk.Checkbutton(row, text="Show", variable=F["show"], command=show).pack(side="left")
+            F["same"] = tk.Label(row, text="", fg=SUCCESS); F["same"].pack(side="right")
+            def check():
+                if not F.get("same"): return
+                a, b = F["pw"].get(), F["pw2"].get() if F["pw2"] else ""
+                F["same"].config(text="" if not (a or b) else "\u2713 Both the same" if a == b else "Not the same yet",
+                                 fg=SUCCESS if a == b else MUTED)
+            tk.Label(body, text="Leave empty if anyone may open it, with only the permissions below.", fg=MUTED,
+                     anchor="w", justify="left").pack(fill="x", padx=24, pady=(6, 0))
+            self.section(body, "Others may")
+            F["perms"] = []
+            for text, bits in self.PERMS:
+                v = tk.BooleanVar(body, bool(allowed & bits)); F["perms"].append((v, bits))
+                tk.Checkbutton(body, text=text, variable=v, anchor="w").pack(fill="x", padx=24, pady=(0, 4))
+            self.section(body, "Password to change these permissions")
+            F["owner"] = box()
+            tk.Label(body, text="Only when something above is unticked. Empty: a secret one (in PdfEdit, Unlock still "
+                     "lifts them for you).",
+                     fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=24, pady=(6, 0))
+            F["keep"] = tk.BooleanVar(body, True)
+            tk.Checkbutton(body, text="Add the password to passwords.txt (PdfEdit opens this PDF without asking)",
+                           variable=F["keep"], anchor="w", justify="left").pack(fill="x", padx=24, pady=(14, 0))
+            tk.Label(body, text="256-bit AES, the strongest a PDF has. Saved with Save or Save As; Undo takes it back "
+                     "until then.", fg=MUTED, anchor="w", justify="left").pack(fill="x", padx=24, pady=(10, 0))
+            return F["pw"]
+        def apply(pages):                                  # (the panel is closed by now: its values from their variables)
+            pw, pw2, owner = (F[k].var.get() for k in ("pw", "pw2", "owner"))
+            perms = sum(bits for v, bits in F["perms"] if v.get()) | pymupdf.PDF_PERM_ACCESSIBILITY
+            free = all(v.get() for v, _ in F["perms"])
+            if pw != pw2: self.protect(); return self.say("The two passwords are not the same: please type them again")
+            if not pw and free: self.protect(); return self.say("Nothing to protect: type a password or untick something")
+            random = not owner and not free                # (restrictions with no password of their own: a secret one,
+            owner = owner or (__import__("secrets").token_urlsafe(18) if random else pw)   # else the open one would lift them)
+            self.checkpoint()
+            data = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=pw, owner_pw=owner,
+                                    permissions=perms if not free else -1, garbage=1)
+            self.doc.close(); self.doc = pymupdf.open("pdf", data); self.doc.authenticate(owner)
+            self.password, self.file_locked = pw or None, True
+            if F["keep"].get():
+                for p in {pw, owner} - {""} - ({owner} if random else set()): remember_password(p)
+            reset_cache(); self.reset_keep_view(); self.set_title(); self.show_lock()
+            self.say("Protected: Save to write it with " + ("the password" if pw else "these permissions")
+                     + ("" if free else " (what is unticked is not allowed without the permissions password)") + "   (Undo to revert)")
+        sub = "This PDF: " + ("protected with a password" if self.password else "restricted, no password" if now else "not protected")
+        self.edit_panel("Protect", sub, self.current(), build, None, apply, main="Protect")
 
     # ---------- Find & Replace, in the panel ----------
     FIND_MARK, FIND_HERE = (255, 214, 0, 105), (255, 140, 0, 130)   # a match on the page / the one shown in the list
@@ -7488,23 +7673,25 @@ class App(tk.Tk):
         search()
 
     def draw_marks(self):
-        """The matches of Find on the pages in view: yellow, the one chosen orange (see-through, over the page)."""
+        """See-through marks over the pages in view: a form's fields light blue; the matches of Find yellow, the one
+        chosen orange."""
         self.cv.delete("found")
+        if not self.doc or not self.tops: return
         F = getattr(self.edit, "find", None)
-        if not F or not self.tops: return
         a, b = self.page_at(self.cv.canvasy(0)), self.page_at(self.cv.canvasy(self.cv.winfo_height()))
+        marks = [(i, r, self.FIELD_TINT) for i in range(a, b + 1) for r, _, _ in self.page_fields(i)] if self.doc.is_form_pdf else []
+        for k, (i, s, e, _) in enumerate(F.get("found", []) if F else []):
+            if a <= i <= b:
+                marks += [(i, r * self.doc[i].rotation_matrix, self.FIND_HERE if k == F["cur"] else self.FIND_MARK)
+                          for r in match_boxes(F["index"][i][1], s, e)]
         cache = self.mark_imgs
-        for k, (i, s, e, _) in enumerate(F.get("found", [])):
-            if not a <= i <= b: continue
-            colour = self.FIND_HERE if k == F["cur"] else self.FIND_MARK
-            for r in match_boxes(F["index"][i][1], s, e):
-                r = r * self.doc[i].rotation_matrix
-                w, h = max(2, round(r.width * self.zoom)), max(2, round(r.height * self.zoom))
-                key = (w, h, colour)
-                if key not in cache:
-                    cache[key] = tk.PhotoImage(data=drawn_png(w, h, lambda dr, k_, c=colour: dr.rectangle((0, 0, w * k_, h * k_), fill=c)))
-                self.cv.create_image(self.lefts[i] + r.x0 * self.zoom, self.tops[i] + r.y0 * self.zoom, anchor="nw",
-                                     image=cache[key], tags="found")
+        for i, r, colour in marks:
+            w, h = max(2, round(r.width * self.zoom)), max(2, round(r.height * self.zoom))
+            key = (w, h, colour)
+            if key not in cache:
+                cache[key] = tk.PhotoImage(data=drawn_png(w, h, lambda dr, k_, c=colour: dr.rectangle((0, 0, w * k_, h * k_), fill=c)))
+            self.cv.create_image(self.lefts[i] + r.x0 * self.zoom, self.tops[i] + r.y0 * self.zoom, anchor="nw",
+                                 image=cache[key], tags="found")
         if len(cache) > 400: cache.clear()
 
     def read_text(self, pages=None):
@@ -7591,13 +7778,16 @@ class App(tk.Tk):
         self.hint_icons = {}
 
     def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc"):
-        """The hint bar for a tool: its name, what to do, Cancel (with this text) and, if given, a main button
-        ok = (text, command) beside it."""
+        """The hint bar for a tool: its name, what to do, Cancel (with this text; None: a cross that closes the bar)
+        and, if given, a main button ok = (text, command) beside it."""
         if tool not in self.hint_icons:
             px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
             self.hint_icons[tool] = tk.PhotoImage(data=tool_icon(tool, px, DIALOG_COLOR))
         self.hint_icon.config(image=self.hint_icons[tool]); self.hint_name.config(text=tool); self.hint_text.config(text=text)
-        self.hint_cancel.config(text=cancel)
+        if cancel: self.hint_cancel.config(text=cancel, image="", command=self.cancel_mode, padx=10, highlightthickness=1)
+        else:                                              # (just the cross, no frame round it)
+            self.hint_cancel.config(text="", image=self.icon_image("close", DIALOG_COLOR), command=self.hide_hint, padx=4,
+                                    highlightthickness=0)
         if ok: self.hint_ok.config(text=ok[0], command=ok[1]); self.hint_ok.pack(side="right", padx=(0, 10), pady=5, before=self.hint_cancel)
         else: self.hint_ok.pack_forget()
         was, self.hint_on = getattr(self, "hint_on", False), True; self.place_hint()
@@ -7687,7 +7877,8 @@ class App(tk.Tk):
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
                 "Clean Background": self.clean_background, "Blend": self.blend, "Read Text": self.read_text,
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
-                "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize}
+                "Shrink": self.shrink, "Flatten": self.flatten, "Unlock": self.remove_security, "Sanitize": self.sanitize,
+                "Protect": self.protect}
         self.tool_icons = {}
         self.print_setups = {}                             # (Windows: each printer's setup, as changed in its Settings)
         icon = self.icon_image

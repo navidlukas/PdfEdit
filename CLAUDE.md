@@ -86,8 +86,8 @@
 - Tools: a floating panel on the left (`build_tools`, `TOOL_SECTIONS`), shown when the mouse reaches the
   edge strip, over the page (the page view never moves or resizes); Pin keeps it open (`tools_pinned` in
   Settings. Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend; then the whole-document
-  tools Greyscale, Black & White, Clean Background, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
-  Export), Security (Flatten, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
+  tools Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate, Deskew, Delete,
+  Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
 - A tool opens the panel (or asks) only when there is something to set or choose; otherwise it is done at once and
@@ -106,6 +106,12 @@
   `replace_matches` (only the matched letters rewritten, others in place, the rest of the words on the line moved
   along with `laid_out`, a far column kept), `erase_matches`; `draw_marks` puts see-through marks over the pages.
   The panel searches a few pages at a time (`more`); a change reopens it (`at`, `note`), Undo in one step.
+  Fill in forms: `page_fields(i)` (cached in `self.fields`, fillable kinds), `field_at`, `widget(page, xref)` (keep the
+  page while using a field), `fill_field` (an Entry / Text over the field, `self.filling` keeps it on a click or a
+  redraw; tick boxes, radios with their group, lists as a menu), `lock_answers` (`doc.bake` widgets only); the
+  fields' tint in `draw_marks`; the hint bar on opening (`show_hint(..., cancel=None)`: a cross that closes it).
+  Protect (`protect`, `PERMS`): AES-256 via `tobytes` and reopened with the owner password; restrictions without a
+  permissions password get a secret one; `remember_password`.
   Read Text (`read_text`, `ocr_pages`): `OCR_SCRIPT` (Windows.Media.Ocr through PowerShell, `run_ocr` / `run_powershell`,
   lines as they come), `ocr_languages` (asked once), `needs_text`, `add_text_layer` (invisible "china-s" text sized to
   each word, turned with the page). Windows only; tests replace `run_ocr`. `unturned(page)`: the page box pictures'

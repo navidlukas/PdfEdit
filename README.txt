@@ -249,7 +249,19 @@ USING IT
     result to a file size in KB or MB. Black-and-white pages are packed as scanners and fax machines
     do (CCITT Group 4) when that is smaller. A PDF made from text usually gets bigger when
     flattened: each page becomes a picture.
+  - Protect (Security): a password to open the PDF (typed twice; leave it empty if anyone may open
+    it) and what others may do: print it, copy text and pictures, change it, fill in forms and sign.
+    What is unticked can only be changed with the permissions password (left empty: a secret one;
+    Unlock in PdfEdit still lifts it for you). 256-bit AES. Written when you save (Undo until then);
+    the password can go into passwords.txt, so PdfEdit opens the PDF without asking.
   - Unlock: removes the password and all restrictions when you save (no question: Undo until then).
+  - Fill in forms: a PDF with form fields says so in a bar at the top (its cross closes it), and its
+    fields are light blue. Click a text field to type in it (Tab: the next field, Shift+Tab back,
+    Enter keeps it, Esc cancels; a click anywhere else keeps it too); a tick box or round choice is
+    ticked with a click; a list shows its choices. Each answer is one Undo step, kept in the form
+    itself (other programs show and change it). Right-click a field: Lock answers makes the form part
+    of the page, so the answers can't be changed any more (before sending it back). Signature fields:
+    sign with Add Image.
   - Sanitize (no question: Undo until you save): removes all hidden document information when you save: title, author, dates,
     program names, XMP data and the file ID.
 
