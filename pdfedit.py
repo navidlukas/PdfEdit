@@ -202,7 +202,7 @@ def find_font(name, flags=0, family=None):
     best = []
     for e in font_index():
         exact = n in e["keys"] and not family
-        if not (exact or e["family"] == fam or same_name(e["family"], fam)): continue
+        if not (exact or same_family(e["family"], fam)): continue
         best.append(((not exact, e["family"] != fam, abs(len(e["family"]) - len(fam)),          # right family first,
                       abs(e["weight"] - weight) + 300 * (e["italic"] != italic),                # then closest weight,
                       e["variable"], e["rank"]), e))                                            # fonts folder wins ties
@@ -249,6 +249,14 @@ def traces(doc):
     """Every text run in the document with its glyph ids (read once per document)."""
     if not _traces: _traces.extend(t for p in doc for t in p.get_texttrace() if t["chars"])
     return _traces
+
+def same_family(a, b):
+    """True for one font family (names as family_of gives them): the same, or one a shortened form of the other
+    ('timesnewromanps' and 'timesnew'), but not a Chinese / Japanese font's extension (PMingLiU-ExtB has only
+    rare characters: it is not PMingLiU)."""
+    if a == b: return True
+    if not same_name(a, b): return False
+    return not re.fullmatch(r".*ext[a-z]", (a if len(a) > len(b) else b)[min(len(a), len(b)):])
 
 def same_name(a, b):
     """PDF readers shorten long font names, so 'GESSBlissTextMedium-Medi' matches '...-MediumTTF'."""
@@ -496,7 +504,7 @@ def describe(span, text, info, orig=None, oinfo=None, oL=None):
     else:
         unavailable = f"⚠  {want} is not available on this PC"
     if kind == "installed":
-        same_fam = info["family"] == family_of(span["font"]) or same_name(info["family"], family_of(span["font"]))
+        same_fam = same_family(info["family"], family_of(span["font"]))
         same_style = abs(info["weight"] - weight) < 50 and info["italic"] == italic
         if same_fam and same_style:
             head = "●  Using your installed copy of the same font: " + name
@@ -579,7 +587,7 @@ def edit_span(doc, pno, span, text, shift=None):
             of = pick_font(doc, page, o, o["text"])[0]
             others.append((o, of, text_style(o, of)))
     page.add_redact_annot(area)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    apply_redactions(page, images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     if others:                              # put back neighbouring letters that were erased by mistake
         left = page_letters(page)
         for o, of, (osize, ohs, _, orgb) in others:
@@ -591,10 +599,22 @@ def edit_span(doc, pno, span, text, shift=None):
         if shift:                           # moved: every letter exactly as it was, just somewhere else
             dx, dy = shift
             pos = [(c["origin"][0] + dx, c["origin"][1] + dy, c["c"]) for c in span["chars"]]
-        else:
-            pos = laid_out(span, font, text)[0]
+        else:                               # the run's own spacing kept (a justified or tightened line stays as long)
+            pos = laid_out(span, font, text, spacing=_spacing_of(span, font))[0]
         put_chars(doc, page, font, pos, size, hs, rgb, (co, si))
     return note
+
+def _spacing_of(span, font):
+    """The spacing between letters the run really has with this font: its own (Tc), plus what its letters were
+    moved closer or apart (kerning, justification), shared out evenly, so new text laid out with it keeps the
+    run's tightness."""
+    tc, chars = text_style(span, font)[2], span["chars"]
+    if len(chars) < 2: return tc
+    co, si = span.get("dir", (1, 0)); (x0, y0), (x1, y1) = chars[0]["origin"], chars[-1]["origin"]
+    natural = laid_out(span, font, span["text"])[0][-1]
+    gap = ((x1 - x0) * co + (y1 - y0) * si) - ((natural[0] - x0) * co + (natural[1] - y0) * si)
+    extra = gap / (len(chars) - 1)
+    return tc + extra if abs(extra) < span["size"] * 0.3 else tc
 
 def laid_out(span, font, text, start=None, spacing=None):
     """Where edit_span puts the letters of text in place of span: ([(x, y, letter)], length along the text), letter
@@ -828,14 +848,15 @@ def span_style(span):
     return bold, italic
 
 def underline_marks(page, span):
-    """Lines drawn just below a text run (underlines, also under only some of its words): [Rect]."""
+    """Lines drawn just below a text run (underlines, also under only some of its words): [Rect]. Not the top
+    of a box or table cell under it (a line with upright sides from its ends, as a tick box below a word)."""
     r = pymupdf.Rect(span["bbox"]); y = span["origin"][1]; size = span["size"]
-    out = []
-    for dr in page.get_drawings():
-        q = dr["rect"]
-        if q.height <= max(2, size * 0.15) and y - 1 <= q.y0 <= r.y1 + size * 0.3 and q.width >= 2:
-            if q.x0 >= r.x0 - 2 and q.x1 <= r.x1 + 2: out.append(q)
-    return out
+    rects = [dr["rect"] for dr in page.get_drawings()]
+    upright = [v for v in rects if v.width <= 2 and v.height >= size * 0.4]
+    def boxed(q): return any(v.y0 <= q.y1 + 1 and v.y1 >= q.y0 - 1 and min(abs(v.x0 - q.x0), abs(v.x1 - q.x1),
+                                                                            abs(v.x1 - q.x0), abs(v.x0 - q.x1)) <= 1.5 for v in upright)
+    return [q for q in rects if q.height <= max(2, size * 0.15) and y - 1 <= q.y0 <= r.y1 + size * 0.3 and q.width >= 2
+            and q.x0 >= r.x0 - 2 and q.x1 <= r.x1 + 2 and not boxed(q)]
 
 def underlined_chars(page, span):
     """For each letter of the run: True if a line is drawn below it."""
@@ -1747,15 +1768,8 @@ def erase_area(doc, pno, rect):
     images = sum(1 for im in page.get_images(full=True) for ir in page.get_image_rects(im[0]) if rs.intersects(ir))
     fill = surrounding_color(page, r)
     page.add_redact_annot((r * page.derotation_matrix).normalize(), fill=fill, cross_out=False)   # (stored coordinates)
-    kw = dict(images=getattr(pymupdf, "PDF_REDACT_IMAGE_PIXELS", 2),
-              graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-              text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
-    try:
-        page.apply_redactions(**kw)
-    except TypeError:                                      # older PyMuPDF: fewer options
-        kw.pop("text"); 
-        try: page.apply_redactions(**kw)
-        except TypeError: page.apply_redactions(images=kw["images"])
+    apply_redactions(page, images=pymupdf.PDF_REDACT_IMAGE_PIXELS, graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                     text=pymupdf.PDF_REDACT_TEXT_REMOVE)
     parts = [f"{letters} letter{'s' if letters != 1 else ''}"] if letters else []
     parts += [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
     if images: parts.append("part of an image" if images == 1 else f"part of {images} images")
@@ -2124,8 +2138,8 @@ def erase_content(doc, pno, rect):
             pass
     if hidden:                                              # the scan's hidden OCR text for those words too
         page.add_redact_annot(r, fill=False, cross_out=False)
-        page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0), graphics=0,
-                              text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0))
+        apply_redactions(page, images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                         text=pymupdf.PDF_REDACT_TEXT_REMOVE)
     parts = [f"{n} {k}{'s' if n != 1 else ''}" for k, n in removed.items() if n]
     if cleaned: parts.insert(0, "marks removed from the picture, background rebuilt")
     return ", ".join(parts) or "nothing that stands out from the background"
@@ -3733,7 +3747,7 @@ def erase_matches(doc, i, letters, matches):
                     r = c[1]; words.append(pymupdf.Rect(r.x0 + r.width * 0.3, r.y0 + r.height * 0.2,
                                                         r.x1 - r.width * 0.3, r.y1 - r.height * 0.2))
     for r in words: page.add_redact_annot(r)
-    if words: page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    if words: apply_redactions(page, images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     for r in scans: erase_content(doc, i, (r + (-2, -2, 2, 2)) * page.rotation_matrix)
     if other: replace_matches(doc, i, [], letters, [m for found in other.values() for m in found], "")
     return len(matches)
@@ -4163,10 +4177,43 @@ def delete_table(doc, pno, table):
 
 def redact(page, text=False):
     """Apply the page's redaction marks to lines and shapes (and to text when text=True): pictures stay."""
-    page.apply_redactions(images=getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0),
-                          graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_COVERED", 1),
-                          text=getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 0) if text else
-                               getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 1))
+    apply_redactions(page, images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                     text=pymupdf.PDF_REDACT_TEXT_REMOVE if text else pymupdf.PDF_REDACT_TEXT_NONE)
+
+_PDF_TOKEN = re.compile(rb"\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)|<<|>>|<[0-9A-Fa-f\s]*>|[\[\]]|/[^\s/\[\]()<>{}%]*"
+                        rb"|%[^\n\r]*|[^\s/\[\]()<>{}%]+")
+
+def apply_redactions(page, **kw):
+    """page.apply_redactions, keeping the line width of text drawn bold by outlining its letters (as some forms
+    do): MuPDF's rewrite of the page leaves its "w" out, so all such text turned much bolder. Line widths set on
+    such a page go in graphics states first ("gs"), which the rewrite keeps; they draw the same."""
+    doc = page.parent
+    own = doc.xref_get_key(page.xref, "Resources")[0] in ("dict", "xref")   # (not resources shared from above)
+    for x in page.get_contents() if own else []:
+        data = doc.xref_stream(x)
+        if not re.search(rb"[1256]\s+Tr\b", data) or re.search(rb"\bBI\b", data): continue   # (no inline pictures)
+        out, last, prev, names = [], 0, None, {}
+        for m in _PDF_TOKEN.finditer(data):
+            t = m.group()
+            if t == b"w" and prev is not None and re.fullmatch(rb"[-+]?(\d+\.?\d*|\.\d+)", prev.group()):
+                w = float(prev.group()); name = names.get(w) or names.setdefault(w, _line_width_state(doc, page, w))
+                out += [data[last:prev.start()], f"/{name} gs".encode()]; last = m.end()
+            prev = m
+        if names: doc.update_stream(x, b"".join(out) + data[last:])
+    page.apply_redactions(**kw)
+
+def _line_width_state(doc, page, w):
+    """The name of a graphics state on this page that sets the line width w (added to its resources)."""
+    name = f"PdfEditLW{round(w * 1000)}"
+    t, v = doc.xref_get_key(page.xref, "Resources")
+    holder, path = (int(v.split()[0]), "") if t == "xref" else (page.xref, "Resources/")
+    t, v = doc.xref_get_key(holder, path + "ExtGState")
+    if t == "xref": holder, path = int(v.split()[0]), ""
+    else: path += "ExtGState/"
+    if doc.xref_get_key(holder, path + name)[0] == "null":
+        g = doc.get_new_xref(); doc.update_object(g, f"<</Type/ExtGState/LW {w:g}>>")
+        doc.xref_set_key(holder, path + name, f"{g} 0 R")
+    return name
 
 def page_pictures(page):
     """Pictures drawn directly by the page, in drawing order: [{bbox, xref, nth}] (nth = which drawing of
@@ -9854,9 +9901,18 @@ class App(tk.Tk):
                     tb.tag_add(ctag(typing["colour"]), i)
                     refresh()
                 d.after_idle(style_new)
+        def follow(*_):                                    # what is typed next: as the letter before the cursor, or the
+            i = "sel.first" if tb.tag_ranges("sel") else "insert-1c" if tb.compare("insert", ">", "1.0") else "insert"
+            if tb.compare(i, "<", "end-1c"):               # first one selected (typed over), as in Word
+                tags = tb.tag_names(i)
+                for k in "biu": typing[k] = k in tags
+                typing["colour"] = colour_at(i)
+            refresh()
         tb.bind("<KeyPress>", typed, add="+")
-        tb.bind("<<Selection>>", refresh, add="+"); tb.bind("<ButtonRelease-1>", refresh, add="+")
-        tb.bind("<KeyRelease>", lambda e: refresh() if e.keysym in ("Left", "Right", "Up", "Down", "Home", "End") else None, add="+")
+        tb.bind("<<Selection>>", lambda e: follow() if tb.tag_ranges("sel") else refresh(), add="+")   # (gone: typed over)
+        tb.bind("<ButtonRelease-1>", follow, add="+")
+        tb.bind("<KeyRelease>", lambda e: follow() if e.keysym in ("Left", "Right", "Up", "Down", "Home", "End", "BackSpace", "Delete") else None, add="+")
+        d.after_idle(follow)
         for k in "biu":
             tb.bind(f"<{MOD}-{k}>", lambda e, k=k: toggle(k)); tb.bind(f"<{MOD}-{k.upper()}>", lambda e, k=k: toggle(k))
         def buttons(parent):

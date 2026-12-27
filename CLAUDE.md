@@ -46,7 +46,12 @@
   (`REMEMBERED`), else a scanner's dpi (`read_picture`'s `scanned`), else a stamp / signature file (`STAMP_PAPER`) at
   `STAMP_MM`; the hint shows the ink's mm (`ink_size`).
   `read_picture` / `picture_stream` read and store an added picture (at most `ADD_IMAGE_DPI` where placed, then `smart_level` at `ADD_LEVELS`, never more than its own file); `set_page_stream` / `stream_use` change a page's drawing;
-  `redact(page)` removes covered lines.
+  `redact(page)` removes covered lines. Every redaction goes through `apply_redactions(page, ...)`: MuPDF's rewrite drops
+  "w", so text made bold by outlining its letters (`Tr` 1/2/5/6, Chinese forms) turned bolder page-wide; on such pages
+  each "w" first becomes an ExtGState (`_line_width_state`), which survives. `edit_span` lays new text with the run's
+  real tightness (`_spacing_of`: kerning / justification shared out). `underline_marks` skips box tops (upright sides).
+  Fonts: `same_family` (cut-off names match; a CJK font's ...ExtB is not the font). The edit box (`rich_box`): typed
+  letters take the style of the letter before the cursor, or of the selection typed over (`follow`).
   Smart Erase on pictures (`_clean_image`): `_ink_mask` finds the words (strokes darker or lighter than the background
   round them, stronger than its patterns), `_rebuild` fills the hole: `_pattern_shifts` finds where the background
   repeats (one copy for the whole hole if one fits, else close-matching pieces only, `COPY_MATCH`), else a smooth fill
