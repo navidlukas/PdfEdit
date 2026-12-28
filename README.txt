@@ -160,6 +160,11 @@ USING IT
     signature and use Remove Background, where you choose the strength.
 
   PAGE
+  - Organize: all pages side by side. Drag a page to move it (a maroon line shows where it goes;
+    near the top or bottom the view scrolls). The page under the mouse shows Rotate Right and
+    Delete at its top right. Ctrl + mouse wheel or the zoom buttons make the pages bigger or
+    smaller; the wheel scrolls. Nothing changes until Done; Cancel or Esc leaves the PDF as it
+    was, and Undo takes all of it back in one step.
   - Rotate Left / Rotate Right: turn the current page a quarter turn.
   - Auto Rotate: turns sideways or upside-down pages the right way up (this page or all pages),
     from the direction of the text, or for scans from the picture. Pages it can't judge (no text,

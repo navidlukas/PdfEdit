@@ -106,10 +106,15 @@
   open in it: `panel_held`); unpinned it hides behind the maroon `edge` strip (`TOOLS_EDGE`) and slides in over the page
   (`show_tools`, `slide_tools`, `watch_tools`: the mouse on the strip counts as inside, else it slid in and out over
   and over; `hide_tools`; `tool_pick` hides it before a tool starts). Section names: plain bold maroon (`TITLE`) at the Text Size (the owner chose it: cleaner than capitals or a line). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
-  document (Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate,
+  document (Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Organize, Rotate Left, Rotate Right, Auto Rotate,
   Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
+- Organize (`organize`, `Organizer`): a canvas of its own over the page view, under the hint bar (Cancel, Done:
+  `organize_done`, one Undo; `doc.select` keeps fields, links and bookmarks), the panel not used. `order`: [page,
+  quarter turns]; cards fit each page in `box` (`BOX`, Ctrl + wheel / the zoom buttons via `set_zoom`); the page under
+  the mouse shows Rotate Right and Delete (`ACTIONS`, `buttons`); drag with a see-through `ghost`, the maroon line,
+  scrolling at the edges. Pictures are drawn as they come into view (`show`). `end_edit` and `cancel_mode` close it.
 - A tool opens the panel (or asks) only when there is something to set or choose; otherwise it is done at once and
   Undo takes it back (Greyscale / Black & White / Auto Enhance on a picture, page tools on a one-page PDF, Unlock, Sanitize).
 - The owner often asks for a mock-up first: show it before changing the app.

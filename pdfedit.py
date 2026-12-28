@@ -5476,6 +5476,7 @@ TOOL_ICONS = {
     "Auto Rotate": "M4 12a8 8 0 0 1 14-5l2 2M20 12a8 8 0 0 1-14 5l-2-2M20 4v5h-5M4 20v-5h5",
     "Deskew": "M6 18L10 5h9l-4 13z", "Delete": "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
     "Export": "M14 3h-8v18h12V7zM14 3v4h4M12 10v7M9 14l3 3 3-3",
+    "Organize": "M4 4h6v7H4zM14 4h6v7h-6zM4 15h6v5H4zM14 15h6v5h-6z",
     "Clean Background": "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
     "Greyscale": "M4 4h16v16H4zM4 12h16M12 4v16", "Black & White": "M4 4h16v16H4zM4 20L20 4",
     "Shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
@@ -5810,7 +5811,7 @@ TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TOOL_SECTIONS = (                                          # the tool panel: sections and their tools
     ("Edit", ("Add Text", "Add Image", "Copy Area", "Erase", "Smart Erase", "Remove Watermark", "Blend")),
     ("Whole document", ("Greyscale", "Black & White", "Clean Background", "Read Text", "Shrink")),
-    ("Page", ("Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
+    ("Page", ("Organize", "Rotate Left", "Rotate Right", "Auto Rotate", "Deskew", "Delete", "Export")),
     ("Security", ("Flatten", "Protect", "Unlock", "Sanitize")),
 )
 EDIT_SHARE, EDIT_MAX = 0.30, 0.5   # a tool open in the panel: this share of the window (at the default text size; it
@@ -5843,6 +5844,7 @@ TIPS = {
     "Clean Background": "Scanned pages: make yellowish or grey paper pure white and remove dots and specks. "
                         "Text, lines, stamps and colours stay.",
     "Delete": "Delete one page, a range (3-7) or several pages (1, 4, 7-9).",
+    "Organize": "All pages side by side: drag a page to move it; turn or delete it with the icons on it.",
     "Export": "Save pages as new PDF files: in one PDF, one PDF for each range typed, or one PDF for each page. This PDF stays as it is.",
     "Undo": "Undo the last change (Ctrl+Z). Up to 5 steps back, until you save.",
     "Redo": "Redo the change you just undid (Ctrl+Y).",
@@ -5872,6 +5874,197 @@ TIPS = {
 TIPS = {k: keys(v) for k, v in TIPS.items()}
 
 # ---------- GUI ----------
+
+class Organizer:
+    """Organize (Page section): every page as a small picture in a grid over the page view, the hint bar above it
+    (Cancel, Done). The page under the mouse shows Rotate Right and Delete at its top right; a page is dragged to
+    move it (a maroon line where it will go; near the top or bottom the view scrolls). Ctrl + wheel or the zoom
+    buttons make the pages bigger or smaller, the wheel scrolls. Nothing changes in the PDF until Done (one Undo)."""
+    BOX = 220                                              # px (at 96 dpi): the square each page picture fits in
+    ACTIONS = (("Rotate Right", "turn"), ("Delete", "delete"))
+
+    def __init__(self, app):
+        self.app, P = app, app.bar_px
+        self.order = [[i, 0] for i in range(len(app.doc))]  # [page of the document, quarter turns to the right]
+        self.box, self.pics, self.hot, self.drag = P(self.BOX), {}, None, None
+        cv = self.cv = tk.Canvas(app.cv.master, bg=BG, highlightthickness=0, bd=0, yscrollincrement=1)
+        self.sb = ttk.Scrollbar(cv, command=cv.yview, style="View.Vertical.TScrollbar")
+        cv.configure(yscrollcommand=lambda *a: app.scrolled(self.sb, *a, over=cv, then=self.show))
+        cv.place(in_=app.cv, x=0, y=0, relwidth=1, relheight=1); app.place_hint()   # (the hint bar stays on top)
+        cv.bind("<Configure>", lambda e: self.layout())
+        cv.bind("<Motion>", self.motion); cv.bind("<Leave>", lambda e: self.drag or self.hover(None))
+        cv.bind("<Button-1>", self.press); cv.bind("<B1-Motion>", self.moved); cv.bind("<ButtonRelease-1>", self.release)
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-3 * SCROLL_STEP * e.delta * WHEEL // 120, "units"))
+        cv.bind(f"<{MOD}-MouseWheel>", lambda e: (self.zoom(1.2 if e.delta > 0 else 1 / 1.2), "break")[1])
+
+    # ---------- the grid
+    def sizes(self):
+        """(padding round a picture, its card, a cell's width and height)."""
+        P = self.app.bar_px
+        pad = P(7); card = self.box + 2 * pad
+        return pad, card, card + P(30), card + self.app.line + P(30)
+
+    def layout(self):
+        """Place every page in the grid (centred, as many columns as fit) and draw what is in view."""
+        pad, card, cw, ch = self.sizes()
+        W, top = self.cv.winfo_width(), PAGE_MARGIN + (self.app.hint.winfo_reqheight() if self.app.hint_on else 0)
+        self.cols = max(1, (W - 2 * PAGE_MARGIN) // cw)
+        self.x0, self.y0 = (W - self.cols * cw) // 2, top
+        rows = -(-len(self.order) // self.cols)
+        self.cv.configure(scrollregion=(0, 0, W, max(self.cv.winfo_height(), top + rows * ch + PAGE_MARGIN)))
+        self.cv.delete("all"); self.hot = None; self.show()
+
+    def card(self, k):
+        """Page k's card (x0, y0, x1, y1): its picture (centred in the square it fits in) with the padding round it."""
+        pad, card, cw, ch = self.sizes()
+        i, turn = self.order[k]; r = self.app.doc[i].rect
+        w, h = (r.width, r.height) if turn % 2 == 0 else (r.height, r.width)
+        w, h = round(w * self.box / max(w, h)), round(h * self.box / max(w, h))
+        cx, cy = self.x0 + (k % self.cols) * cw + cw // 2, self.y0 + (k // self.cols) * ch + card // 2
+        return cx - w // 2 - pad, cy - h // 2 - pad, cx - w // 2 + w + pad, cy - h // 2 + h + pad
+
+    def picture(self, k, look=None):
+        """Page k's picture as shown (with its turns), kept; look 'faded' (it is being moved) or 'ghost' (under the
+        mouse while moved: smaller, see-through, a little tilted)."""
+        i, turn = self.order[k]
+        key = (i, turn, self.box, look)
+        if key not in self.pics:
+            page = self.app.doc[i]; r = page.rect
+            z = self.box / max(r.width, r.height)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(z, z).prerotate(90 * turn), alpha=False)
+            if look:
+                from PIL import Image
+                import io
+                im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                if look == "faded": im = Image.blend(im, Image.new("RGB", im.size, BG), 0.65)
+                else:
+                    im = im.resize((round(im.width * 0.6), round(im.height * 0.6)), Image.LANCZOS).convert("RGBA")
+                    im.putalpha(200); im = im.rotate(3, expand=True, resample=Image.BICUBIC)
+                out = io.BytesIO(); im.save(out, "PNG"); self.pics[key] = tk.PhotoImage(data=out.getvalue())
+            else: self.pics[key] = tk.PhotoImage(data=pix.tobytes("ppm"))
+        return self.pics[key]
+
+    def show(self):
+        """Draw the pages in view (and a row round them) that aren't drawn yet: a long PDF is drawn as it scrolls."""
+        if not self.order: return
+        pad, card, cw, ch = self.sizes()
+        y0, y1 = self.cv.canvasy(0) - ch, self.cv.canvasy(self.cv.winfo_height()) + ch
+        for k in range(len(self.order)):
+            y = self.y0 + (k // self.cols) * ch; x0, top, x1, bottom = self.card(k)
+            if y + ch < y0 or y > y1 or self.cv.find_withtag(f"p{k}"): continue
+            pic = self.picture(k, "faded" if self.drag and self.drag["on"] and self.drag["k"] == k else None)
+            cx, cy = (x0 + x1) // 2, (top + bottom) // 2
+            a, b = pic.width() // 2, pic.height() // 2
+            for e, colour in ((2, "#E4E1DD"), (1, "#D6D2CE")):     # (its edge and a soft shadow, as the pages')
+                self.cv.create_rectangle(cx - a - e, cy - b - e + 1, cx + a + e - 1, cy + b + e, fill=colour, width=0, tags=f"p{k}")
+            self.cv.create_image(cx, cy, image=pic, tags=(f"p{k}", f"pic{k}"))
+            self.cv.create_text(cx, y + card + self.app.bar_px(6), text=str(k + 1), anchor="n", font=self.app.ui_font,
+                                fill=MUTED, tags=f"p{k}")
+
+    def zoom(self, f):
+        """Bigger or smaller pages (f: a factor; None or 'fit': the usual size), the view kept on the same pages."""
+        P = self.app.bar_px
+        box = P(self.BOX) if f in (None, "fit") else min(P(600), max(P(90), round(self.box * f)))
+        if box == self.box: return
+        first = self.cv.yview()[0]; self.box = box; self.pics.clear()
+        self.layout(); self.cv.yview_moveto(first)
+        self.app.draw_zoom(f"{round(box / P(self.BOX) * 100)}%")
+
+    # ---------- the mouse
+    def at(self, e):
+        """(page under the mouse or None, its action button under the mouse or None)."""
+        x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        for k in range(len(self.order)):
+            x0, y0, x1, y1 = self.card(k)
+            if x0 <= x < x1 and y0 <= y < y1:
+                return k, next((act for act, (bx0, by0, bx1, by1) in self.buttons(k) if bx0 <= x < bx1 and by0 <= y < by1), None)
+        return None, None
+
+    def buttons(self, k):
+        """Page k's action buttons: (action, box), at the top right of its card."""
+        P = self.app.bar_px
+        x0, y0, x1, y1 = self.card(k); w, h, gap = P(30), P(28), P(4)
+        right = x1 - gap - P(3)
+        return [(act, (right - (len(self.ACTIONS) - n) * w, y0 + gap + P(3), right - (len(self.ACTIONS) - n - 1) * w, y0 + gap + P(3) + h))
+                for n, (_, act) in enumerate(self.ACTIONS)]
+
+    def hover(self, k, act=None):
+        """The page under the mouse: its card lit, its buttons (the one under the mouse in maroon)."""
+        if (k, act) == self.hot: return
+        self.hot = (k, act); self.cv.delete("hover")
+        if k is None: return
+        P, app = self.app.bar_px, self.app
+        x0, y0, x1, y1 = self.card(k)
+        self.cv.create_image(x0, y0, anchor="nw", image=PillButton.shape(x1 - x0, y1 - y0, P(6), BORDER), tags="hover")
+        self.cv.create_image(x0 + 1, y0 + 1, anchor="nw", image=PillButton.shape(x1 - x0 - 2, y1 - y0 - 2, P(5), "#F7F4F3"), tags="hover")
+        self.cv.tag_lower("hover")
+        boxes = self.buttons(k)
+        bx0, by0, bx1, by1 = boxes[0][1][0] - P(3), boxes[0][1][1] - P(3), boxes[-1][1][2] + P(3), boxes[-1][1][3] + P(3)
+        self.cv.create_image(bx0, by0, anchor="nw", image=PillButton.shape(bx1 - bx0, by1 - by0, P(7), LINE), tags="hover")
+        self.cv.create_image(bx0 + 1, by0 + 1, anchor="nw", image=PillButton.shape(bx1 - bx0 - 2, by1 - by0 - 2, P(6), "#FFFFFF"), tags="hover")
+        for (name, act_), (_, (a0, b0, a1, b1)) in zip(self.ACTIONS, boxes):
+            on = act_ == act
+            if on: self.cv.create_image(a0, b0, anchor="nw", image=PillButton.shape(a1 - a0, b1 - b0, P(5), HOVER_BG), tags="hover")
+            self.cv.create_image((a0 + a1) // 2, (b0 + b1) // 2, image=icon_photo(name, app.icon_px, DIALOG_COLOR if on else "#77706A"),
+                                 tags="hover")
+        self.cv.config(cursor="hand2" if act else "")
+
+    def motion(self, e):
+        if not self.drag: self.hover(*self.at(e))
+
+    def press(self, e):
+        k, act = self.at(e)
+        if act == "turn":
+            self.order[k][1] = (self.order[k][1] + 1) % 4; self.layout(); self.hover(k, act)
+        elif act == "delete":
+            if len(self.order) == 1: return self.app.say("A PDF needs at least one page")
+            del self.order[k]; self.layout(); self.hover(*self.at(e))
+        elif k is not None:
+            self.drag = dict(k=k, x=e.x, y=e.y, on=False, to=None, job=None)
+
+    def moved(self, e):
+        d = self.drag
+        if not d: return
+        if not d["on"]:
+            if abs(e.x - d["x"]) + abs(e.y - d["y"]) < self.app.bar_px(6): return
+            d["on"] = True; self.hover(None); self.cv.config(cursor="fleur")
+            self.cv.delete(f"p{d['k']}"); self.show()           # (it fades where it was)
+        d["e"] = e; self.place_drag()
+
+    def place_drag(self):
+        """While a page is moved: the see-through page under the mouse, the line where it would go, and scrolling
+        near the top or bottom of the view."""
+        d = self.drag; e = d["e"]; P = self.app.bar_px
+        x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        pad, card, cw, ch = self.sizes(); n = len(self.order)
+        row = min(max(0, int((y - self.y0) // ch)), (n - 1) // self.cols)
+        col = min(max(0, round((x - self.x0) / cw)), self.cols, n - row * self.cols)
+        d["to"] = row * self.cols + col
+        lx, ly = self.x0 + col * cw, self.y0 + row * ch + pad
+        self.cv.delete("drag")
+        self.cv.create_rectangle(lx - P(1), ly, lx + P(2), ly + self.box, fill=DIALOG_COLOR, width=0, tags="drag")
+        ghost = self.picture(d["k"], "ghost")
+        self.cv.create_image(x + P(10), y + P(10), anchor="nw", image=ghost, tags="drag")
+        h, edge = self.cv.winfo_height(), P(40)
+        step = -1 if e.y < edge else 1 if e.y > h - edge else 0
+        if d["job"]: self.cv.after_cancel(d["job"]); d["job"] = None
+        if step:
+            self.cv.yview_scroll(step * SCROLL_STEP, "units")
+            d["job"] = self.cv.after(30, self.place_drag)
+
+    def release(self, e):
+        d, self.drag = self.drag, None
+        if not d: return
+        if d["job"]: self.cv.after_cancel(d["job"])
+        self.cv.config(cursor="")
+        if d["on"]:
+            k, to = d["k"], d["to"] - (d["to"] > d["k"])
+            self.order.insert(to, self.order.pop(k))
+            self.layout(); self.hover(*self.at(e))
+
+    def close(self):
+        self.cv.destroy(); self.app.organizer = None; self.app.hide_hint(); self.app.show()
+
 
 class App(tk.Tk):
     def __init__(self):
@@ -5968,6 +6161,7 @@ class App(tk.Tk):
         self.hl_item = None                                # (page, text run or picture, trash button box) under the mouse
         self.adding = False                                # Add Text: waiting for a click on the page
         self.locked = None                                 # Transform / Crop: the picture locked for editing
+        self.organizer = None                              # Organize: the grid of pages, while it is open
         self.erase_kind = "Erase"                          # "Erase" (everything) or "Smart Erase" (keeps the background)
         self._anim, self._anim_job = None, None             # smooth zoom in progress
         self.tool_buttons, self.erase_btns = [], {}        # the tools in the panel (build_tools)
@@ -6202,10 +6396,10 @@ class App(tk.Tk):
         for w, gap in ((self.lock, 0), (self.find_btn, P(6)), (self.zoom_cv, P(14)), ("page", P(20))):
             right -= gap + (page_w if w == "page" else w.winfo_reqwidth()); spots.append((w, right))
         right -= P(20)
-        name_w = self.bar_bold.measure(self.full_name) + self.disk_lbl.winfo_reqwidth()
-        items, x = left_part(True)
-        if x + name_w > right: items, x = left_part(False)  # (the whole name first: Open / Save / Print lose their words)
-        if x + min(name_w, P(120)) > right:                # (no room for the page: it goes, the name has its space)
+        name_w, disk_w = self.bar_bold.measure(self.full_name), self.disk_lbl.winfo_reqwidth()
+        items, x = left_part(True)                         # (the whole name first: Open / Save / Print lose their
+        if x + name_w + disk_w > right: items, x = left_part(False)   #  words; no room for the page: it goes, the
+        if x + min(name_w, P(120)) + disk_w > right:       #  name and its size have their space)
             right = spots[2][1] - P(20); spots = spots[:3]
         self.brand.place(x=P(18), y=mid(self.brand))
         sep = iter(self.seps)
@@ -6629,13 +6823,14 @@ class App(tk.Tk):
         self.cv.configure(scrollregion=(0, 0, w, h))
         if render: self.show()
 
-    def scrolled(self, bar, first, last):
-        """The view moved: its scrollbar (shown over the view's edge only when there is more to see), the pages."""
-        bar.set(first, last)
+    def scrolled(self, bar, first, last, over=None, then=None):
+        """The view moved: its scrollbar (shown over the view's edge only when there is more to see), the pages
+        (over, then: another view, Organize's, and what draws its pages)."""
+        bar.set(first, last); over = over or self.cv
         if float(first) <= 0 and float(last) >= 1: bar.place_forget()
-        elif bar is self.sb: bar.place(in_=self.cv, relx=1, anchor="ne", relheight=1)
+        elif bar is not self.hsb: bar.place(in_=over, relx=1, anchor="ne", relheight=1)
         else: bar.place(in_=self.cv, rely=1, anchor="sw", relwidth=1, width=-self.sb.winfo_width() if self.sb.winfo_ismapped() else 0)
-        self.after_idle(self.show)
+        self.after_idle(then or self.show)
 
     def current(self):
         return self.page_at(self.cv.canvasy(self.cv.winfo_height() / 2))
@@ -6728,6 +6923,7 @@ class App(tk.Tk):
         """Zoom in or out smoothly around the middle of the window (like a map): the spot in the middle
         stays there while the page grows or shrinks, then the sharp pages replace the preview at once.
         f: a factor, None for 1:1, "fit" for the whole page in view (it is then centred)."""
+        if self.organizer: return self.organizer.zoom(f)  # (Organize: its pages bigger or smaller)
         if not self.doc or not self.tops: return
         self.fitted = False
         a = self._anim
@@ -8106,15 +8302,11 @@ class App(tk.Tk):
         self.hint_cancel.pack(side="right", padx=10, pady=5)
         self.hint_ok = tk.Button(h, bg=DIALOG_COLOR, fg="white", **dict(look, font=self.ui_bold, activeforeground="white",
                                                                           activebackground=PRIMARY_HOVER))
-        self.hint_icons = {}
 
     def show_hint(self, tool, text, ok=None, cancel="Cancel \u00b7 Esc"):
         """The hint bar for a tool: its name, what to do, Cancel (with this text; None: a cross that closes the bar)
         and, if given, a main button ok = (text, command) beside it."""
-        if tool not in self.hint_icons:
-            px = max(16, round(self.ui_font.metrics("linespace") * 0.95))
-            self.hint_icons[tool] = tk.PhotoImage(data=tool_icon(tool, px, DIALOG_COLOR))
-        self.hint_icon.config(image=self.hint_icons[tool]); self.hint_name.config(text=tool); self.hint_text.config(text=text)
+        self.hint_icon.config(image=self.icon_image(tool, DIALOG_COLOR)); self.hint_name.config(text=tool); self.hint_text.config(text=text)
         if cancel: self.hint_cancel.config(text=cancel, image="", command=self.cancel_mode, padx=10, highlightthickness=1)
         else:                                              # (just the cross, no frame round it)
             self.hint_cancel.config(text="", image=self.icon_image("close", DIALOG_COLOR), command=self.hide_hint, padx=4,
@@ -8191,6 +8383,7 @@ class App(tk.Tk):
     def cancel_mode(self):
         """Esc or Cancel: stop what is waiting for the mouse (placing a copy, erasing, moving, adding text)."""
         if not self.doc: return
+        if self.organizer: return self.organizer.close(), self.say("Organize cancelled")
         if self.edit: return self.end_edit()
         if getattr(self, "picking", None): return self.picking["cancel"]()
         (getattr(self, "pasting", None) and self.paste_off("Paste cancelled")) or \
@@ -8202,7 +8395,7 @@ class App(tk.Tk):
     def build_tools(self):
         cmds = {"Add Text": self.add_text_mode, "Add Image": self.add_image, "Copy Area": self.copy_area_mode, "Erase": self.erase,
                 "Smart Erase": self.erase_content, "Remove Watermark": self.remove_watermark,
-                "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
+                "Organize": self.organize, "Rotate Left": lambda: self.rotate(-90), "Rotate Right": lambda: self.rotate(90),
                 "Auto Rotate": self.auto_rotate, "Deskew": self.deskew, "Delete": self.delete_pages, "Export": self.export_pages,
                 "Clean Background": self.clean_background, "Blend": self.blend, "Read Text": self.read_text,
                 "Greyscale": lambda: self.picture_tool("Greyscale"), "Black & White": lambda: self.picture_tool("Black & White"),
@@ -8344,6 +8537,7 @@ class App(tk.Tk):
         """Lay the pages out again (the space for them changed): what is on screen stays where it is when the
         page is wider than the view; a narrower page is centred again."""
         if not self.doc: return
+        if self.organizer: self.organizer.layout()
         x, y, before = self.cv.canvasx(0), self.cv.canvasy(0), self.lefts[0] if self.lefts else 0
         self.draw(render=False)
         self.view_to(x + (self.lefts[0] - before), y); self.show()
@@ -9208,6 +9402,7 @@ class App(tk.Tk):
 
     def end_edit(self):
         """Close the tool open in the panel (nothing changes): the tool list again, the page as it is."""
+        if self.organizer: self.organizer.close()         # (Organize too: a tool, Undo or another document)
         e = getattr(self, "edit", None)
         if not e: return
         self.edit = None
@@ -9571,6 +9766,26 @@ class App(tk.Tk):
         self.config(cursor="")
         self.say(f"Exported {describe_pages(sorted({q + 1 for _, g in jobs for q in g}))} to " +
                  (os.path.basename(jobs[0][0]) if len(jobs) == 1 else f"{len(jobs)} files in {os.path.basename(folder) or folder}"))
+
+    def organize(self):
+        """Organize: the pages in a grid over the page view (Organizer); Done changes the PDF, in one Undo step."""
+        if not self.tool_ready(): return
+        self.show_hint("Organize", "Drag a page to move it \u00b7 " + keys("Ctrl") + " + mouse wheel to zoom",
+                       ok=("Done", self.organize_done))
+        self.organizer = Organizer(self)
+
+    def organize_done(self):
+        """Done in Organize: the pages in their new order and turns, the deleted ones gone (only how each page is
+        shown turns: no quality is lost)."""
+        order = self.organizer.order; self.organizer.close()
+        if order == [[i, 0] for i in range(len(self.doc))]: return self.say("Organize: nothing changed")
+        gone = len(self.doc) - len(order)
+        self.checkpoint()
+        self.doc.select([i for i, _ in order])
+        for k, (_, turn) in enumerate(order):
+            if turn: page = self.doc[k]; page.set_rotation((page.rotation + 90 * turn) % 360)
+        reset_cache(); self.reset(); self.after_idle(lambda: self.goto(0))
+        self.say("Pages organized" + (f", {gone} deleted" if gone else "") + ".   (Undo to go back)")
 
     def delete_pages(self):
         """Delete: one box for the pages (current page filled in), a live summary, Delete or Cancel."""
