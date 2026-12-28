@@ -101,7 +101,7 @@
   Pin (`toggle_pin`, "tools_pinned" in Settings) keeps it packed beside the pages (`place_tools`; also while a tool is
   open in it: `panel_held`); unpinned it hides behind the maroon `edge` strip (`TOOLS_EDGE`) and slides in over the page
   (`show_tools`, `slide_tools`, `watch_tools`: the mouse on the strip counts as inside, else it slid in and out over
-  and over; `hide_tools`; `tool_pick` hides it before a tool starts). Section names: bold maroon capitals (`TITLE`) at the Text Size, a thin `TITLE_LINE` after them (the owner chose it). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
+  and over; `hide_tools`; `tool_pick` hides it before a tool starts). Section names: plain bold maroon (`TITLE`) at the Text Size (the owner chose it: cleaner than capitals or a line). Sections: Edit (Add Text, Add Image, Copy Area, Erase, Smart Erase, Remove Watermark, Blend), Whole
   document (Greyscale, Black & White, Clean Background, Read Text, Shrink), Page (Rotate Left, Rotate Right, Auto Rotate,
   Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
