@@ -5662,17 +5662,18 @@ SMOOTH = 4                     # icons and shapes are drawn this many times larg
 def rgba(h):
     return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
 
-def drawn_png(w, h, draw, gap=0, tall=0):
+def drawn_png(w, h, draw, gap=0, tall=0, lead=0):
     """PNG data of a small picture w x h: draw(ImageDraw, k) draws it k = SMOOTH times larger, then it is reduced;
-    gap: empty pixels added on the right (space before a text beside it); tall: the height with empty rows above
-    and below it (a menu row as tall as a tool panel row)."""
+    gap / lead: empty pixels added on the right (space before a text beside it) / on the left; tall: the height
+    with empty rows above and below it (a menu row as tall as a tool panel row)."""
     from PIL import Image, ImageDraw
     import io
     k = SMOOTH; im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     draw(ImageDraw.Draw(im), k)
     im = im.resize((w, h), Image.LANCZOS)
-    if gap or tall > h:
-        wide = Image.new("RGBA", (w + gap, max(h, tall)), (0, 0, 0, 0)); wide.paste(im, (0, max(0, tall - h) // 2)); im = wide
+    if gap or lead or tall > h:
+        wide = Image.new("RGBA", (lead + w + gap, max(h, tall)), (0, 0, 0, 0)); wide.paste(im, (lead, max(0, tall - h) // 2))
+        im = wide
     b = io.BytesIO(); im.save(b, "PNG")
     return b.getvalue()
 
@@ -5738,19 +5739,19 @@ class Slider(tk.Canvas):
         m = min((m for m, _ in self.marks), key=lambda m: abs(self.xq(m) - e.x))
         self.set(m if abs(self.xq(m) - e.x) <= 4 * self.k else self.lo + (e.x - self.x0) / (self.x1 - self.x0) * (self.hi - self.lo))
 
-def tool_icon(name, px, rgb, stroke=1.7, gap=0, tall=0):
-    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it; tall:
-    its height with space above and below (drawn_png)."""
+def tool_icon(name, px, rgb, stroke=1.7, gap=0, tall=0, lead=0):
+    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap / lead: empty pixels after /
+    before it; tall: its height with space above and below (drawn_png)."""
     def draw(dr, k):
         f = px * k / 24; draw_path(dr, TOOL_ICONS[name], f, rgb, max(1, round(stroke * f)))
-    return drawn_png(px, px, draw, gap, tall)
+    return drawn_png(px, px, draw, gap, tall, lead)
 
 _ICON_PHOTOS = {}
-def icon_photo(name, px, rgb, stroke=1.7, tall=0):
-    """A tool's icon as a Tk picture (kept: the same icon in the same colour and size is made once); tall as in
-    tool_icon."""
-    key = (name, px, rgb, stroke, tall)
-    if key not in _ICON_PHOTOS: _ICON_PHOTOS[key] = tk.PhotoImage(data=tool_icon(name, px, rgb, stroke, tall=tall))
+def icon_photo(name, px, rgb, stroke=1.7, tall=0, lead=0, gap=0):
+    """A tool's icon as a Tk picture (kept: the same icon in the same colour and size is made once); tall, lead and
+    gap as in tool_icon."""
+    key = (name, px, rgb, stroke, tall, lead, gap)
+    if key not in _ICON_PHOTOS: _ICON_PHOTOS[key] = tk.PhotoImage(data=tool_icon(name, px, rgb, stroke, gap, tall, lead))
     return _ICON_PHOTOS[key]
 
 def rounded_png(w, h, r, fill, top=0):
@@ -5923,10 +5924,10 @@ class App(tk.Tk):
         menu = tk.Menu(self, tearoff=0, font=self.ui_font, bg="white", fg=TEXT, activebackground=HOVER_BG,
                        activeforeground=DIALOG_COLOR, bd=1, relief="flat", activeborderwidth=0)
         acc = (lambda k: "Command-" + k.replace("+", "-")) if MAC else (lambda k: "Ctrl+" + k)   # (a Mac shows \u2318)
-        self.menu_icons = []                               # (label, icon): drawn at the Text Size by size_bar
+        self.menu_items = {}                               # label: [icon, keys]: drawn at the Text Size by size_menu
         def item(label, icon, command, keys=None):
-            menu.add_command(label=label, accelerator=acc(keys) if keys else "", command=command, compound="left")
-            self.menu_icons.append((label, icon))
+            menu.add_command(label=label, command=command, compound="left")
+            self.menu_items[label] = [icon, acc(keys) if keys else ""]
         item("Open...", "open", self.open, "O"); item("Save", "save", self.save, "S")
         item("Save As...", "save", self.save_as, "Shift+S"); item("Print...", "print", self.print_pdf, "P")
         if sys.platform == "win32": item("Scan...", "scan", self.scan)   # (Windows' own scanning)
@@ -5938,8 +5939,10 @@ class App(tk.Tk):
             self.ctx_var = tk.BooleanVar(value=context_menu_on())
             item("Right-click Menu (Convert / Combine)",   # (its tick on the right, with the keys:
                  "copy", lambda: (self.ctx_var.set(not self.ctx_var.get()), self.toggle_context_menu()))
-            tick = lambda *a: menu.entryconfig("Right-click*", accelerator="\u2714" if self.ctx_var.get() else "")
-            self.ctx_var.trace_add("write", tick); tick()  #  Windows' own tick overlaps a larger font's first letter)
+            def tick(*a):                                  #  Windows' own tick overlaps a larger font's first letter)
+                self.menu_items["Right-click Menu (Convert / Combine)"][1] = "\u2714" if self.ctx_var.get() else ""
+                if hasattr(self, "line"): self.size_menu()
+            self.ctx_var.trace_add("write", tick); tick()
         item("Text Size...", "text_size", self.ask_text_size)
         self.file_menu = menu
         def menu_tip(e=None):
@@ -6430,8 +6433,8 @@ class App(tk.Tk):
     def size_bar(self):
         """The bars' measurements (design "A", slim): their words are the chosen Text Size; icons as tall as a line
         of it, buttons a line plus 12 px, the top bar 10 px taller (38 px at 13 px words), the status bar a line plus
-        6 px; the PDF mark 6 px less than a button; spaces in screen pixels (bar_px). Also the File menu (its rows as
-        tall as a button, as the tool panel's) and the tool panel (size_tools)."""
+        6 px; the PDF mark 6 px less than a button; spaces in screen pixels (bar_px). Also the File menu (size_menu) and
+        the tool panel (size_tools)."""
         self.bar_scale = self.winfo_fpixels("1i") / 96
         P, n = self.bar_px, self.ui_font.cget("size")
         for f in (self.bar_font, self.bar_bold, self.bar_small): f.configure(size=n)
@@ -6451,13 +6454,23 @@ class App(tk.Tk):
         c.config(width=m, height=m); c.delete("all")
         c.create_image(0, 0, anchor="nw", image=PillButton.shape(m, m, round(m / 4), DIALOG_COLOR))
         c.create_text(m / 2, m / 2 - text_lift(self, self.bar_tiny), text="PDF", fill="#FFFFFF", font=self.bar_tiny)
-        for label, icon in self.menu_icons:                # (rows as tall as the tool panel's: Tk on Windows makes a
-            self.file_menu.entryconfig(self.file_menu.index(label),   #  row its picture's height + 1 px; macOS spaces
-                                       image=icon_photo(icon, I, "#77706A", 1.8, tall=0 if MAC else B - 1))   # its own)
+        self.size_menu()
         self._zoom_text = None; self.draw_zoom(getattr(self, "zoom_shown", "100%"))
         self.show_lock()
         if hasattr(self, "tool_sections"): self.size_tools()
         self.after_idle(self.layout_bar)
+
+    def size_menu(self):
+        """The File menu spaced as the tool panel (rows a button tall, the icon 10 px in, 11 px before the words, 12 px
+        after the keys). Tk on Windows makes a row its picture's height + 1 px, puts the picture at the menu's 1 px
+        border and the words 2 px after it, and the keys at the right edge: so the icon's picture carries the space
+        (and trailing spaces the keys'). macOS spaces its own menus."""
+        P, I, B = self.bar_px, self.icon_px, self.btn_h
+        pad = "" if MAC else " " * max(1, round(P(12) / self.ui_font.measure(" ")))
+        for label, (icon, keys) in self.menu_items.items():
+            pic = icon_photo(icon, I, "#77706A", 1.8) if MAC else \
+                  icon_photo(icon, I, "#77706A", 1.8, tall=B - 1, lead=P(10) - 1, gap=P(11) - 2)
+            self.file_menu.entryconfig(self.file_menu.index(label), image=pic, accelerator=keys + pad if keys else "")
 
     def post_file_menu(self):
         b = self.brand

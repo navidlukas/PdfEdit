@@ -11,6 +11,10 @@
   writing new code; when two places do the same thing, merge them into one. After every change:
   `pyflakes pdfedit.py` and `vulture pdfedit.py --min-confidence 60` must be clean (apart from fontTools /
   ctypes attributes and Tk's `report_callback_exception`), and no block of code may be repeated.
+- **Every fine detail matters; no sloppy work.** Keep the whole app consistent in style, sizes, shapes, spacing and
+  behaviour: menus, panels, bars and windows share the same row heights, insets and gaps, all following Text Size.
+  The tool panel is the reference (rows a button tall, icon 10 px in, 11 px before the words, 12 px margins). Check
+  alignment to the pixel in the running app's screenshots, at the normal and a larger Text Size, before handing over.
 - **Stable, small and fast first.** Don't add code for differences nobody can see (e.g. a 1-2 px margin
   difference on a page a fraction of a point narrower than the others): explain it instead.
 
@@ -91,7 +95,7 @@
   Colours live in one place (`TEXT`, `MUTED`, `BORDER`, `SOFT_BG`, `LINE`, `DIALOG_COLOR`, `HOVER_BG`, `BUTTON_BG`, `BG`, `PILL_BG`).
 - The look is the owner's design "A" (quiet, light), slim: a white top bar (`layout_bar`, `size_bar`): its words are
   the chosen Text Size, heights come from a line of it (`line`, `icon_px`, `btn_h`: a line + 12 px; the bar 10 px more;
-  the status bar a line + 6 px), spaces are screen pixels (`bar_px`): the PDF mark `brand` (File menu with icons), Open / Save / Print
+  the status bar a line + 6 px), spaces are screen pixels (`bar_px`): the PDF mark `brand` (File menu with icons, spaced as the tool panel by `size_menu`: Tk on Windows sizes a row by its picture, so the icon's picture carries the row height and insets, trailing spaces the keys' margin), Open / Save / Print
   (words drop when narrow), Undo / Redo, the file's name `doc_lbl` (`fit_text`) and `disk_lbl`; on the right `page_lbl`,
   `size_lbl`, `dpi_lbl`, the zoom pill (`draw_zoom`), Find, the protection (`lock`, `show_lock`). The status bar
   (`sbar`: `status`, `saved_lbl` by `show_saved`). Buttons there and in the panel are `PillButton`s (rounded, icon and /
