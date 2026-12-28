@@ -180,7 +180,8 @@
   light grey print, where shadows and smudges are soft); faint streaks must be nearly unbroken (`CLEAN_STREAK`), so a
   row of light letters is no streak; grey with no ink core near it (paper grain, a photo's noise, a curled page's soft
   shadow) is paper; at 250 dpi and more a crisp mark must be a stroke (`_strokes`: 8 of 25 dots round it), as must B&W's
-  `_faint_ink`. Masks are widened with `_grow` (separable box blur, as MaxFilter but fast at any size). Photos in scans can still
+  `_faint_ink`. Coloured pixels stay, except a scanner line of colour noise (light speckles of mixed colours filling
+  `CLEAN_NOISE` of 1.5 cm of a row or column, 2 mm from real ink; `_spread` = how coloured). Masks are widened with `_grow` (separable box blur, as MaxFilter but fast at any size). Photos in scans can still
   lose light areas (a light shirt): not handled yet. Black & White cleans a picture of ink and paper this way before
   its cut (`_bw_image`), so grain and specks don't turn black and light stamps stay whole.
 - Fonts from the internet (`fetch_fonts` on opening, in the background; Google Fonts only, `FONT_WEB`: its CSS API gives

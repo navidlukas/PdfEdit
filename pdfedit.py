@@ -3311,6 +3311,7 @@ CLEAN_LIGHT = 200       # ... and lighter marks up to this, when crisp (light gr
 CLEAN_STREAK = 200      # a faint streak: marked along this much (of 255) of 1 cm in a row (nearly unbroken)
 CLEAN_CRISP = 18        # a mark this much darker than the paper just round it (about 0.2 mm) is crisp: print
 CLEAN_COLOUR = 28       # a pixel whose colours differ more than this (0-255) is coloured ink: kept as it is
+CLEAN_NOISE = 0.05      # ... unless it is mixed colour noise filling this share of 1.5 cm of a row or column (a scanner line)
 
 def _clean_scan(im, dpi=300):
     """Yellowish or grey scanned paper to pure white, uneven lighting evened out, small specks removed.
@@ -3331,9 +3332,7 @@ def _clean_scan(im, dpi=300):
     out = Image.merge(im.mode, bands) if len(bands) > 1 else bands[0]
     lum = out.convert("L")
     if len(bands) > 1:                                      # how coloured each pixel is (0 = grey)
-        hi = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
-        lo = ImageChops.darker(ImageChops.darker(bands[0], bands[1]), bands[2])
-        grey = ImageChops.subtract(hi, lo).point(lambda v: 255 if v < CLEAN_COLOUR else 0)
+        grey = _spread(out).point(lambda v: 255 if v < CLEAN_COLOUR else 0)
     else:
         grey = Image.new("L", out.size, 255)
     cut = round(255 * CLEAN_WHITE)
@@ -3412,7 +3411,26 @@ def _clean_scan(im, dpi=300):
     shade = ImageChops.subtract(ImageChops.darker(ImageChops.darker(far, grey), edge), crisp)
     out.paste(white, mask=near); out.paste(white, mask=specks); out.paste(white, mask=streaks); out.paste(white, mask=shade)
     out.paste(white, mask=pale)
+    if len(bands) > 1:
+        # a scanner line of colour noise: a long band of light speckles of mixed colours, away from any ink (coloured
+        # ink, however light, is one colour all over and stays coloured when blurred; a pale sky or highlighter
+        # too): paper. Found where such speckles fill a long run of a row or column; there every light coloured
+        # pixel away from ink goes.
+        light = ImageChops.subtract(ImageChops.subtract(lum.point(lambda v: 255 if v >= CLEAN_LIGHT else 0), grey),
+                                    _grow(core, max(2, round(24 * dpi / 300))))   # (2 mm round real ink)
+        mixed = ImageChops.darker(light, _spread(out.filter(ImageFilter.BoxBlur(max(1, round(2 * dpi / 300))))).point(
+            lambda v: 255 if v <= CLEAN_COLOUR // 2 else 0))
+        run = max(8, round(177 * dpi / 300))                # (1.5 cm)
+        band = ImageChops.lighter(*(mixed.filter(ImageFilter.BoxBlur(b)).point(lambda v: 255 if v > 255 * CLEAN_NOISE else 0)
+                                    for b in ((run, 0), (0, run))))
+        out.paste(white, mask=ImageChops.darker(_grow(band, 2), light))
     return out
+
+def _spread(im):
+    """How coloured each pixel of an RGB picture is: its lightest colour less its darkest (0 = grey), as L."""
+    from PIL import ImageChops
+    b = im.split()
+    return ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(b[0], b[1]), b[2]), ImageChops.darker(ImageChops.darker(b[0], b[1]), b[2]))
 
 HEAVY_JOBS = 3                                            # pictures for heavy changes (Clean Background) on several cores
 HEAVY_PIXELS = 30_000_000                                 # or 2 pictures this big together (two sharp photos of pages)
@@ -4386,7 +4404,7 @@ def ink_box(im):
     its paper (single specks of dust left out), so its margin of white paper doesn't count; all of it if none."""
     from PIL import ImageChops, ImageFilter
     g = on_white(im); lum = g.convert("L"); paper = _paper_level(lum.histogram())
-    r, gr, b = g.split(); chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, gr), b), ImageChops.darker(ImageChops.darker(r, gr), b))
+    chroma = _spread(g)
     ink = ImageChops.lighter(lum.point(lambda v: 255 if v < paper - 40 else 0), chroma.point(lambda v: 255 if v > 40 else 0))
     return ink.filter(ImageFilter.MedianFilter(3)).getbbox() or (0, 0, im.width, im.height)
 
@@ -4756,8 +4774,7 @@ def background_alpha(im, strength, soft=True, inside=True, pick=None):
                                   im.split()[2].point(lambda v: abs(v - pick[2])))
     else:
         paper = paper_tone(im.convert("L"))
-        r, g, b = im.split()
-        chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, g), b), ImageChops.darker(ImageChops.darker(r, g), b))
+        chroma = _spread(im)
         ink = ImageChops.subtract(paper, im.convert("L"))
         diff = ImageChops.lighter(ink, chroma.point(lambda v: max(0, v - 18) * 2))
     t, ramp = 4 + strength * 0.9, BG_RAMP if soft else 1

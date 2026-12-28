@@ -185,7 +185,7 @@ USING IT
   White, Clean Background, Read Text and Shrink. Auto Enhance, Contrast, Brightness and Hue are in the
   right-click menu of a picture or scan.
   - Clean Background: scanned pages get pure white paper: yellowish or grey paper, dots and
-    specks, fold lines and scanner shadows go. Text, punctuation, lines, stamps, logos and their
+    specks, fold lines, scanner shadows and scanner lines of faint colour speckles go. Text, punctuation, lines, stamps, logos and their
     colours stay, also light grey print such as a footer or small print (it is crisp, where
     shadows and smudges are soft). The grain of rough paper goes too, and on phone photos of
     pages the photo's noise and the soft shadow of a curled page. Black & White cleans the same way
