@@ -5800,7 +5800,8 @@ def badge_icon(kind, px):
         draw_path(dr, path, s / 24, fore, round(2.2 * s / 24))
     return drawn_png(px, px, draw)
 
-TITLE = "#3B3637"        # the tool panel's section names: dark, so they read clearly (the owner asked)
+TITLE = "#6D1220"        # the tool panel's section names: bold maroon at the Text Size, so they read clearly (the owner)
+TITLE_LINE = "#E8D5D8"   # the thin line after them
 TOOLS_EDGE = 8           # px: the maroon strip on the left edge while the panel isn't pinned; the mouse on it opens it
 TOOLS_SLIDE = 0.14       # s: the panel slides in / out this fast
 TOOL_SECTIONS = (                                          # the tool panel: sections and their tools
@@ -8201,8 +8202,10 @@ class App(tk.Tk):
         self.pin_btn.pack(side="right"); self.add_tip(self.pin_btn, "Pin: keep the tools open. Click again to let them hide.")
         self.tool_sections = []
         for name, tools in TOOL_SECTIONS:
-            hdr = tk.Label(p, text=" ".join(name.upper()), bg=PANEL_BG, fg=TITLE, anchor="w")
-            self.add_tip(hdr, TIPS.get("section " + name, ""))
+            hdr = tk.Frame(p, bg=PANEL_BG)                 # (maroon capitals, then a thin line across the panel)
+            word = tk.Label(hdr, text="\u200a".join(name.upper()), bg=PANEL_BG, fg=TITLE, bd=0, padx=0, pady=0)
+            word.pack(side="left"); tk.Frame(hdr, bg=TITLE_LINE, height=1).pack(side="left", fill="x", expand=True, padx=(8, 0))
+            hdr.word = word; self.add_tip(word, TIPS.get("section " + name, ""))
             rows = []
             for t in tools:
                 b = PillButton(p, lambda c=cmds[t]: self.tool_pick(c), text=t, font=self.bar_font, fg="#383838", icon=t,
@@ -8227,17 +8230,18 @@ class App(tk.Tk):
 
     def size_tools(self):
         """The tool panel (design "A") at the Text Size: its words the chosen size, rows a line plus 12 px with icons
-        as tall as a line, section names 2 points smaller in spaced capitals; 12 px at the sides; at least 248 px wide."""
+        as tall as a line, section names the same size in bold maroon capitals with a line after them; 12 px at the
+        sides; at least 248 px wide."""
         P, L, I = self.bar_px, self.line, self.icon_px
-        self.list_w = max(P(224), P(10) * 2 + I + P(11) + max(self.bar_font.measure(t) for _, ts in TOOL_SECTIONS for t in ts))
+        self.list_w = max(P(224), P(10) * 2 + I + P(11) + max(self.bar_font.measure(t) for _, ts in TOOL_SECTIONS for t in ts),
+                          max(self.ui_bold.measure("\u200a".join(n.upper())) for n, _ in TOOL_SECTIONS) + P(20) + P(30))  # (a title and its line)
         self.tools_head.pack(fill="x", padx=P(12) + P(10), pady=(P(10), 0))
         self.pin_btn.text = "Pinned" if self.tools_pinned else "Pin"
         self.pin_btn.layout(P(6), size=(I + P(5) + self.bar_font.measure(self.pin_btn.text) + 2 * P(8), L + P(8)),
                             icon_px=I - P(2), gap=P(5))
         self.pin_btn.set_on(self.tools_pinned)
-        small = (self.bar_font.actual()["family"], max(7, self.ui_font.cget("size") - 2), "bold")
         for hdr, rows in self.tool_sections:
-            hdr.config(font=small)
+            hdr.word.config(font=self.ui_bold)
             hdr.pack(fill="x", padx=P(12) + P(10), pady=(P(12), P(5)))
             for b in rows:
                 b.layout(P(7), pad=(P(10), 0), size=(self.list_w, L + P(12)), icon_px=I, gap=P(11)); b.pack(padx=P(12))
