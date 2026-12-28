@@ -5662,16 +5662,17 @@ SMOOTH = 4                     # icons and shapes are drawn this many times larg
 def rgba(h):
     return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
 
-def drawn_png(w, h, draw, gap=0):
+def drawn_png(w, h, draw, gap=0, tall=0):
     """PNG data of a small picture w x h: draw(ImageDraw, k) draws it k = SMOOTH times larger, then it is reduced;
-    gap: empty pixels added on the right (space before a text beside it)."""
+    gap: empty pixels added on the right (space before a text beside it); tall: the height with empty rows above
+    and below it (a menu row as tall as a tool panel row)."""
     from PIL import Image, ImageDraw
     import io
     k = SMOOTH; im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
     draw(ImageDraw.Draw(im), k)
     im = im.resize((w, h), Image.LANCZOS)
-    if gap:
-        wide = Image.new("RGBA", (w + gap, h), (0, 0, 0, 0)); wide.paste(im, (0, 0)); im = wide
+    if gap or tall > h:
+        wide = Image.new("RGBA", (w + gap, max(h, tall)), (0, 0, 0, 0)); wide.paste(im, (0, max(0, tall - h) // 2)); im = wide
     b = io.BytesIO(); im.save(b, "PNG")
     return b.getvalue()
 
@@ -5737,17 +5738,19 @@ class Slider(tk.Canvas):
         m = min((m for m, _ in self.marks), key=lambda m: abs(self.xq(m) - e.x))
         self.set(m if abs(self.xq(m) - e.x) <= 4 * self.k else self.lo + (e.x - self.x0) / (self.x1 - self.x0) * (self.hi - self.lo))
 
-def tool_icon(name, px, rgb, stroke=1.7, gap=0):
-    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it."""
+def tool_icon(name, px, rgb, stroke=1.7, gap=0, tall=0):
+    """A tool's icon as PNG data, px pixels square, drawn in rgb ('#rrggbb'); gap: empty pixels after it; tall:
+    its height with space above and below (drawn_png)."""
     def draw(dr, k):
         f = px * k / 24; draw_path(dr, TOOL_ICONS[name], f, rgb, max(1, round(stroke * f)))
-    return drawn_png(px, px, draw, gap)
+    return drawn_png(px, px, draw, gap, tall)
 
 _ICON_PHOTOS = {}
-def icon_photo(name, px, rgb, stroke=1.7):
-    """A tool's icon as a Tk picture (kept: the same icon in the same colour and size is made once)."""
-    key = (name, px, rgb, stroke)
-    if key not in _ICON_PHOTOS: _ICON_PHOTOS[key] = tk.PhotoImage(data=tool_icon(name, px, rgb, stroke))
+def icon_photo(name, px, rgb, stroke=1.7, tall=0):
+    """A tool's icon as a Tk picture (kept: the same icon in the same colour and size is made once); tall as in
+    tool_icon."""
+    key = (name, px, rgb, stroke, tall)
+    if key not in _ICON_PHOTOS: _ICON_PHOTOS[key] = tk.PhotoImage(data=tool_icon(name, px, rgb, stroke, tall=tall))
     return _ICON_PHOTOS[key]
 
 def rounded_png(w, h, r, fill, top=0):
@@ -6427,8 +6430,8 @@ class App(tk.Tk):
     def size_bar(self):
         """The bars' measurements (design "A", slim): their words are the chosen Text Size; icons as tall as a line
         of it, buttons a line plus 12 px, the top bar 10 px taller (38 px at 13 px words), the status bar a line plus
-        6 px; the PDF mark 6 px less than a button; spaces in screen pixels (bar_px). Also the File menu's icons and
-        the tool panel (size_tools)."""
+        6 px; the PDF mark 6 px less than a button; spaces in screen pixels (bar_px). Also the File menu (its rows as
+        tall as a button, as the tool panel's) and the tool panel (size_tools)."""
         self.bar_scale = self.winfo_fpixels("1i") / 96
         P, n = self.bar_px, self.ui_font.cget("size")
         for f in (self.bar_font, self.bar_bold, self.bar_small): f.configure(size=n)
@@ -6448,8 +6451,9 @@ class App(tk.Tk):
         c.config(width=m, height=m); c.delete("all")
         c.create_image(0, 0, anchor="nw", image=PillButton.shape(m, m, round(m / 4), DIALOG_COLOR))
         c.create_text(m / 2, m / 2 - text_lift(self, self.bar_tiny), text="PDF", fill="#FFFFFF", font=self.bar_tiny)
-        for label, icon in self.menu_icons:
-            self.file_menu.entryconfig(self.file_menu.index(label), image=icon_photo(icon, I, "#77706A", 1.8))
+        for label, icon in self.menu_icons:                # (rows as tall as the tool panel's: Tk on Windows makes a
+            self.file_menu.entryconfig(self.file_menu.index(label),   #  row its picture's height + 1 px; macOS spaces
+                                       image=icon_photo(icon, I, "#77706A", 1.8, tall=0 if MAC else B - 1))   # its own)
         self._zoom_text = None; self.draw_zoom(getattr(self, "zoom_shown", "100%"))
         self.show_lock()
         if hasattr(self, "tool_sections"): self.size_tools()
