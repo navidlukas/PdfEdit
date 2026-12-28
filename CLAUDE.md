@@ -61,7 +61,9 @@
   repeats (one copy for the whole hole if one fits, else close-matching pieces only, `COPY_MATCH`), else a smooth fill
   from a narrow band round the hole; then a smooth colour correction. Tested against pages without the text: text on
   patterns, bars, bands, tabs, gradients, stripes, shading, paper, a photo, and a word between words (PNG and JPEG).
-  The owner keeps Smart Erase tests out of the project: nothing about them, or from the documents he shares, goes to GitHub. `near_outline` / `point_in`: the mouse on / in a (turned) frame. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
+  The owner keeps Smart Erase tests out of the project: nothing about them, or from the documents he shares, goes to GitHub. `near_outline` / `point_in`: the mouse on / in a (turned) frame. `picture_corners(page, pic)`: a picture's corners as shown
+  (`item_quad` on the view); Save as PNG (`save_png`, right-click) writes `shown_picture` (turned / mirrored / stretched as
+  shown: quarter turns exactly, other angles smoothly), see-through kept. Transform / Crop lock one picture (`self.locked`, `lock_picture` / `unlock`,
   handles from `grip_at` / `knob_at`); hovering shows only the frame and bin. `show_hint(tool, text, ok, cancel)`: hint bar; `say(text, ms)`: the status bar (`self.status`, "Ready" when empty).
   Tools in the panel: `edit_panel(title, sub, i, build, run, apply, pic, pages)` opens a tool in the panel (30% wide,
   `EDIT_SHARE`, grows with Text Size; Cancel then Apply at the bottom); the page shows the change via `preview_copy`

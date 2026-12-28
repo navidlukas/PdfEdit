@@ -3507,6 +3507,40 @@ def picture_pixels(doc, xref):
         if alpha and alpha.size != im.size: alpha = alpha.resize(im.size, Image.LANCZOS)
     return im, alpha, doc.xref_get_key(xref, "Filter")[1] in ("/DCTDecode", "/JPXDecode")
 
+def picture_corners(page, pic):
+    """A drawing of a picture's corners on the page as shown (turned with it): top-left, top-right, bottom-right,
+    bottom-left of the picture itself, so a turned picture has turned corners."""
+    T = pic["transform"] * page.rotation_matrix
+    return [tuple(pymupdf.Point(u, v) * T) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))]
+
+def shown_picture(im, quad):
+    """Picture im (Pillow) turned, mirrored and stretched as quad (its corners top-left, top-right, bottom-right,
+    bottom-left where they show) shows it, at its own resolution: quarter turns and mirrors exactly (the pixels
+    kept), other angles smoothly with see-through corners."""
+    from PIL import Image
+    (x0, y0), (x1, y1), _, (x3, y3) = quad
+    ux, uy, vx, vy = x1 - x0, y1 - y0, x3 - x0, y3 - y0
+    u, v = math.hypot(ux, uy), math.hypot(vx, vy)
+    if min(abs(ux), abs(uy)) < 1e-3 * u and min(abs(vx), abs(vy)) < 1e-3 * v:    # (upright, or a quarter turn)
+        if abs(uy) > abs(ux): im, (ux, uy, vx, vy) = im.transpose(Image.TRANSPOSE), (vx, vy, ux, uy)
+        if ux < 0: im = im.transpose(Image.FLIP_LEFT_RIGHT)
+        if vy < 0: im = im.transpose(Image.FLIP_TOP_BOTTOM)
+        w, h = abs(ux), abs(vy)                            # (stretched: the smaller side is made to match)
+        if abs(w / h - im.width / im.height) > 0.01 * im.width / im.height:
+            im = im.resize((im.width, max(1, round(im.width * h / w))) if w / h > im.width / im.height
+                           else (max(1, round(im.height * w / h)), im.height), Image.LANCZOS)
+        return im
+    k = im.width / u                                       # (pixels per unit along its width)
+    xs, ys = [q[0] for q in quad], [q[1] for q in quad]
+    det = ux * vy - uy * vx
+    # output pixel (X, Y) is the point (X / k + left, Y / k + top); its pixel in im: a * width, b * height
+    A, B, D, E = vy / det / k, -vx / det / k, -uy / det / k, ux / det / k
+    cx, cy = min(xs) - x0, min(ys) - y0
+    data = (A * im.width, B * im.width, (vy * cx - vx * cy) / det * im.width,
+            D * im.height, E * im.height, (ux * cy - uy * cx) / det * im.height)
+    size = (max(1, round((max(xs) - min(xs)) * k)), max(1, round((max(ys) - min(ys)) * k)))
+    return im.convert("RGBA").transform(size, Image.AFFINE, data, Image.BICUBIC)
+
 def set_soft_mask(doc, xref, alpha):
     """A new transparency mask (L picture: 0 = see-through) for picture xref."""
     m = doc.get_new_xref()
@@ -7253,9 +7287,7 @@ class App(tk.Tk):
         """The outline of a text or picture on the view: a picture's own corners (top-left, top-right,
         bottom-right, bottom-left), so a turned picture has a turned frame; a text's box."""
         if "transform" not in s: return corners(self.span_box(i, s))
-        T, R = s["transform"], self.doc[i].rotation_matrix
-        return [(self.lefts[i] + q.x * self.zoom, self.tops[i] + q.y * self.zoom)
-                for q in (pymupdf.Point(u, v) * T * R for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)))]
+        return [(self.lefts[i] + x * self.zoom, self.tops[i] + y * self.zoom) for x, y in picture_corners(self.doc[i], s)]
 
     def trash_box(self, i, s):
         """Where the bin goes: on the top-right corner of the frame."""
@@ -7842,6 +7874,7 @@ class App(tk.Tk):
         if s:
             kind = "table" if "table" in s else "picture" if "xref" in s else "text"
             menu.add_command(label=f"Copy {kind}", command=lambda: self.copy_item(i, s))
+            if kind == "picture": menu.add_command(label="Save as PNG\u2026", command=lambda: self.save_png(i, s))
             if kind == "text" and (word := self.word_at(e, i, s)):
                 menu.add_command(label=f"Find \u201c{word}\u201d", command=lambda: self.find(query=word))
         if getattr(self, "copied", None) or clipboard_picture():
@@ -7863,6 +7896,22 @@ class App(tk.Tk):
         if not menu.index("end") is None:
             try: menu.tk_popup(e.x_root, e.y_root)
             finally: menu.grab_release()
+
+    def save_png(self, i, s):
+        """Save as PNG (a picture's right-click menu): the picture as it shows, see-through parts kept, at its own
+        resolution (a stamp or signature to use again)."""
+        got = picture_pixels(self.doc, s["xref"])
+        if not got: return self.error("Save as PNG", "This picture can't be saved: it has no colours of its own.")
+        im, alpha, _ = got
+        if alpha: im = im.convert("LA" if im.mode == "L" else "RGBA"); im.putalpha(alpha)
+        name = os.path.splitext(os.path.basename(self.path))[0] + f" - picture page {i + 1}.png"
+        p = filedialog.asksaveasfilename(parent=self, defaultextension=".png", filetypes=[("PNG picture", "*.png")],
+                                         initialdir=os.path.dirname(os.path.abspath(self.path)), initialfile=name,
+                                         title="Save picture as PNG")
+        if not p: return
+        try: shown_picture(im, picture_corners(self.doc[i], s)).save(p, "PNG")
+        except Exception as ex: return self.error("Save as PNG", f"Could not save the picture:\n{ex}")
+        self.say(f"Saved {os.path.basename(p)} ({nice_size(os.path.getsize(p))})")
 
     def word_at(self, e, i, s):
         """The word of text run s (page i) under the mouse, for Find (its letter by where the mouse is along the run)."""

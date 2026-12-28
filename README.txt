@@ -68,7 +68,9 @@ USING IT
   - Right-click inside a blue box: Copy (the copy follows the mouse: click where it should go;
     text stays real text and also goes to the Windows clipboard), Paste (Ctrl+V) and Delete.
   - Right-click a picture for more (also a scan or a picture that fills the page, like a converted
-    photo): Transform and Crop (above), and
+    photo): Save as PNG (the picture as it shows, turned or cropped, its see-through parts kept, at
+    its own resolution: a stamp or signature you cleaned up, to use again), Transform and Crop
+    (above), and
     Remove Background, Greyscale, Black & White, Auto Enhance, Contrast, Brightness
     and Hue, for just this picture. A tool with nothing to set (Greyscale, Black & White, Auto
     Enhance) is done at once: Undo if you don't like it. The others open in the tool panel (see
