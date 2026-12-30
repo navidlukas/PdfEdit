@@ -98,7 +98,7 @@
 - The look is the owner's design "A" (quiet, light), slim: a white top bar (`layout_bar`, `size_bar`): its words are
   the chosen Text Size, heights come from a line of it (`line`, `icon_px`, `btn_h`: a line + 12 px; the bar 10 px more;
   the status bar a line + 6 px), spaces are screen pixels (`bar_px`): the PDF mark `brand` (File menu with icons, spaced as the tool panel by `size_menu`: Tk on Windows sizes a row by its picture, so the icon's picture carries the row height and insets, trailing spaces the keys' margin), Open / Save / Print
-  (words drop when narrow), Undo / Redo, the file's name `doc_lbl` (`fit_text`) and `disk_lbl`; on the right `page_lbl`,
+  (words drop when narrow), Undo / Redo, the file's name and size `name_cv` (`fit_text`); on the right `page_lbl`,
   `size_lbl`, `dpi_lbl`, the zoom pill (`draw_zoom`), Find, the protection (`lock`, `show_lock`). The status bar
   (`sbar`: `status`, `saved_lbl` by `show_saved`). Buttons there and in the panel are `PillButton`s (rounded, icon and /
   or words centred by their capitals with `text_lift`; `set_on` marks a tool in use, soft maroon in the panel);
@@ -112,6 +112,13 @@
   Deskew, Delete, Export), Security (Flatten, Protect, Unlock, Sanitize). Picture-only tools (Remove Background, Auto Enhance, Contrast, Brightness,
   Hue; Greyscale / Black & White for one picture) are only in a picture's right-click menu; on a scan (`covers_page`)
   they offer the pages choice (scans only) and Clean Background is added. Icons: `TOOL_ICONS`. Tooltips live in `TIPS` (section tips under "section <name>").
+- Several PDFs open (`self.files`: a dict of `DOC_STATE` each, `self.cur` the one shown; `add_document` opens one
+  beside the others: Open (several), Finder, Convert's results, a new PDF from Scan; `switch_to` / `next_document`
+  (Ctrl+Tab), `leave` (a field being typed kept, Erase / a panel tool / Organize end) and `stash` before,
+  `show_document` after; `close_document`; `on_close` asks about each with unsaved edits through `keep_or_drop`).
+  The top bar's name is `name_cv` (`paint_name`: name, with several open their number and a triangle, then the size;
+  the size goes when there is no room); a click lists them (`file_list`: rows a button tall as the File menu, tick,
+  size, a dot for unsaved, a cross to close, Open another PDF). With one PDF open the bar is as before, to the pixel.
 - Organize (`organize`, `Organizer`): a canvas of its own over the page view, under the hint bar (Cancel, Done:
   `organize_done`, one Undo; `doc.select` keeps fields, links and bookmarks), the panel not used. `order`: [page,
   quarter turns]; cards fit each page in `box` (`BOX`, Ctrl + wheel / the zoom buttons via `set_zoom`); the page under

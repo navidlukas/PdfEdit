@@ -30,7 +30,11 @@ RUN FROM SOURCE (optional)
 
 USING IT
   Top bar: the PDF mark (click it for the File menu), Open, Save, Print, Undo, Redo, then the file's name and
-  its size on disk (a long name loses its middle). On the right: the page number with the page's paper size
+  its size on disk (a long name loses its middle). Several PDFs can be open at once (Open lets you pick
+  several): the name then shows how many and a small triangle; click it for the list of open PDFs, each
+  with its size and a dot for unsaved edits; click one to show it, the cross on a row to close it, or
+  Open another PDF. Ctrl+Tab and Ctrl+Shift+Tab go to the next and previous one. Each PDF keeps its own
+  Undo, zoom, place and protection. Closing PdfEdit asks about each PDF with unsaved edits. On the right: the page number with the page's paper size
   (A4, Letter landscape, or its size) and, for scans and other pictures, their dpi. Click a size to switch
   between mm, cm and inches (remembered); point at it to see all three, and a scan's pixels. Then the zoom (- 100% + Fit; click the percentage for actual size, Ctrl+0; Fit shows the whole page, Ctrl+9. A PDF opens at Fit and stays fitted when you resize the window, until you zoom. A page larger than any paper, such as a scan saved at 72 dpi that is 1.9 m tall, or a scan larger than any scanner takes (a phone photo of a page kept at the photo's size, 38 x 51 cm), shows as the paper it is, e.g. "A4, enlarged 9.2 x", with its real dpi; it zooms quickly, as only the part in view is drawn, and Shrink and the picture tools treat it as that paper), Find (the magnifier, Ctrl+F) and the protection (click it for Document Properties).
   In a narrow window Open, Save and Print show their icons only, and the page number goes before the name does.
@@ -291,7 +295,7 @@ USING IT
   The window's title shows the file's name and its size on disk (as last saved).
 
 FILE MENU
-  - Open / Save / Save As
+  - Open (one PDF or several) / Save / Save As
   - Print (Ctrl+P, or Print in the top bar): pick the printer, the pages, copies (collated or not), the size
     (fit the paper, actual size, or shrink only pages too large), the orientation (Auto
     turns each page to fit), colour, greyscale or black & white (as the Black & White
@@ -307,8 +311,8 @@ FILE MENU
     can't do is greyed out). PdfEdit can straighten crooked pages, clean the background and make the
     file much smaller (compacted, as Shrink does with scans) as they come in. The pages
     go into a new PDF, into this one after the page you are on, or at the end. After each scan:
-    Scan more or Done; Undo takes a scan away. If this PDF has unsaved edits, a new PDF opens
-    in a new window when you click Done, so your edits stay.
+    Scan more or Done; Undo takes a scan away. A new PDF opens beside the PDFs already open
+    (the list on the file's name), so this one stays as it is.
   - Document Properties (Ctrl+I): everything about the PDF - title, author, dates,
     security, pages, fonts and more.
   - Set As Default: makes PdfEdit the PDF app for your Windows user (opens Windows'
@@ -316,7 +320,8 @@ FILE MENU
   - Right-click Menu (Convert / Combine): adds to Explorer's right-click menu
       Convert to PDF     - Word documents (needs Microsoft Word), text files and images
       Combine PDF files  - select several PDFs; put them in order, then Combine
-    The results open in PdfEdit unsaved; save them only if you want to keep them.
+    The results open in PdfEdit unsaved (several converted files all in one window, in the list
+    on the file's name); save them only if you want to keep them.
     Images keep their full quality (a JPG is placed byte for byte). The page has the size the
     image's dpi gives it; when that dpi is missing or wrong (a page under 2 or over 17 inches) the
     image is fitted on A4 / Letter instead.

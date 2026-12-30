@@ -2190,20 +2190,6 @@ class HandoffQueue:
         try: self.srv and self.srv.close()
         except OSError: pass
 
-def open_in_new_window(path, name=None):
-    """Open a PDF in another PdfEdit window (a separate PdfEdit, which starts maximized). With name: path is a
-    temporary file that the new window opens as a new, not yet saved PDF called name, and then deletes."""
-    import subprocess
-    args = ["--new", path, name] if name else [path]
-    exe = os.path.join(APP_DIR, "PdfEdit.exe")
-    if os.path.exists(exe): cmd = [exe] + args
-    elif getattr(sys, "frozen", False): cmd = [sys.executable] + args          # (the Mac app)
-    else:
-        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-        cmd = [pyw if os.path.exists(pyw) else sys.executable, "-I", os.path.join(APP_DIR, "pdfedit.py")] + args
-    try: subprocess.Popen(cmd, close_fds=True)
-    except OSError: pass
-
 def natural_key(path):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", os.path.basename(path))]
 
@@ -5542,7 +5528,7 @@ TOOL_ICONS = {
     "pin": "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
     "lock_open": "M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0", "lock_closed": "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
     "undo": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3", "redo": "M15 14l5-5-5-5M20 9H9a5 5 0 0 0 0 10h3",
-    "open": "M3 7h6l2 2h10v10H3z", "save": "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
+    "open": "M3 7h6l2 2h10v10H3z", "file": "M14 3H6v18h12V7zM14 3v4h4", "tick": "M5 12.5l4.5 4.5L19 7", "save": "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
     "print": "M7 9V4h10v5M6 18H4v-8h16v8h-2M7 14h10v6H7z", "pages": "M5 3h10l4 4v14H5zM15 3v4h4",
     "minus": "M5 12h14", "plus": "M12 5v14M5 12h14", "back": "M15 6l-6 6 6 6", "menu": "M6 9l6 6 6-6", "scan": "M4 15h16v5H4zM7 15l3-11h7",
     "info": "M12 11v6M12 7.5v.01M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "text_size": "M4 18L9 6l5 12M6 14h6M15 18l3-7 3 7",
@@ -6213,6 +6199,7 @@ class App(tk.Tk):
         self.adding = False                                # Add Text: waiting for a click on the page
         self.locked = None                                 # Transform / Crop: the picture locked for editing
         self.organizer = None                              # Organize: the grid of pages, while it is open
+        self.files, self.cur = [], 0                       # the open PDFs (dicts of DOC_STATE) and the one shown
         self.erase_kind = "Erase"                          # "Erase" (everything) or "Smart Erase" (keeps the background)
         self._anim, self._anim_job = None, None             # smooth zoom in progress
         self.tool_buttons, self.erase_btns = [], {}        # the tools in the panel (build_tools)
@@ -6233,9 +6220,11 @@ class App(tk.Tk):
             b = PillButton(bar, cmd, text=text, font=self.bar_font, fg="#3B3B3B", icon=k)
             b.tool = tip; self.bar_items.append(b); self.add_tip(b, TIPS.get(tip, ""))
         self.seps = [tk.Frame(bar, width=1, bg=LINE) for _ in range(2)]
-        self.doc_lbl = tk.Label(bar, bg=BAR_BG, fg=TEXT, font=self.bar_bold, bd=0, padx=0, pady=0)      # the file's name
-        self.disk_lbl = tk.Label(bar, bg=BAR_BG, fg="#9A948D", font=self.bar_font, bd=0, padx=0, pady=0)   # \u00b7 184 KB
-        self.full_name = ""
+        self.name_cv = tk.Canvas(bar, bg=BAR_BG, highlightthickness=0, bd=0)   # the file's name and its size on disk;
+        self.name_cv.bind("<Enter>", lambda e: self.paint_name(True))         #  several PDFs open: their number, a
+        self.name_cv.bind("<Leave>", lambda e: self.paint_name(False))        #  triangle, and a click lists them
+        self.name_cv.bind("<Button-1>", lambda e: self.file_list())
+        self.full_name, self.disk_text, self.name_parts = "", "", []
         # "Page 1 of 3  \u00b7  A4  \u00b7  300 dpi": the size is clicked to switch units (mm, cm, in)
         bar_label = lambda: tk.Label(bar, fg="#8B857E", font=self.bar_font, bg=BAR_BG, pady=0, bd=0, padx=0)
         self.page_lbl, self.size_lbl, self.dpi_lbl = bar_label(), bar_label(), bar_label()
@@ -6302,6 +6291,9 @@ class App(tk.Tk):
         self.cv.bind("<Shift-MouseWheel>", lambda e: self.cv.xview_scroll(-e.delta * WHEEL // 120, "units"))
         self.bind(f"<{MOD}-MouseWheel>", lambda e: self.set_zoom(1.2 if e.delta > 0 else 1 / 1.2))
         self.bind(f"<{MOD}-o>", lambda e: self.open())        # works with no PDF open too
+        self.bind("<Control-Tab>", lambda e: self.next_document(1))   # the next open PDF (Control on a Mac too)
+        self.bind("<Control-ISO_Left_Tab>" if sys.platform.startswith("linux") else "<Control-Shift-Tab>",
+                  lambda e: self.next_document(-1))
         for k, f in {f"<{MOD}-s>": self.save, f"<{MOD}-S>": self.save_as, f"<{MOD}-z>": self.do_undo,
                      "<Command-Z>" if MAC else "<Control-y>": self.do_redo,
                      f"<{MOD}-0>": lambda: self.set_zoom(None), f"<{MOD}-9>": lambda: self.set_zoom("fit"),
@@ -6329,11 +6321,10 @@ class App(tk.Tk):
                     doc.close(); self.say("Not opened: " + os.path.basename(path) + " needs a password")
                     return False
                 note = "Unlocked with the password you entered"
-        reset_cache()
-        if self.erasing: self.erase_off()
+        reset_cache(); self.leave()
         if not keep_zoom: self.custom_colours = [0xFFFFFF] * 16   # (another document: empty)
-        self.end_edit()
         if self.doc: self.doc.close()
+        if not self.files: self.files, self.cur = [{}], 0
         self.doc, self.path, self.undo, self.redo, self.password = doc, path, [], [], pw
         self.limits = limits_of(doc)
         if not keep_zoom:
@@ -6419,7 +6410,7 @@ class App(tk.Tk):
             size += ("  \u2192  " if size else "  \u00b7  ") + f"about {nice_size(self.new_size)} when saved"
         self.full_name = os.path.basename(self.path)      # (in the top bar: layout_bar fits it to the room there)
         self.title("PdfEdit - " + self.full_name)
-        self.disk_lbl.config(text="  \u00b7 " + ("not saved yet" if self.is_new else size[5:].replace("  \u2192  ", " \u2192 ")))
+        self.disk_text = "  \u00b7 " + ("not saved yet" if self.is_new else size[5:].replace("  \u2192  ", " \u2192 "))
         self.show_lock()
 
     def layout_bar(self, e=None):
@@ -6447,7 +6438,11 @@ class App(tk.Tk):
         for w, gap in ((self.lock, 0), (self.find_btn, P(6)), (self.zoom_cv, P(14)), ("page", P(20))):
             right -= gap + (page_w if w == "page" else w.winfo_reqwidth()); spots.append((w, right))
         right -= P(20)
-        name_w, disk_w = self.bar_bold.measure(self.full_name), self.disk_lbl.winfo_reqwidth()
+        n = len(self.files)
+        more = [(f"{n}", self.bar_font, MUTED, P(7)), ("\u25be", self.bar_font, TEXT, P(3))] if n > 1 else []
+        disk = (self.disk_text, self.bar_font, "#9A948D", 0)
+        name_w = self.bar_bold.measure(self.full_name)
+        disk_w = sum(f.measure(t) + g for t, f, _, g in more + [disk])
         items, x = left_part(True)                         # (the whole name first: Open / Save / Print lose their
         if x + name_w + disk_w > right: items, x = left_part(False)   #  words; no room for the page: it goes, the
         if x + min(name_w, P(120)) + disk_w > right:       #  name and its size have their space)
@@ -6457,10 +6452,15 @@ class App(tk.Tk):
         for b, bx in items:
             if b is None: next(sep).place(x=bx, y=(H - round(B * 0.6)) // 2, width=1, height=round(B * 0.6))
             else: b.place(x=bx, y=(H - B) // 2)
-        self.doc_lbl.config(text=fit_text(self.full_name, self.bar_bold, max(P(40), right - x - self.disk_lbl.winfo_reqwidth())))
-        lift = round(text_lift(self, self.bar_font))       # (words in labels centred by their capitals, as on buttons)
-        self.doc_lbl.place(x=x, y=mid(self.doc_lbl) - lift)
-        self.disk_lbl.place(x=x + self.doc_lbl.winfo_reqwidth(), y=mid(self.disk_lbl) - lift)
+        if x + P(80) + disk_w > right:                     # (still no room: the size goes, then the name is cut)
+            disk_w -= self.bar_font.measure(disk[0]); disk = None
+        name = (fit_text(self.full_name, self.bar_bold, max(P(40), right - x - disk_w)), self.bar_bold, TEXT, 0)
+        lift = round(text_lift(self, self.bar_font))       # (words centred by their capitals, as on buttons)
+        self.name_parts = [name] + more + ([disk] if disk else []); pad = P(8)   # (its background reaches 8 px past the words)
+        self.name_cv.config(width=pad + sum(f.measure(t) + g for t, f, _, g in self.name_parts) + pad, height=B)
+        self.name_cv.place(x=x - pad, y=(H - B) // 2)
+        self.name_ys = [(H - f.metrics("linespace")) // 2 - lift - (H - B) // 2 for _, f, _, _ in self.name_parts]
+        self.paint_name()
         for w, wx in spots:
             if w == "page":
                 for lbl in (self.page_lbl, self.size_lbl, self.dpi_lbl):
@@ -6468,6 +6468,88 @@ class App(tk.Tk):
             else: w.place(x=wx, y=mid(w))
         if len(spots) == 3:
             for lbl in (self.page_lbl, self.size_lbl, self.dpi_lbl): lbl.place_forget()
+
+    def paint_name(self, hover=False):
+        """The file's name in the top bar (and, several PDFs open, their number and a triangle; with the mouse on it
+        a soft maroon background, as a button's)."""
+        cv, P = self.name_cv, self.bar_px
+        many = len(self.files) > 1; hover = hover and many
+        cv.delete("all"); cv.config(cursor="hand2" if many else "")
+        if hover: cv.create_image(0, 0, anchor="nw", image=PillButton.shape(int(cv.cget("width")), int(cv.cget("height")), P(7), HOVER_BG))
+        x = P(8)
+        for k, (t, f, fg, gap) in enumerate(self.name_parts):
+            x += gap
+            cv.create_text(x, self.name_ys[k], text=t, font=f, anchor="nw", fill=DIALOG_COLOR if hover and k < 3 else fg)
+            x += f.measure(t)
+
+    def file_list(self):
+        """The open PDFs, under the file's name (several open): the shown one ticked, each one's size on disk and
+        a maroon dot for unsaved edits; the row under the mouse in soft maroon with a cross that closes it;
+        Open another PDF at the bottom. Spaced as the File menu and the tool panel."""
+        if len(self.files) < 2: return
+        self.stash()
+        P, I, B, f, fb = self.bar_px, self.icon_px, self.btn_h, self.ui_font, self.ui_bold
+        rows = [(st["path"], k == self.cur, st["dirty"],
+                 "not saved yet" if st["is_new"] or not os.path.exists(st["path"]) else nice_size(os.path.getsize(st["path"])))
+                for k, st in enumerate(self.files)]
+        names = [(fb if on else f).measure(os.path.basename(p)) for p, on, _, _ in rows]
+        size_w = max(f.measure(r[3]) for r in rows); x_w = I + P(2); dot = P(7)   # (the cross's square, as the icons)
+        open_text, open_keys = "Open another PDF\u2026", keys("Ctrl+O")
+        text_x = P(10) + I + P(11)
+        W = max(text_x + max(names) + P(14) + dot + P(10) + size_w + P(10) + x_w,
+                text_x + f.measure(open_text) + P(18) + f.measure(open_keys)) + P(12)
+        sep_h = P(7); H = B * len(rows) + sep_h + B + 2
+        w = tk.Toplevel(self); w.overrideredirect(True); w.configure(bg="#CFCBC7")
+        cv = tk.Canvas(w, width=W, height=H, bg="#FFFFFF", highlightthickness=0, bd=0); cv.pack(padx=1, pady=1)
+        x0, y0 = self.name_cv.winfo_rootx(), self.bar.winfo_rooty() + self.bar.winfo_height() - 2
+        w.geometry(f"+{x0}+{y0}")
+        ty = lambda r, font: 1 + r * B + (B - font.metrics("linespace")) // 2
+        hot = [None, False]                                # (the row under the mouse; the mouse on its cross)
+        def at(e):                                         # (the row under the mouse and whether on its cross; from
+            x, y = e.x_root - cv.winfo_rootx(), e.y_root - cv.winfo_rooty()   #  the screen: a click outside comes too)
+            if not (0 <= x < W and 0 <= y < H): return None, False
+            r = (y - 1) // B
+            if 0 <= r < len(rows): return r, x >= W - P(12) - x_w
+            return (len(rows), False) if y >= 1 + B * len(rows) + sep_h else (None, False)
+        def paint():
+            cv.delete("all")
+            for r, (p, on, dirty, size) in enumerate(rows):
+                y = 1 + r * B; lit = hot[0] == r
+                if lit: cv.create_rectangle(0, y, W, y + B, fill=HOVER_BG, width=0)
+                cv.create_image(P(10), y + (B - I) // 2, anchor="nw",
+                                image=icon_photo("tick" if on else "file", I, DIALOG_COLOR if on or lit else "#77706A", 2 if on else 1.6))
+                font = fb if on else f
+                cv.create_text(text_x, ty(r, font), text=os.path.basename(p), font=font, anchor="nw", fill=DIALOG_COLOR if lit else TEXT)
+                sx = W - P(12) - x_w - P(10) - size_w
+                if dirty: cv.create_image(sx - P(10) - dot, y + (B - dot) // 2, anchor="nw", image=PillButton.shape(dot, dot, dot / 2, DIALOG_COLOR))
+                cv.create_text(sx + size_w, ty(r, f), text=size, font=f, anchor="ne", fill=MUTED)
+                if lit or on:
+                    bx = W - P(12) - x_w; by = y + (B - x_w) // 2
+                    if lit and hot[1]: cv.create_image(bx, by, anchor="nw", image=PillButton.shape(x_w, x_w, P(5), "#E9D3D6"))
+                    cv.create_image(bx + x_w // 2, by + x_w // 2, image=icon_photo("close", round(I * 0.65), DIALOG_COLOR if lit else "#77706A", 1.8))
+            y = 1 + B * len(rows) + sep_h // 2
+            cv.create_line(2, y, W - 2, y, fill=BORDER)
+            y += sep_h - sep_h // 2; lit = hot[0] == len(rows)
+            if lit: cv.create_rectangle(0, y, W, y + B, fill=HOVER_BG, width=0)
+            cv.create_image(P(10), y + (B - I) // 2, anchor="nw", image=icon_photo("open", I, DIALOG_COLOR if lit else "#77706A", 1.6))
+            ry = y + (B - f.metrics("linespace")) // 2
+            cv.create_text(text_x, ry, text=open_text, font=f, anchor="nw", fill=DIALOG_COLOR if lit else TEXT)
+            cv.create_text(W - P(12), ry, text=open_keys, font=f, anchor="ne", fill=MUTED)
+        def move(e):
+            got = list(at(e))
+            if got != hot: hot[:] = got; paint()
+        def close(e=None):
+            if w.winfo_exists(): w.grab_release(); w.destroy()
+        def click(e):
+            r, on_x = at(e); close()
+            if r is None: return
+            if r == len(rows): self.open()
+            elif on_x: self.close_document(r)
+            else: self.switch_to(r)
+        paint()
+        w.bind("<Motion>", move); w.bind("<Button-1>", click); w.bind("<Escape>", close)
+        w.bind("<FocusOut>", lambda e: w.after(50, lambda: w.winfo_exists() and not w.focus_get() and close()))   # (another program)
+        w.update_idletasks(); w.lift(); w.focus_force(); w.grab_set()   # (a click anywhere else in PdfEdit closes it)
 
     def set_tk_fonts(self, n):
         """Tk's own fonts (used by every window part that has no font of its own) follow the chosen size."""
@@ -6837,8 +6919,68 @@ class App(tk.Tk):
         return res[0]
 
     def open(self):
-        p = filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
-        if p: self.load(p)
+        """Open one PDF or several (each its own, in the file list on the file's name)."""
+        for p in filedialog.askopenfilenames(parent=self, filetypes=[("PDF", "*.pdf")]): self.add_document(p)
+
+    # --- several PDFs open: one shown, the others kept as they were (the list on the file's name) ---
+
+    DOC_STATE = ("doc", "path", "undo", "redo", "password", "limits", "is_new", "dirty", "new_size", "saved_at",
+                 "file_locked", "compact", "custom_colours", "zoom", "fitted", "fit_size")
+
+    def leave(self):
+        """Before another document is shown (or this one replaced): a form field being typed in is kept, Erase
+        mode and a tool open in the panel (or Organize) end."""
+        if self.filling: self.filling(True)
+        if self.erasing: self.erase_off()
+        self.end_edit()
+
+    def stash(self):
+        """Keep the shown document as it is (its Undo, zoom and place in the view) in its entry of self.files."""
+        st = self.files[self.cur]
+        for k in self.DOC_STATE: st[k] = getattr(self, k)
+        st["view"] = (self.cv.canvasx(0), self.cv.canvasy(0))
+
+    def show_document(self, k):
+        """Show the document of entry k of self.files, as it was left."""
+        self.cur, st = k, self.files[k]
+        for key in self.DOC_STATE: setattr(self, key, st[key])
+        self.hide_hint(); reset_cache(); self.set_title(); self.reset()
+        if self.fitted: self.fit_again()
+        else: self.view_to(*st["view"]); self.show()
+
+    def switch_to(self, k):
+        """Another open document (from the file list, Ctrl+Tab)."""
+        if k == self.cur or not 0 <= k < len(self.files): return
+        self.leave(); self.stash(); self.show_document(k)
+
+    def next_document(self, step):
+        if len(self.files) > 1: self.switch_to((self.cur + step) % len(self.files))
+        return "break"                                     # (Ctrl+Tab: not the next field)
+
+    def add_document(self, path, data=None):
+        """Open another PDF beside those open (shown at once); one already open is shown instead. With data: a new
+        PDF not saved yet (Convert, Scan), path the name suggested for it. False if it was not opened."""
+        here = os.path.abspath(path)
+        for k, st in enumerate(self.files):
+            if data is None and k != self.cur and not st["is_new"] and os.path.abspath(st["path"]) == here:
+                return self.switch_to(k) or True
+        if data is None and self.doc and not self.is_new and os.path.abspath(self.path) == here: return True
+        if not self.doc:
+            try: return self.load(path, data=data)
+            except Exception as e: return self.error("PdfEdit", f"Could not open file:\n{e}") or False
+        self.leave(); self.stash(); was = self.cur
+        self.files.append({}); self.cur = len(self.files) - 1; self.doc = None
+        try: ok = self.load(path, data=data)
+        except Exception as e: ok = self.error("PdfEdit", f"Could not open file:\n{e}") or False
+        if not ok: del self.files[-1]; self.show_document(was)
+        return ok
+
+    def close_document(self, k):
+        """Close one of the open documents (the cross in the file list), asking about unsaved edits."""
+        self.switch_to(k)
+        if self.dirty and not self.keep_or_drop(): return
+        self.doc.close(); del self.files[self.cur]
+        self.show_document(min(self.cur, len(self.files) - 1))
 
     # --- continuous view: all pages stacked, only the visible ones are rendered ---
 
@@ -9006,7 +9148,7 @@ class App(tk.Tk):
         names = {f[0]: f[1] for f in found}
         st = {"device": saved.get("device") if saved.get("device") in names else found[0][0],
               "source": "glass", "tone": saved.get("tone", "grey"), "dpi": saved.get("dpi", 300),
-              "paper": saved.get("paper", "A4"), "pos": None, "kept": None, "count": 0, "busy": False}
+              "paper": saved.get("paper", "A4"), "pos": None, "count": 0, "busy": False}
         d = Dialog(self); d.title("Scan"); d.transient(self)
         tk.Label(d, text="Scan pages", font=self.ui_title, anchor="w").pack(fill="x", padx=24, pady=(20, 2))
         tk.Label(d, text="Put the page on the scanner (or the pages in its feeder), then Scan.", fg="#555",
@@ -9066,11 +9208,9 @@ class App(tk.Tk):
             n = len(got)
             if st["pos"] is None:                          # the first scan decides where they all go
                 if where.get() != "new": st["pos"] = here + 1 if where.get() == "after" else len(self.doc)
-                elif self.doc and self.dirty: st["kept"] = got; st["pos"] = -1; return   # (opens on Done: edits stay)
-                else:
-                    self.load(time.strftime("Scan %Y-%m-%d %H%M.pdf"), data=got.tobytes(garbage=3, deflate=True))
+                else:                                      # (beside the PDFs open; the next scans go into it)
+                    self.add_document(time.strftime("Scan %Y-%m-%d %H%M.pdf"), data=got.tobytes(garbage=3, deflate=True))
                     st["pos"] = n; return self.goto(0)
-            if st["pos"] < 0: return st["kept"].insert_pdf(got)
             self.checkpoint(); self.doc.insert_pdf(got, start_at=st["pos"])
             reset_cache(); self.reset(); self.goto(st["pos"]); st["pos"] += n
         def in_background(label, job):                     # a long job, the window still answering: "label: Page 3 / 11..."
@@ -9114,13 +9254,7 @@ class App(tk.Tk):
         def done():
             if st["busy"]: return                          # (closing waits until the scan or the pages are done)
             d.destroy()
-            if st["kept"] is not None:                     # (a new PDF while this one has unsaved edits)
-                import tempfile
-                fd, tmp = tempfile.mkstemp(prefix="pdfedit_scan_", suffix=".pdf"); os.close(fd)
-                st["kept"].save(tmp, garbage=3, deflate=True)
-                open_in_new_window(tmp, time.strftime("Scan %Y-%m-%d %H%M.pdf"))
-            if st["count"]: self.say(f"Scanned {st['count']} page{'s' if st['count'] != 1 else ''}"
-                                     + ("" if st["kept"] is None else ": the new PDF opens in a new window"))
+            if st["count"]: self.say(f"Scanned {st['count']} page{'s' if st['count'] != 1 else ''}")
         ft = self.footer(d)
         go_b = tk.Button(ft, text="Scan", width=10, command=go); go_b.primary = True; go_b.pack(side="right", padx=(8, 0))
         close_b = tk.Button(ft, text="Close", width=10, command=done); close_b.pack(side="right")
@@ -10407,13 +10541,13 @@ class App(tk.Tk):
                 names = {}
                 for src in ok:                             # suggested name for Save: next to the original
                     names[src] = unique_pdf_path(src, taken); taken.add(names[src].lower())
-                first = ok[0]
-                data = open(results[first], "rb").read(); os.remove(results[first])
-                for src in ok[1:]: open_in_new_window(results[src], names[src])   # each deletes its temp copy
-                if len(ok) == 1: shutil.rmtree(tmp, ignore_errors=True)
-                w.destroy(); self.show_maximized(); self.load(names[first], data=data)
+                datas = {src: open(results[src], "rb").read() for src in ok}
+                shutil.rmtree(tmp, ignore_errors=True)
+                w.destroy(); self.show_maximized()
+                for src in ok: self.add_document(names[src], data=datas[src])   # (all open, in the file list)
+                self.switch_to(len(self.files) - len(ok))  # (the first one shown)
                 self.say("Converted. Not saved yet: Save to keep it." if len(ok) == 1 else
-                         f"Converted {len(ok)} files, each in its own window. Not saved yet: Save to keep them.")
+                         f"Converted {len(ok)} files, all open: click the file's name to pick one. Not saved yet: Save to keep them.")
                 self._note_until = time.time() + 12
                 if failed:
                     self.warn("Convert to PDF", f"{len(failed)} file(s) could not be converted:\n\n"
@@ -10555,16 +10689,22 @@ class App(tk.Tk):
         w.focus_force(); poll()
 
     def open_documents(self, *paths):
-        """A Mac's Finder opens PDFs in PdfEdit: the first here if nothing is open, the others in new windows."""
-        for p in paths:
-            if self.doc: open_in_new_window(p); continue
-            try: self.load(p)
-            except Exception as e: self.error("PdfEdit", f"Could not open file:\n{e}")
+        """A Mac's Finder opens PDFs in PdfEdit: each beside those open."""
+        for p in paths: self.add_document(p)
 
     def on_close(self):
-        """Closing PdfEdit: if the open PDF has edits that aren't saved, offer Save (same file), Save As (a copy)
-        or Don't Save (close without saving). With no edits, PdfEdit just closes. Uses the File > Text Size size."""
-        if not self.doc or not self.dirty: return self.destroy()
+        """Closing PdfEdit: each open PDF with unsaved edits is shown and asked about (keep_or_drop); with none,
+        PdfEdit just closes."""
+        if self.doc: self.leave(); self.stash()
+        for k, st in enumerate(self.files):
+            if st["dirty"]:
+                self.switch_to(k)
+                if not self.keep_or_drop(): return
+        self.destroy()
+
+    def keep_or_drop(self):
+        """The shown PDF has edits that aren't saved: offer Save (same file), Save As (a copy) or Don't Save. True
+        when it may be closed (saved, or the edits dropped), False to keep working. Uses the File > Text Size size."""
         if self.erasing: self.erase_off()
         name = os.path.basename(self.path)
         d = Dialog(self); d.title("PdfEdit"); d.transient(self); d.resizable(False, False)
@@ -10590,13 +10730,13 @@ class App(tk.Tk):
         d.bind("<Return>", lambda e: pick("save")); d.bind("<Escape>", lambda e: pick("cancel"))
         d.show()
         c = choice[0]
-        if c == "cancel": return
+        if c == "cancel": return False
         try:
             if c == "save": self.save()
-            elif c == "save_as" and not self.save_as(): return    # Save As dialog cancelled: keep working
+            elif c == "save_as" and not self.save_as(): return False   # Save As dialog cancelled: keep working
         except Exception as e:
-            return self.error("PdfEdit", f"Could not save:\n{e}\n\nPdfEdit stays open, your edits are kept.", parent=self)
-        self.destroy()
+            return self.error("PdfEdit", f"Could not save:\n{e}\n\nThe PDF stays open, your edits are kept.", parent=self) or False
+        return not (c == "save" and self.dirty)            # (a new PDF whose Save was cancelled stays open)
 
     def report_callback_exception(self, exc, val, tb):
         self.error("PdfEdit error", f"{exc.__name__}: {val}", parent=self)
@@ -10612,17 +10752,6 @@ if __name__ == "__main__":
     if mode in HANDOFF_PORTS:                              # right-click Convert to PDF / Combine PDF files
         queue = HandoffQueue(HANDOFF, [p for p in sys.argv[2:] if os.path.isfile(p)])
         (app.run_convert if mode == "--convert" else app.run_combine)(queue)
-    elif mode == "--new" and len(sys.argv) >= 4:            # a converted PDF from another window: open it unsaved
-        try:
-            with open(sys.argv[2], "rb") as f: data = f.read()
-            app.load(sys.argv[3], data=data)
-            app.say("Converted. Not saved yet: Save to keep it."); app._note_until = time.time() + 12
-        except Exception as e:
-            app.error("PdfEdit", f"Could not open the converted PDF:\n{e}")
-        finally:
-            try:
-                os.remove(sys.argv[2]); os.rmdir(os.path.dirname(sys.argv[2]))   # temp copy (and folder when empty)
-            except OSError: pass
     elif mode:
         try: app.load(mode)
         except Exception as e: app.error("PdfEdit", f"Could not open file:\n{e}")
