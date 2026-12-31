@@ -36,7 +36,8 @@
   `runtime\pythonw -I pdfedit.py`. Windows only; licence AGPL-3.0 (MuPDF).
 - Normal saves must never add, remove or change metadata; only Sanitize does.
 - Shared helpers (use them, don't repeat their code): a tool starts with `if not self.tool_ready(): return`;
-  `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text;
+  `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text (while a job runs, clicks
+  and keys wait: `busy`, a grab on the status line with its bindings off, `not_busy` once nothing calls it; `on_close` waits too);
   `self.page_changed(i)` after editing page i; `d.show(focus)` opens a pop-up; `self.footer(d)` holds its buttons;
   `self.this_or_all(...)` asks this page / all pages; `self.page_job(title, fail, job)` runs a page tool (puts the document back on an error); `drawn_png` / `draw_path` draw icons and shapes;
   `change_page_pictures` / `change_picture` edit page pictures / one picture; `transform_picture` moves / resizes / rotates one drawing of a picture and `crop_picture` crops one (both through `wrap_drawing`)
@@ -115,7 +116,7 @@
 - Several PDFs open (`self.files`: a dict of `DOC_STATE` each, `self.cur` the one shown; `add_document` opens one
   beside the others: Open (several), Finder, Convert's results, a new PDF from Scan; `switch_to` / `next_document`
   (Ctrl+Tab), `leave` (a field being typed kept, Erase / a panel tool / Organize end) and `stash` before,
-  `show_document` after; `close_document`; `on_close` asks about each with unsaved edits through `keep_or_drop`).
+  `show_document` after; `close_document`; `same_file` compares paths (Windows: case); Save As refuses a PDF open beside; `on_close` asks about each with unsaved edits through `keep_or_drop`).
   The top bar's name is `name_cv` (`paint_name`: name, with several open their number and a triangle, then the size;
   the size goes when there is no room); a click lists them (`file_list`: rows a button tall as the File menu, tick,
   size, a dot for unsaved, a cross to close, Open another PDF). With one PDF open the bar is as before, to the pixel.
@@ -123,7 +124,8 @@
   `organize_done`, one Undo; `doc.select` keeps fields, links and bookmarks), the panel not used. `order`: [page,
   quarter turns]; cards fit each page in `box` (`BOX`, Ctrl + wheel / the zoom buttons via `set_zoom`); the page under
   the mouse shows Rotate Right and Delete (`ACTIONS`, `buttons`); drag with a see-through `ghost`, the maroon line,
-  scrolling at the edges. Pictures are drawn as they come into view (`show`). `end_edit` and `cancel_mode` close it.
+  scrolling at the edges. Pictures are drawn as they come into view (`show`: only the rows near the view, the others'
+  pictures dropped; `page_sizes` read once; `at` works out the cell under the mouse): an 800-page PDF stays quick. `end_edit` and `cancel_mode` close it.
 - A tool opens the panel (or asks) only when there is something to set or choose; otherwise it is done at once and
   Undo takes it back (Greyscale / Black & White / Auto Enhance on a picture, page tools on a one-page PDF, Unlock, Sanitize).
 - The owner often asks for a mock-up first: show it before changing the app.

@@ -2190,6 +2190,10 @@ class HandoffQueue:
         try: self.srv and self.srv.close()
         except OSError: pass
 
+def same_file(a, b):
+    """Whether two paths name the same file (Windows: letter case and / or \\ don't matter)."""
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
 def natural_key(path):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", os.path.basename(path))]
 
@@ -5923,6 +5927,7 @@ class Organizer:
     def __init__(self, app):
         self.app, P = app, app.bar_px
         self.order = [[i, 0] for i in range(len(app.doc))]  # [page of the document, quarter turns to the right]
+        self.page_sizes = [(p.rect.width, p.rect.height) for p in app.doc]   # (as shown; read once: a long PDF)
         self.box, self.pics, self.hot, self.drag = P(self.BOX), {}, None, None
         cv = self.cv = tk.Canvas(app.cv.master, bg=BG, highlightthickness=0, bd=0, yscrollincrement=1)
         self.sb = ttk.Scrollbar(cv, command=cv.yview, style="View.Vertical.TScrollbar")
@@ -5954,8 +5959,8 @@ class Organizer:
     def card(self, k):
         """Page k's card (x0, y0, x1, y1): its picture (centred in the square it fits in) with the padding round it."""
         pad, card, cw, ch = self.sizes()
-        i, turn = self.order[k]; r = self.app.doc[i].rect
-        w, h = (r.width, r.height) if turn % 2 == 0 else (r.height, r.width)
+        i, turn = self.order[k]; w, h = self.page_sizes[i]
+        if turn % 2: w, h = h, w
         w, h = round(w * self.box / max(w, h)), round(h * self.box / max(w, h))
         cx, cy = self.x0 + (k % self.cols) * cw + cw // 2, self.y0 + (k // self.cols) * ch + card // 2
         return cx - w // 2 - pad, cy - h // 2 - pad, cx - w // 2 + w + pad, cy - h // 2 + h + pad
@@ -5985,18 +5990,26 @@ class Organizer:
         """Draw the pages in view (and a row round them) that aren't drawn yet: a long PDF is drawn as it scrolls."""
         if not self.order: return
         pad, card, cw, ch = self.sizes()
-        y0, y1 = self.cv.canvasy(0) - ch, self.cv.canvasy(self.cv.winfo_height()) + ch
-        for k in range(len(self.order)):
+        top_row = max(0, int((self.cv.canvasy(0) - self.y0) // ch) - 1)       # (only the rows in view and one round
+        end_row = int((self.cv.canvasy(self.cv.winfo_height()) - self.y0) // ch) + 2   #  them: a long PDF stays quick)
+        near = range(top_row * self.cols, min(len(self.order), end_row * self.cols))
+        for k in self.cv.find_withtag("page"):             # (pages far from the view go, and their pictures below)
+            k = int(self.cv.gettags(k)[0][1:])
+            if k not in near: self.cv.delete(f"p{k}")
+        for k in near:
             y = self.y0 + (k // self.cols) * ch; x0, top, x1, bottom = self.card(k)
-            if y + ch < y0 or y > y1 or self.cv.find_withtag(f"p{k}"): continue
+            if self.cv.find_withtag(f"p{k}"): continue
             pic = self.picture(k, "faded" if self.drag and self.drag["on"] and self.drag["k"] == k else None)
             cx, cy = (x0 + x1) // 2, (top + bottom) // 2
             a, b = pic.width() // 2, pic.height() // 2
             for e, colour in ((2, "#E4E1DD"), (1, "#D6D2CE")):     # (its edge and a soft shadow, as the pages')
                 self.cv.create_rectangle(cx - a - e, cy - b - e + 1, cx + a + e - 1, cy + b + e, fill=colour, width=0, tags=f"p{k}")
-            self.cv.create_image(cx, cy, image=pic, tags=(f"p{k}", f"pic{k}"))
+            self.cv.create_image(cx, cy, image=pic, tags=(f"p{k}", "page"))
             self.cv.create_text(cx, y + card + self.app.bar_px(6), text=str(k + 1), anchor="n", font=self.app.ui_font,
                                 fill=MUTED, tags=f"p{k}")
+        if len(self.pics) > 3 * len(near) + 8:            # (a long PDF: only the pictures near the view are kept)
+            wanted = {tuple(self.order[k]) for k in near}
+            self.pics = {key: p for key, p in self.pics.items() if key[:2] in wanted or key[3] == "ghost"}
 
     def zoom(self, f):
         """Bigger or smaller pages (f: a factor; None or 'fit': the usual size), the view kept on the same pages."""
@@ -6011,11 +6024,13 @@ class Organizer:
     def at(self, e):
         """(page under the mouse or None, its action button under the mouse or None)."""
         x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
-        for k in range(len(self.order)):
-            x0, y0, x1, y1 = self.card(k)
-            if x0 <= x < x1 and y0 <= y < y1:
-                return k, next((act for act, (bx0, by0, bx1, by1) in self.buttons(k) if bx0 <= x < bx1 and by0 <= y < by1), None)
-        return None, None
+        pad, card, cw, ch = self.sizes()
+        col, row = int((x - self.x0) // cw), int((y - self.y0) // ch)   # (its cell, worked out: no search)
+        k = row * self.cols + col
+        if not (0 <= col < self.cols and row >= 0 and k < len(self.order)): return None, None
+        x0, y0, x1, y1 = self.card(k)
+        if not (x0 <= x < x1 and y0 <= y < y1): return None, None
+        return k, next((act for act, (bx0, by0, bx1, by1) in self.buttons(k) if bx0 <= x < bx1 and by0 <= y < by1), None)
 
     def buttons(self, k):
         """Page k's action buttons: (action, box), at the top right of its card."""
@@ -6199,6 +6214,7 @@ class App(tk.Tk):
         self.adding = False                                # Add Text: waiting for a click on the page
         self.locked = None                                 # Transform / Crop: the picture locked for editing
         self.organizer = None                              # Organize: the grid of pages, while it is open
+        self.busy = self.inside = False                    # a long job running (progress_to); inside its progress
         self.files, self.cur = [], 0                       # the open PDFs (dicts of DOC_STATE) and the one shown
         self.erase_kind = "Erase"                          # "Erase" (everything) or "Smart Erase" (keeps the background)
         self._anim, self._anim_job = None, None             # smooth zoom in progress
@@ -6960,11 +6976,10 @@ class App(tk.Tk):
     def add_document(self, path, data=None):
         """Open another PDF beside those open (shown at once); one already open is shown instead. With data: a new
         PDF not saved yet (Convert, Scan), path the name suggested for it. False if it was not opened."""
-        here = os.path.abspath(path)
         for k, st in enumerate(self.files):
-            if data is None and k != self.cur and not st["is_new"] and os.path.abspath(st["path"]) == here:
+            if data is None and k != self.cur and not st["is_new"] and same_file(st["path"], path):
                 return self.switch_to(k) or True
-        if data is None and self.doc and not self.is_new and os.path.abspath(self.path) == here: return True
+        if data is None and self.doc and not self.is_new and same_file(self.path, path): return True
         if not self.doc:
             try: return self.load(path, data=data)
             except Exception as e: return self.error("PdfEdit", f"Could not open file:\n{e}") or False
@@ -9075,9 +9090,26 @@ class App(tk.Tk):
         self.undo = (self.undo + [snap or self.snapshot()])[-HISTORY:]; self.redo = []
 
     def progress_to(self, title):
-        """A progress(text) function that shows "title: text" in the top bar while a long job runs."""
-        def progress(text): self.status.config(text=f"{title}: {text}"); self.update()
+        """A progress(text) function that shows "title: text" in the status bar while a long job runs. While it
+        runs, clicks and keys wait: they all go to the status line, which does nothing with them (Undo, another
+        tool or PDF, or closing PdfEdit in the middle would change the document under the job)."""
+        def progress(text):
+            self.status.config(text=f"{title}: {text}")
+            if not self.busy:
+                self.busy, self.held_tags, self.held_focus = True, self.status.bindtags(), self.focus_get()
+                self.status.bindtags((str(self.status),)); self.status.grab_set(); self.status.focus_set()
+                self.after(50, self.not_busy)
+            self.inside = True
+            try: self.update()
+            finally: self.inside = False
         return progress
+
+    def not_busy(self):
+        """The long job is over (this runs only once nothing calls progress any more): clicks and keys as usual."""
+        if self.inside: return self.after(50, self.not_busy)
+        self.busy = False; self.status.grab_release(); self.status.bindtags(self.held_tags)
+        held = self.held_focus
+        (held if held and held.winfo_exists() else self).focus_set()
 
     def snapshot(self):
         """In-memory copy for Undo/Redo: (PDF bytes, password to protect it with on Save).
@@ -9122,8 +9154,11 @@ class App(tk.Tk):
         p = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
                                          initialdir=os.path.dirname(os.path.abspath(self.path)), initialfile=name)
         if not p: return False
-        if os.path.abspath(p) == os.path.abspath(self.path) and not self.is_new:
+        if same_file(p, self.path) and not self.is_new:
             self.save(); return True
+        if any(same_file(p, st["path"]) and not st["is_new"] for k, st in enumerate(self.files) if k != self.cur):
+            self.error("Save As", f"{os.path.basename(p)} is open in PdfEdit: close it first, or save under another name.")
+            return False
         save_pdf(self.doc, p, self.password, self.compact, self.limits); self.load(p, keep_zoom=True, password=self.password)
         self.saved_at = time.time()
         self.say("Saved" + ("   (still password protected)" if self.password else "   (restricted)" if self.protected() else ""))
@@ -9132,8 +9167,7 @@ class App(tk.Tk):
     def scan(self):
         """File > Scan (Windows): the scanner, glass or feeder, colour, resolution, then Deskew and Clean Background
         as chosen; the pages go into a new PDF, after the current page or at the end. The window stays open: Scan
-        more, then Done. Each scan can be undone. A new PDF opens here, or, if this one has unsaved edits, in a new
-        window when Done is clicked (the edits stay)."""
+        more, then Done. Each scan can be undone. A new PDF opens beside the PDFs open (add_document)."""
         import shutil
         self.config(cursor="watch"); self.update_idletasks()
         try: found = [l[1:] for l in run_scan(scan="list")[1] if l[0] == "SCANNER" and len(l) >= 3]
@@ -10695,6 +10729,7 @@ class App(tk.Tk):
     def on_close(self):
         """Closing PdfEdit: each open PDF with unsaved edits is shown and asked about (keep_or_drop); with none,
         PdfEdit just closes."""
+        if self.busy: return self.bell()                   # (a long job is running: it finishes first)
         if self.doc: self.leave(); self.stash()
         for k, st in enumerate(self.files):
             if st["dirty"]:
