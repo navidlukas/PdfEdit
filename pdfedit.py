@@ -2174,7 +2174,7 @@ class HandoffQueue:
                 c.settimeout(3); buf = b""
                 while True:
                     part = c.recv(65536)
-                    if not part: break
+                    if not part or len(buf) > 1 << 20: break   # (file names only: 1 MB is thousands of them)
                     buf += part
             except OSError: pass
             finally: c.close()
@@ -5001,9 +5001,10 @@ def load_settings():
 def save_setting(key, value):
     """Remember one setting; quietly does nothing if the folder can't be written (e.g. a read-only USB stick)."""
     data = load_settings(); data[key] = value
-    try:
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+    try:                                                    # (written whole, then put in place: a crash or a full
+        with open(SETTINGS_FILE + ".part", "w", encoding="utf-8") as f:   #  disk midway never loses the settings)
             json.dump(data, f, indent=2)
+        os.replace(SETTINGS_FILE + ".part", SETTINGS_FILE)
     except OSError:
         pass
 
@@ -9139,8 +9140,18 @@ class App(tk.Tk):
         if not self.doc: return
         if self.is_new: return self.save_as()
         tmp = self.path + ".tmp"
-        save_pdf(self.doc, tmp, self.password, self.compact, self.limits); self.doc.close()
-        os.replace(tmp, self.path); self.doc = pymupdf.open(self.path); reset_cache(); self.dirty = False
+        try: save_pdf(self.doc, tmp, self.password, self.compact, self.limits)
+        except Exception:                                  # (a full disk, a folder that can't be written: the PDF
+            if os.path.exists(tmp): os.remove(tmp)         #  open stays as it is, with its edits)
+            raise
+        data = open(tmp, "rb").read(); self.doc.close()    # (Windows can't replace a file that is open)
+        try: os.replace(tmp, self.path)
+        except OSError as e:                               # (open in another program: the edits stay here, unsaved)
+            self.doc = pymupdf.open("pdf", data); os.remove(tmp); reset_cache(); self.reset_keep_view()
+            if self.doc.needs_pass: self.doc.authenticate(self.password or "")
+            return self.error("Save", f"Could not replace {os.path.basename(self.path)}:\n{e}\n\nIt may be open in another "
+                                      "program. Your edits are kept: close it there and Save again, or use Save As.")
+        self.doc = pymupdf.open(self.path); reset_cache(); self.dirty = False
         self.saved_at = time.time()
         if self.doc.needs_pass: self.doc.authenticate(self.password or "")
         self.file_locked = self.protected()

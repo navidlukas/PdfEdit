@@ -34,7 +34,9 @@
 ## The app
 - Single file `pdfedit.py` (Tkinter + PyMuPDF), run by `PdfEdit.exe` as
   `runtime\pythonw -I pdfedit.py`. Windows only; licence AGPL-3.0 (MuPDF).
-- Normal saves must never add, remove or change metadata; only Sanitize does.
+- Normal saves must never add, remove or change metadata; only Sanitize does. `save` writes a temp copy, then puts
+  it in place: if that fails (the file open in another program, a full disk) the PDF stays open with its edits,
+  unsaved, and no temp file is left. Settings are written whole, then put in place (`save_setting`).
 - Shared helpers (use them, don't repeat their code): a tool starts with `if not self.tool_ready(): return`;
   `self.checkpoint()` before a change (for Undo); `self.progress_to(title)` for progress text (while a job runs, clicks
   and keys wait: `busy`, a grab on the status line with its bindings off, `not_busy` once nothing calls it; `on_close` waits too);
